@@ -1,0 +1,36 @@
+# Azure DevOps CI Pipeline — Alembic Migration & Schema Integrity Validation
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - backend/migrations/**
+      - backend/alembic.ini
+      - backend/app/database/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - backend/migrations/**
+      - backend/alembic.ini
+      - backend/app/database/**
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - task: UsePythonVersion@0
+    displayName: Use Python 3.12
+    inputs:
+      versionSpec: "3.12"
+
+  - script: |
+      pip install uv
+      uv sync --extra dev
+      uv run alembic heads
+    workingDirectory: backend
+    displayName: Validate Alembic configuration and revision graph

@@ -1,0 +1,71 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+
+# Environment & Secrets (NEVER commit real credentials)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+!backend/.env.example
+!frontend/apps/*/.env.example
+functions/local.settings.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.publishsettings
+
+# Python / Backend / Functions
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Node / Frontend / Playwright
+node_modules/
+.pnpm-store/
+frontend/**/dist/
+frontend/**/coverage/
+frontend/**/.vite/
+frontend/**/*.tsbuildinfo
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Docker / Local Data Volumes
+.docker-data/
+azurite-data/
+__blobstorage__/
+__queuestorage__/
+__azurite_db_*.json
+
+# Azure / Bicep compiled outputs
+infrastructure/bicep/**/*.json
+!infrastructure/bicep/bicepconfig.json
+.azure/
+
+# Logs
+*.log
+logs/

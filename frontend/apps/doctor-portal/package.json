@@ -1,0 +1,28 @@
+{
+  "name": "@mediconnect/doctor-portal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5174 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4174",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint src",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hookform/resolvers": "^4.1.0",
+    "@mediconnect/api-client": "workspace:*",
+    "@mediconnect/shared-config": "workspace:*",
+    "@mediconnect/shared-types": "workspace:*",
+    "@mediconnect/ui": "workspace:*",
+    "@mediconnect/validation": "workspace:*",
+    "@tanstack/react-query": "^5.66.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-hook-form": "^7.54.2",
+    "react-router-dom": "^7.1.5",
+    "zustand": "^5.0.3"
+  }
+}

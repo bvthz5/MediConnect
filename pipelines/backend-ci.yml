@@ -1,0 +1,53 @@
+# Azure DevOps CI Pipeline — FastAPI Modular Monolith & Azure Functions Workers
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - backend/**
+      - functions/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - backend/**
+      - functions/**
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - task: UsePythonVersion@0
+    displayName: Use Python 3.12
+    inputs:
+      versionSpec: "3.12"
+
+  - script: pip install uv
+    displayName: Install uv
+
+  - script: |
+      uv sync --extra dev
+      uv run ruff check app tests migrations
+      uv run ruff format --check app tests migrations
+      uv run mypy app
+      uv run pytest --junitxml=test-results/backend-pytest.xml --cov=app
+    workingDirectory: backend
+    displayName: Lint, typecheck, and test FastAPI backend
+
+  - script: |
+      uv sync --extra dev
+      uv run ruff check .
+      uv run pytest --junitxml=test-results/functions-pytest.xml
+    workingDirectory: functions
+    displayName: Lint and test Azure Functions workers
+
+  - task: PublishTestResults@2
+    condition: always()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: "**/test-results/*.xml"
+      testRunTitle: Backend & Functions Pytest Results

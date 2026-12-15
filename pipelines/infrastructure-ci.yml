@@ -1,0 +1,53 @@
+# Azure DevOps CI Pipeline — Bicep Lint, Build & PR What-If Validation
+# Uses Workload Identity Federation (OIDC service connection); zero stored client secrets.
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - infrastructure/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - infrastructure/**
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+    default: "sc-mediconnect-wif-dev"
+  - name: resourceGroupName
+    type: string
+    default: "rg-mediconnect-dev-centralindia"
+  - name: runWhatIf
+    type: boolean
+    default: false
+
+steps:
+  - script: |
+      az bicep version
+      az bicep build --file infrastructure/bicep/main.bicep --outfile $(Build.ArtifactStagingDirectory)/main.json
+      az bicep build-params --file infrastructure/bicep/parameters/dev.bicepparam --outfile $(Build.ArtifactStagingDirectory)/dev.parameters.json
+      az bicep build-params --file infrastructure/bicep/parameters/test.bicepparam --outfile $(Build.ArtifactStagingDirectory)/test.parameters.json
+      az bicep build-params --file infrastructure/bicep/parameters/prod.bicepparam --outfile $(Build.ArtifactStagingDirectory)/prod.parameters.json
+    displayName: Compile and lint Bicep templates and parameter files
+
+  - ${{ if eq(parameters.runWhatIf, true) }}:
+      - task: AzureCLI@2
+        displayName: Run Bicep What-If against Dev Resource Group
+        inputs:
+          azureSubscription: ${{ parameters.azureServiceConnection }}
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            az deployment group what-if \
+              --resource-group "${{ parameters.resourceGroupName }}" \
+              --template-file infrastructure/bicep/main.bicep \
+              --parameters infrastructure/bicep/parameters/dev.bicepparam

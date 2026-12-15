@@ -1,0 +1,16 @@
+{
+  "name": "@mediconnect/shared-config",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./eslint": "./eslint.base.mjs",
+    "./tokens.css": "./tokens.css"
+  },
+  "scripts": {
+    "typecheck": "echo \"@mediconnect/shared-config has no TS sources\"",
+    "lint": "echo \"@mediconnect/shared-config lint skipped\"",
+    "test": "echo \"@mediconnect/shared-config tests skipped\"",
+    "build": "echo \"@mediconnect/shared-config build skipped\""
+  }
+}

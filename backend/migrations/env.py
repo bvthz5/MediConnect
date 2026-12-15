@@ -1,0 +1,67 @@
+"""Alembic migration environment configured for Microsoft Azure SQL and SQLAlchemy 2.x.
+
+Design rules:
+- Loads connection settings dynamically from `app.core.config.get_settings()` (zero secrets).
+- Supports Entra-only managed identity authentication via `create_database_engine()`.
+- Uses `Base.metadata` from `app.database.base` so all 27 Phase 2 ORM models are discovered cleanly.
+- Enforces expand/contract backward-compatible migrations for blue-green App Service slot swaps.
+"""
+
+from logging.config import fileConfig
+
+from alembic import context
+from sqlalchemy import pool
+
+from app.core.config import get_settings
+from app.database.base import Base
+from app.database.connection import create_database_engine
+
+config = context.config
+
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
+
+target_metadata = Base.metadata
+
+
+def run_migrations_offline() -> None:
+    """Run migrations in 'offline' mode to emit SQL scripts without a live DB connection."""
+    settings = get_settings()
+    url = settings.build_sqlalchemy_url()
+    context.configure(
+        url=url,
+        target_metadata=target_metadata,
+        literal_binds=True,
+        dialect_opts={"paramstyle": "named"},
+        compare_type=True,
+        compare_server_default=True,
+    )
+
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def run_migrations_online() -> None:
+    """Run migrations in 'online' mode using the configured Azure SQL / SQL Server engine."""
+    settings = get_settings()
+    connectable = create_database_engine(settings)
+
+    with connectable.connect() as connection:
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            compare_type=True,
+            compare_server_default=True,
+            poolclass=pool.NullPool,
+        )
+
+        with context.begin_transaction():
+            context.run_migrations()
+
+    connectable.dispose()
+
+
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()

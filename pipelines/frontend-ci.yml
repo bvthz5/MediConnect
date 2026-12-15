@@ -1,0 +1,48 @@
+# Azure DevOps CI Pipeline — Frontend Monorepo (Patient, Doctor & Admin Portals)
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - frontend/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - frontend/**
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - task: NodeTool@0
+    displayName: Use Node.js 22.x
+    inputs:
+      versionSpec: "22.x"
+
+  - script: |
+      corepack enable
+      corepack prepare pnpm@11.12.0 --activate
+      pnpm install --frozen-lockfile
+    workingDirectory: frontend
+    displayName: Install pnpm workspace dependencies
+
+  - script: pnpm -r typecheck
+    workingDirectory: frontend
+    displayName: Run strict TypeScript typecheck
+
+  - script: pnpm -r lint
+    workingDirectory: frontend
+    displayName: Run ESLint across apps and shared packages
+
+  - script: pnpm -r test
+    workingDirectory: frontend
+    displayName: Run Vitest + React Testing Library unit tests
+
+  - script: pnpm -r build
+    workingDirectory: frontend
+    displayName: Build Patient, Doctor, and Admin portals

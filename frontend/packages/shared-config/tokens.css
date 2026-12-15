@@ -1,0 +1,13 @@
+/* MediConnect Shared Design Tokens (accessible healthcare palette aligned with BRD identity) */
+@theme {
+  --color-brand-primary: #0f4c5c;
+  --color-brand-primary-hover: #0b3a47;
+  --color-brand-accent: #0e7c7b;
+  --color-brand-surface: #f4f8f9;
+  --color-status-success: #15803d;
+  --color-status-warning: #b45309;
+  --color-status-danger: #b91c1c;
+  --color-ink-primary: #0f172a;
+  --color-ink-secondary: #475569;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}

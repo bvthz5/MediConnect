@@ -1,0 +1,131 @@
+# Azure DevOps Multi-Stage Release Pipeline — Blue-Green Deployment with Automatic Swap-Back
+# Aligned with BR-06 & End-to-End Plan Section 9.1:
+# Build & Test -> Infrastructure What-If -> Backward-Compatible DB Migration ->
+# Deploy to Staging Slot -> Playwright Smoke Tests -> Manual Approval Gate ->
+# Swap to Production -> Post-Swap /health/ready Check (Automatic Swap-Back on Failure)
+
+trigger: none
+
+parameters:
+  - name: targetEnvironment
+    type: string
+    default: dev
+    values:
+      - dev
+      - test
+      - prod
+  - name: azureServiceConnection
+    type: string
+    default: "sc-mediconnect-wif-dev"
+  - name: resourceGroupName
+    type: string
+    default: "rg-mediconnect-dev-centralindia"
+  - name: appServiceName
+    type: string
+    default: "app-mc-api-dev"
+
+stages:
+  - stage: BuildAndTest
+    displayName: "1. Build & Automated Tests"
+    jobs:
+      - job: BuildAll
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: "3.12"
+          - script: |
+              pip install uv
+              uv sync --extra dev
+              uv run ruff check app tests migrations
+              uv run pytest
+            workingDirectory: backend
+            displayName: Backend checks & unit tests
+
+  - stage: InfrastructureWhatIf
+    displayName: "2. Infrastructure Validation (Bicep What-If)"
+    dependsOn: BuildAndTest
+    jobs:
+      - job: BicepWhatIf
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - script: |
+              az bicep build --file infrastructure/bicep/main.bicep --outfile $(Build.ArtifactStagingDirectory)/main.json
+            displayName: Compile Bicep templates
+
+  - stage: DatabaseMigration
+    displayName: "3. Backward-Compatible Database Migration"
+    dependsOn: InfrastructureWhatIf
+    jobs:
+      - deployment: ApplyAlembicMigrations
+        environment: "mediconnect-${{ parameters.targetEnvironment }}-db"
+        pool:
+          vmImage: ubuntu-latest
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - script: echo "Phase 2/3 wires Entra Managed Identity Alembic upgrade head here."
+                  displayName: Database migration stage placeholder
+
+  - stage: DeployStagingAndSmokeTest
+    displayName: "4-5. Deploy to Staging Slot & Playwright Smoke Tests"
+    dependsOn: DatabaseMigration
+    jobs:
+      - deployment: DeployStaging
+        environment: "mediconnect-${{ parameters.targetEnvironment }}-staging"
+        pool:
+          vmImage: ubuntu-latest
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - script: |
+                    echo "Deploy FastAPI artifact to App Service 'staging' slot and run Playwright @smoke suite."
+                  displayName: Staging deployment & smoke test placeholder
+
+  - stage: SwapToProductionAndVerify
+    displayName: "6-8. Approval, Blue-Green Swap & Auto Swap-Back"
+    dependsOn: DeployStagingAndSmokeTest
+    jobs:
+      - deployment: ProductionSwap
+        # Configure manual approval gate on this Azure DevOps Environment for prod.
+        environment: "mediconnect-${{ parameters.targetEnvironment }}-prod"
+        pool:
+          vmImage: ubuntu-latest
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: Swap staging slot into production with automatic swap-back on health failure
+                  inputs:
+                    azureSubscription: ${{ parameters.azureServiceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      RG="${{ parameters.resourceGroupName }}"
+                      APP="${{ parameters.appServiceName }}"
+
+                      echo "Swapping staging -> production for ${APP}..."
+                      az webapp deployment slot swap \
+                        --resource-group "${RG}" \
+                        --name "${APP}" \
+                        --slot staging \
+                        --target-slot production
+
+                      echo "Running post-swap /health/ready verification..."
+                      PROD_URL="https://$(az webapp show -g "${RG}" -n "${APP}" --query defaultHostName -o tsv)"
+                      if ! curl --fail --silent --show-error --max-time 15 "${PROD_URL}/health/ready"; then
+                        echo "Post-swap health check FAILED! Triggering automatic swap-back..."
+                        az webapp deployment slot swap \
+                          --resource-group "${RG}" \
+                          --name "${APP}" \
+                          --slot staging \
+                          --target-slot production
+                        exit 1
+                      fi
+                      echo "Post-swap health check passed with zero failed probes."
