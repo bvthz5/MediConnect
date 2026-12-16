@@ -4,10 +4,25 @@ Thumbs.db
 desktop.ini
 *.swp
 *.swo
+*~
+~$*
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
 .idea/
+.vs/
+
+# AI Agent Rules, Local Configs & Documentation (kept locally, not pushed to GitHub)
+docs/
+AGENTS.md
+**/AGENTS.md
+CLAUDE.md
+**/CLAUDE.md
+.agent/
+.claude/
+.cursor/
+.cursorrules
+.gemini/
 
 # Environment & Secrets (NEVER commit real credentials)
 .env
@@ -27,45 +42,71 @@ functions/local.settings.json
 
 # Python / Backend / Functions
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
 .venv/
+**/.venv/
 venv/
 env/
 .pytest_cache/
+**/.pytest_cache/
 .mypy_cache/
+**/.mypy_cache/
 .ruff_cache/
+**/.ruff_cache/
 .coverage
 coverage.xml
 htmlcov/
+.tox/
+.nox/
 dist/
 build/
 *.egg-info/
 
 # Node / Frontend / Playwright
 node_modules/
+**/node_modules/
 .pnpm-store/
+.eslintcache
 frontend/**/dist/
 frontend/**/coverage/
 frontend/**/.vite/
 frontend/**/*.tsbuildinfo
+**/.turbo/
 playwright-report/
 test-results/
 blob-report/
 playwright/.cache/
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 
-# Docker / Local Data Volumes
+# Docker / Local Data Volumes & Database Backups
 .docker-data/
 azurite-data/
 __blobstorage__/
 __queuestorage__/
 __azurite_db_*.json
+*.bak
+*.trn
+*.ldf
+*.mdf
+*.ndf
+*.db
+*.sqlite
+*.sqlite3
 
 # Azure / Bicep compiled outputs
 infrastructure/bicep/**/*.json
 !infrastructure/bicep/bicepconfig.json
 .azure/
 
-# Logs
+# Logs & Temp Files
 *.log
 logs/
+*.tmp
+*.temp
+*.orig
+*.rej
