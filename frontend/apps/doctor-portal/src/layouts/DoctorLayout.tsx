@@ -1,5 +1,9 @@
+import { InteractionStatus } from "@azure/msal-browser";
+import { useIsAuthenticated, useMsal } from "@azure/msal-react";
+import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { PortalShell, type PortalNavItem } from "@mediconnect/ui";
+import { PortalShell, StatusBadge, type PortalNavItem } from "@mediconnect/ui";
+import { doctorLoginRequest } from "../auth/msalConfig";
 
 const NAV_ITEMS: Omit<PortalNavItem, "active">[] = [
   { label: "Overview", href: "/" },
@@ -14,11 +18,66 @@ const NAV_ITEMS: Omit<PortalNavItem, "active">[] = [
 export function DoctorLayout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const isAuthenticated = useIsAuthenticated();
+  const { instance, accounts, inProgress } = useMsal();
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
+  const isBusy = inProgress !== InteractionStatus.None;
+
+  const handleSignIn = async () => {
+    setAuthError(null);
+    try {
+      await instance.loginRedirect(doctorLoginRequest);
+    } catch {
+      setAuthError("Sign-in was cancelled or could not start. Please try again.");
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthError(null);
+    try {
+      await instance.logoutRedirect({
+        account: activeAccount ?? undefined,
+      });
+    } catch {
+      setAuthError("Unable to complete sign-out. Please refresh and try again.");
+    }
+  };
 
   const items: PortalNavItem[] = NAV_ITEMS.map((item) => ({
     ...item,
     active: location.pathname === item.href,
   }));
+
+  const headerControls = (
+    <div className="flex flex-wrap items-center gap-2">
+      {isBusy ? (
+        <StatusBadge tone="neutral">Authenticating...</StatusBadge>
+      ) : isAuthenticated && activeAccount ? (
+        <>
+          <span className="text-xs font-medium text-slate-700">
+            {activeAccount.name || activeAccount.username}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Sign Out
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void handleSignIn()}
+          className="rounded-md bg-[#0f4c5c] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0c3c49]"
+        >
+          Sign In
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <PortalShell
@@ -27,7 +86,16 @@ export function DoctorLayout() {
       identityProviderLabel="Microsoft Entra ID"
       navItems={items}
       onNavigate={(href) => navigate(href)}
+      headerRight={headerControls}
     >
+      {authError && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800"
+        >
+          {authError}
+        </div>
+      )}
       <Outlet />
     </PortalShell>
   );

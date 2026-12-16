@@ -1,9 +1,21 @@
 import axios, { type AxiosError, type AxiosInstance } from "axios";
-import type { ApiHealthResponse, CurrentPrincipal, ErrorEnvelope } from "@mediconnect/shared-types";
+import type {
+  AdminDashboardResponse,
+  ApiHealthResponse,
+  CurrentPrincipal,
+  ErrorEnvelope,
+  PatientConsentsResponse,
+  PatientConsentUpdateRequest,
+  PatientProfile,
+  PatientProfileUpdateRequest,
+  PatientRegistrationRequest,
+  PatientRegistrationResponse,
+} from "@mediconnect/shared-types";
 
 export interface ApiClientConfig {
   baseUrl: string;
   getAccessToken?: () => Promise<string | null> | string | null;
+  onUnauthorized?: () => void;
   timeoutMs?: number;
 }
 
@@ -50,6 +62,14 @@ export interface MediConnectApiClient {
   readonly http: AxiosInstance;
   getApiHealth: () => Promise<ApiHealthResponse>;
   getCurrentPrincipal: () => Promise<CurrentPrincipal>;
+  registerPatient: (payload: PatientRegistrationRequest) => Promise<PatientRegistrationResponse>;
+  getMyPatientProfile: () => Promise<PatientProfile>;
+  updateMyPatientProfile: (payload: PatientProfileUpdateRequest) => Promise<PatientProfile>;
+  getMyPatientConsents: () => Promise<PatientConsentsResponse>;
+  updateMyPatientConsents: (
+    payload: PatientConsentUpdateRequest,
+  ) => Promise<PatientConsentsResponse>;
+  getAdminDashboard: () => Promise<AdminDashboardResponse>;
 }
 
 /**
@@ -78,7 +98,13 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
 
   http.interceptors.response.use(
     (response) => response,
-    (error: unknown) => Promise.reject(normalizeAxiosError(error)),
+    (error: unknown) => {
+      const normalized = normalizeAxiosError(error);
+      if (normalized.statusCode === 401) {
+        config.onUnauthorized?.();
+      }
+      return Promise.reject(normalized);
+    },
   );
 
   return {
@@ -89,6 +115,40 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     },
     async getCurrentPrincipal(): Promise<CurrentPrincipal> {
       const response = await http.get<CurrentPrincipal>("/api/v1/identity/me");
+      return response.data;
+    },
+    async registerPatient(
+      payload: PatientRegistrationRequest,
+    ): Promise<PatientRegistrationResponse> {
+      const response = await http.post<PatientRegistrationResponse>(
+        "/api/v1/identity/register/patient",
+        payload,
+      );
+      return response.data;
+    },
+    async getMyPatientProfile(): Promise<PatientProfile> {
+      const response = await http.get<PatientProfile>("/api/v1/patients/me");
+      return response.data;
+    },
+    async updateMyPatientProfile(payload: PatientProfileUpdateRequest): Promise<PatientProfile> {
+      const response = await http.patch<PatientProfile>("/api/v1/patients/me", payload);
+      return response.data;
+    },
+    async getMyPatientConsents(): Promise<PatientConsentsResponse> {
+      const response = await http.get<PatientConsentsResponse>("/api/v1/patients/me/consents");
+      return response.data;
+    },
+    async updateMyPatientConsents(
+      payload: PatientConsentUpdateRequest,
+    ): Promise<PatientConsentsResponse> {
+      const response = await http.put<PatientConsentsResponse>(
+        "/api/v1/patients/me/consents",
+        payload,
+      );
+      return response.data;
+    },
+    async getAdminDashboard(): Promise<AdminDashboardResponse> {
+      const response = await http.get<AdminDashboardResponse>("/api/v1/reporting/admin-dashboard");
       return response.data;
     },
   };

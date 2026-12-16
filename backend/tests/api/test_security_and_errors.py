@@ -25,9 +25,11 @@ def test_protected_identity_endpoint_accepts_valid_local_dev_token(client: TestC
     )
     assert response.status_code == 200
     body = response.json()
+    assert body["user_id"] == 1
     assert body["subject_id"] == "doc-001"
     assert body["identity_provider"] == "EntraID"
     assert body["roles"] == ["Doctor"]
+    assert body["doctor_id"] == 101
     assert body["mfa_verified"] is True
 
 
@@ -38,8 +40,10 @@ def test_patient_dev_token_maps_to_entra_external_id(client: TestClient) -> None
     )
     assert response.status_code == 200
     body = response.json()
+    assert body["user_id"] == 2
     assert body["identity_provider"] == "EntraExternalID"
     assert body["roles"] == ["Patient"]
+    assert body["patient_id"] == 201
 
 
 def test_doctor_without_mfa_is_denied_by_policy() -> None:
@@ -51,6 +55,17 @@ def test_doctor_without_mfa_is_denied_by_policy() -> None:
     )
     with pytest.raises(AuthorizationError, match="MFA"):
         enforce_roles(doctor_no_mfa, {RoleName.DOCTOR})
+
+
+def test_admin_without_mfa_is_denied_by_policy() -> None:
+    admin_no_mfa = AuthenticatedUser(
+        subject_id="adm-002",
+        identity_provider=IdentityProvider.ENTRA_ID,
+        roles=frozenset({RoleName.ADMIN}),
+        mfa_verified=False,
+    )
+    with pytest.raises(AuthorizationError, match="MFA"):
+        enforce_roles(admin_no_mfa, {RoleName.ADMIN})
 
 
 def test_cross_role_access_is_denied() -> None:

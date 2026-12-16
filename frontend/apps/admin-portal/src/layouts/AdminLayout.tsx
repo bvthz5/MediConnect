@@ -1,34 +1,58 @@
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { PortalShell, type PortalNavItem } from "@mediconnect/ui";
+import { useState } from "react";
+import { Outlet, useLocation } from "react-router-dom";
+import { useAdminAuth } from "../auth/AdminAuthContext";
+import { AdminRouteGuard } from "../routes/AdminRouteGuard";
+import { AdminHeader } from "./AdminHeader";
+import { ADMIN_NAV_ITEMS, AdminSidebar } from "./AdminSidebar";
 
-const NAV_ITEMS: Omit<PortalNavItem, "active">[] = [
-  { label: "Overview", href: "/" },
-  { label: "Departments", href: "/departments", plannedPhase: "Phase 4" },
-  { label: "Specializations", href: "/specializations", plannedPhase: "Phase 4" },
-  { label: "Doctors", href: "/doctors", plannedPhase: "Phase 4" },
-  { label: "Schedules & Holidays", href: "/schedules", plannedPhase: "Phase 4" },
-  { label: "Hospital Config", href: "/configuration", plannedPhase: "Phase 4" },
-  { label: "Reporting", href: "/reporting", plannedPhase: "Phase 4+" },
-];
+function resolvePageTitle(pathname: string): string {
+  const match = ADMIN_NAV_ITEMS.find((item) => item.to === pathname);
+  return match?.label ?? "Dashboard";
+}
 
 export function AdminLayout() {
   const location = useLocation();
-  const navigate = useNavigate();
+  const { displayName, signOut } = useAdminAuth();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
-  const items: PortalNavItem[] = NAV_ITEMS.map((item) => ({
-    ...item,
-    active: location.pathname === item.href,
-  }));
+  const pageTitle = resolvePageTitle(location.pathname);
 
   return (
-    <PortalShell
-      portalName="Hospital Admin Portal"
-      portalRoleLabel="Hospital Administrator"
-      identityProviderLabel="Microsoft Entra ID"
-      navItems={items}
-      onNavigate={(href) => navigate(href)}
-    >
-      <Outlet />
-    </PortalShell>
+    <AdminRouteGuard>
+      <div className="flex min-h-screen bg-slate-50 text-slate-900">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-[#0B132B] focus:px-3 py-2 text-sm text-white"
+        >
+          Skip to main content
+        </a>
+
+        <AdminSidebar
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
+          mobileOpen={mobileDrawerOpen}
+          onCloseMobile={() => setMobileDrawerOpen(false)}
+          displayName={displayName}
+          onSignOut={() => void signOut()}
+        />
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <AdminHeader
+            pageTitle={pageTitle}
+            displayName={displayName}
+            onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+            onSignOut={() => void signOut()}
+          />
+
+          <main
+            id="main-content"
+            className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8"
+          >
+            <Outlet />
+          </main>
+        </div>
+      </div>
+    </AdminRouteGuard>
   );
 }

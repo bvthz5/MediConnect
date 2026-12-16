@@ -1,6 +1,7 @@
 """Shared FastAPI dependency providers for authentication, authorization, pagination, and DB."""
 
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, Query, Request
@@ -9,11 +10,17 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthenticationError
 from app.core.security import AuthenticatedUser, TokenVerifier, enforce_roles
+from app.integrations.entra.jwks import EntraJwksProvider
 from app.shared.constants.headers import CORRELATION_ID_HEADER
 from app.shared.constants.roles import RoleName
 from app.shared.utilities.pagination import PageParams, SortOrder, SortParams
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+@lru_cache(maxsize=4)
+def _get_jwks_provider(cache_ttl_seconds: int) -> EntraJwksProvider:
+    return EntraJwksProvider(cache_ttl_seconds=cache_ttl_seconds)
 
 
 def get_correlation_id(request: Request) -> str:
@@ -27,7 +34,10 @@ def get_correlation_id(request: Request) -> str:
 def get_token_verifier(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TokenVerifier:
-    return TokenVerifier(settings=settings)
+    return TokenVerifier(
+        settings=settings,
+        jwks_provider=_get_jwks_provider(settings.jwks_cache_ttl_seconds),
+    )
 
 
 async def get_current_user(
@@ -42,15 +52,15 @@ async def get_current_user(
 
 def require_roles(
     *roles: RoleName,
-    require_doctor_mfa: bool = True,
+    require_mfa: bool = True,
 ) -> Callable[..., AuthenticatedUser]:
-    """Dependency factory enforcing RBAC and Doctor MFA policy on protected routes."""
+    """Dependency factory enforcing RBAC and Doctor/Admin MFA policy (SDR-20)."""
     allowed = frozenset(roles)
 
     def _dependency(
         user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     ) -> AuthenticatedUser:
-        return enforce_roles(user, allowed, require_doctor_mfa=require_doctor_mfa)
+        return enforce_roles(user, allowed, require_mfa=require_mfa)
 
     return _dependency
 

@@ -1,25 +1,476 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "@mediconnect/api-client";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 
+const msalAuthState = vi.hoisted(() => ({
+  isAuthenticated: false,
+  inProgress: "none",
+  accounts: [] as Array<{ homeAccountId?: string; name?: string; username: string }>,
+  loginRedirect: vi.fn().mockResolvedValue(undefined),
+  logoutRedirect: vi.fn().mockResolvedValue(undefined),
+}));
+
+const apiMocks = vi.hoisted(() => ({
+  getApiHealth: vi.fn().mockResolvedValue({
+    status: "ok",
+    service: "MediConnect API",
+    version: "0.1.0",
+    environment: "local",
+    api_version: "v1",
+    timestamp_utc: "2026-12-16T00:00:00Z",
+    registered_modules: [],
+  }),
+  getCurrentPrincipal: vi.fn(),
+  getAdminDashboard: vi.fn(),
+  unauthorizedCallback: null as (() => void) | null,
+}));
+
+vi.mock("@azure/msal-react", () => ({
+  MsalProvider: ({ children }: { children: unknown }) => children,
+  useIsAuthenticated: () => msalAuthState.isAuthenticated,
+  useMsal: () => ({
+    instance: {
+      getActiveAccount: () => msalAuthState.accounts[0] ?? null,
+      loginRedirect: msalAuthState.loginRedirect,
+      logoutRedirect: msalAuthState.logoutRedirect,
+    },
+    accounts: msalAuthState.accounts,
+    inProgress: msalAuthState.inProgress,
+  }),
+}));
+
 vi.mock("./lib/api", () => ({
+  registerAdminUnauthorizedHandler: (handler: (() => void) | null) => {
+    apiMocks.unauthorizedCallback = handler;
+  },
   adminApiClient: {
-    getApiHealth: vi.fn().mockResolvedValue({
-      status: "ok",
-      service: "MediConnect API",
-      version: "0.1.0",
-      environment: "local",
-      api_version: "v1",
-      timestamp_utc: "2026-12-15T00:00:00Z",
-      registered_modules: [],
-    }),
+    getApiHealth: apiMocks.getApiHealth,
+    getCurrentPrincipal: apiMocks.getCurrentPrincipal,
+    getAdminDashboard: apiMocks.getAdminDashboard,
   },
 }));
 
-describe("Hospital Admin Portal App", () => {
-  it("renders Hospital Admin Portal shell and live API health status", async () => {
+function mockAuthorizedAdmin() {
+  msalAuthState.isAuthenticated = true;
+  msalAuthState.accounts = [
+    { homeAccountId: "adm-1", name: "MediConnect Admin", username: "admin@hospital.local" },
+  ];
+  apiMocks.getCurrentPrincipal.mockResolvedValue({
+    user_id: 2,
+    subject_id: "adm-001",
+    identity_provider: "EntraID",
+    roles: ["Admin"],
+    email: "admin@hospital.local",
+    display_name: "MediConnect Admin",
+    account_status: "Active",
+    mfa_verified: true,
+  });
+  apiMocks.getAdminDashboard.mockResolvedValue({
+    generated_at_utc: "2026-12-16T12:00:00Z",
+    kpis: {
+      total_doctors: 15,
+      active_doctors: 12,
+      total_departments: 5,
+      total_specializations: 9,
+      upcoming_appointments: 28,
+      todays_appointments: 7,
+    },
+    doctors_by_department: [
+      { department_id: 1, department_name: "Cardiology", is_active: true, doctor_count: 5 },
+      { department_id: 2, department_name: "General Medicine", is_active: true, doctor_count: 7 },
+    ],
+    appointment_trends: [
+      { trend_date: "2026-12-10", label: "Thu", total_appointments: 4 },
+      { trend_date: "2026-12-11", label: "Fri", total_appointments: 6 },
+      { trend_date: "2026-12-12", label: "Sat", total_appointments: 2 },
+      { trend_date: "2026-12-13", label: "Sun", total_appointments: 1 },
+      { trend_date: "2026-12-14", label: "Mon", total_appointments: 8 },
+      { trend_date: "2026-12-15", label: "Tue", total_appointments: 5 },
+      { trend_date: "2026-12-16", label: "Wed", total_appointments: 7 },
+    ],
+    operational_overview: {
+      total_slots: 50,
+      available_slots: 30,
+      reserved_slots: 15,
+      blocked_slots: 5,
+      pending_doctors: 3,
+      active_departments: 5,
+      active_specializations: 8,
+      waiting_list_entries: 4,
+    },
+  });
+}
+
+describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
+  beforeEach(() => {
+    msalAuthState.isAuthenticated = false;
+    msalAuthState.inProgress = "none";
+    msalAuthState.accounts = [];
+    msalAuthState.loginRedirect.mockClear();
+    msalAuthState.logoutRedirect.mockClear();
+    apiMocks.getCurrentPrincipal.mockReset();
+    apiMocks.getAdminDashboard.mockReset();
+    apiMocks.unauthorizedCallback = null;
+    window.history.pushState({}, "", "/");
+  });
+
+  it("renders Hospital Command Center Admin login page and triggers loginRedirect", () => {
     render(<App />);
-    expect(screen.getByText("Hospital Admin Portal")).toBeInTheDocument();
-    expect(await screen.findByText(/MediConnect API v0\.1\.0 Connected/i)).toBeInTheDocument();
+    expect(screen.getByText("MEDICONNECT / ADMIN PORTAL")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Welcome to MediConnect" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Sign in to access your hospital administration workspace."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Microsoft Entra ID")).toBeInTheDocument();
+    expect(screen.getByText("Authorized Admin Account")).toBeInTheDocument();
+    expect(screen.getByText("Multi-Factor Authentication Required")).toBeInTheDocument();
+    expect(screen.getByText("Protected by Microsoft Entra ID")).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: /MediConnect modern hospital facility/i }),
+    ).toBeInTheDocument();
+
+    // Ensure no forbidden local password / checkbox / email fields exist
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Continue with Microsoft/i }));
+    expect(msalAuthState.loginRedirect).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows disabled loading state while MSAL login redirect is in progress", () => {
+    msalAuthState.inProgress = "login";
+    window.history.pushState({}, "", "/login");
+    render(<App />);
+    const btn = screen.getByRole("button", { name: /Connecting to Microsoft/i });
+    expect(btn).toBeDisabled();
+    expect(btn).toHaveAttribute("aria-busy", "true");
+  });
+
+  it("protects /departments when unauthenticated by showing login page", () => {
+    window.history.pushState({}, "", "/departments");
+    render(<App />);
+    expect(screen.getByRole("heading", { name: "Welcome to MediConnect" })).toBeInTheDocument();
+    expect(screen.queryByText("Planned Capabilities")).not.toBeInTheDocument();
+  });
+
+  it("renders Stage A3 live dashboard KPIs, charts, sidebar navigation, and placeholder pages", async () => {
+    mockAuthorizedAdmin();
+    render(<App />);
+
+    // Dashboard KPIs & Charts from live API
+    expect(await screen.findByText("Hospital Operational Dashboard")).toBeInTheDocument();
+    expect(await screen.findByText("Live SQL Data")).toBeInTheDocument();
+    for (const kpi of [
+      "Total Doctors",
+      "Active Doctors",
+      "Total Departments",
+      "Total Specializations",
+      "Upcoming Appointments",
+      "Today's Appointments",
+    ]) {
+      expect(screen.getByText(kpi)).toBeInTheDocument();
+    }
+    expect(screen.getByText("15")).toBeInTheDocument();
+    expect(screen.getByText("12")).toBeInTheDocument();
+    expect(screen.getByText("28")).toBeInTheDocument();
+    expect(screen.getByText("Cardiology")).toBeInTheDocument();
+    expect(screen.getByText("Doctors by Department")).toBeInTheDocument();
+    expect(screen.getByText("Appointment Trends")).toBeInTheDocument();
+    expect(screen.getByText("Operational Overview")).toBeInTheDocument();
+    expect(screen.getByText("Operational Readiness & Activity")).toBeInTheDocument();
+
+    // Navigate via sidebar to Departments placeholder page
+    const deptLink = screen.getByRole("link", { name: /Departments/i });
+    fireEvent.click(deptLink);
+    expect(await screen.findByText("Planned Capabilities")).toBeInTheDocument();
+    expect(screen.getByText("Module Scheduled for Phase 4")).toBeInTheDocument();
+  });
+
+  it("renders loading skeletons, empty database state, and error retry state on dashboard", async () => {
+    mockAuthorizedAdmin();
+    let resolveDashboard: ((value: unknown) => void) | null = null;
+    apiMocks.getAdminDashboard.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDashboard = resolve;
+        }),
+    );
+
+    const { unmount } = render(<App />);
+    expect(await screen.findByLabelText("Loading operational KPIs")).toBeInTheDocument();
+    expect(screen.getByLabelText("Loading operational charts")).toBeInTheDocument();
+
+    act(() => {
+      resolveDashboard?.({
+        generated_at_utc: "2026-12-16T12:00:00Z",
+        kpis: {
+          total_doctors: 0,
+          active_doctors: 0,
+          total_departments: 0,
+          total_specializations: 0,
+          upcoming_appointments: 0,
+          todays_appointments: 0,
+        },
+        doctors_by_department: [],
+        appointment_trends: [
+          { trend_date: "2026-12-16", label: "Wed", total_appointments: 0 },
+        ],
+        operational_overview: {
+          total_slots: 0,
+          available_slots: 0,
+          reserved_slots: 0,
+          blocked_slots: 0,
+          pending_doctors: 0,
+          active_departments: 0,
+          active_specializations: 0,
+          waiting_list_entries: 0,
+        },
+      });
+    });
+
+    expect(await screen.findByText("No Department Data")).toBeInTheDocument();
+    expect(screen.getByText("No Recent Appointments")).toBeInTheDocument();
+    expect(screen.getByText("No Upcoming Slots")).toBeInTheDocument();
+    unmount();
+
+    apiMocks.getAdminDashboard.mockRejectedValueOnce(
+      new ApiRequestError({
+        message: "Administrator role is required.",
+        statusCode: 403,
+        errorCode: "forbidden",
+        correlationId: "c-403",
+      }),
+    );
+    render(<App />);
+    expect(await screen.findByText("Administrator Authorization Required")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry Dashboard Load" })).toBeInTheDocument();
+  });
+
+  it("supports sidebar collapse, mobile drawer, user dropdown menu, and Sign Out", async () => {
+    mockAuthorizedAdmin();
+    render(<App />);
+    expect(await screen.findByText("Live SQL Data")).toBeInTheDocument();
+
+    // Desktop sidebar collapse toggle
+    const collapseBtn = screen.getByRole("button", { name: "Collapse sidebar" });
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(collapseBtn);
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    // Mobile drawer open/close
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close navigation menu" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Header user menu dropdown -> Sign Out
+    const userMenuBtn = screen.getByRole("button", { name: /MediConnect Admin/i });
+    fireEvent.click(userMenuBtn);
+    const menuSignOut = screen.getByRole("menuitem", { name: "Sign Out" });
+    fireEvent.click(menuSignOut);
+
+    await waitFor(() => {
+      expect(msalAuthState.logoutRedirect).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("rejects Doctor and Patient accounts from Admin routes", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [{ homeAccountId: "doc-1", username: "doc@hospital.local" }];
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      subject_id: "doc-001",
+      identity_provider: "EntraID",
+      roles: ["Doctor"],
+      email: "doc@hospital.local",
+      display_name: "Dr. Test",
+      account_status: "Active",
+      mfa_verified: true,
+    });
+
+    window.history.pushState({}, "", "/departments");
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("Administrator Access Required")).toBeInTheDocument();
+    unmount();
+
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      subject_id: "pat-001",
+      identity_provider: "EntraExternalID",
+      roles: ["Patient"],
+      email: "pat@example.com",
+      display_name: "Patient Test",
+      account_status: "Active",
+      mfa_verified: false,
+    });
+    render(<App />);
+    expect(await screen.findByText("Administrator Access Required")).toBeInTheDocument();
+  });
+
+  it("rejects inactive accounts and missing MFA assurance", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [{ homeAccountId: "adm-2", username: "adm2@hospital.local" }];
+
+    apiMocks.getCurrentPrincipal.mockRejectedValueOnce(
+      new ApiRequestError({
+        message: "User account is not active.",
+        statusCode: 403,
+        errorCode: "forbidden",
+        correlationId: "c1",
+      }),
+    );
+
+    window.history.pushState({}, "", "/departments");
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("Administrator Account Inactive")).toBeInTheDocument();
+    unmount();
+
+    apiMocks.getCurrentPrincipal.mockRejectedValueOnce(
+      new ApiRequestError({
+        message: "Multi-factor authentication (MFA) is required for doctors and administrators.",
+        statusCode: 403,
+        errorCode: "forbidden",
+        correlationId: "c2",
+      }),
+    );
+
+    render(<App />);
+    expect(
+      await screen.findByText("Multi-Factor Authentication (MFA) Required"),
+    ).toBeInTheDocument();
+  });
+
+  it("handles centralized 401 session expiration without infinite redirect loops", async () => {
+    mockAuthorizedAdmin();
+    render(<App />);
+    expect(await screen.findByText("Live SQL Data")).toBeInTheDocument();
+
+    act(() => {
+      apiMocks.unauthorizedCallback?.();
+    });
+
+    expect(await screen.findByRole("heading", { name: "Welcome to MediConnect" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/session has expired/i);
+    expect(msalAuthState.loginRedirect).not.toHaveBeenCalled();
+  });
+
+  it("hides Admin shell and MFA badge when unauthorized or identity API fails", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [{ homeAccountId: "doc-1", username: "doc@hospital.local" }];
+    apiMocks.getCurrentPrincipal.mockResolvedValueOnce({
+      subject_id: "doc-001",
+      identity_provider: "EntraID",
+      roles: ["Doctor"],
+      email: "doc@hospital.local",
+      display_name: "Dr. Test",
+      account_status: "Active",
+      mfa_verified: true,
+    });
+
+    window.history.pushState({}, "", "/doctors");
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("Administrator Access Required")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Admin sidebar navigation" })).not.toBeInTheDocument();
+    expect(screen.queryByText("MFA Verified")).not.toBeInTheDocument();
+    unmount();
+
+    apiMocks.getCurrentPrincipal.mockRejectedValueOnce(new Error("Identity API unreachable"));
+    render(<App />);
+    expect(await screen.findByText("Identity Verification Failed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry Verification" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Admin sidebar navigation" })).not.toBeInTheDocument();
+  });
+
+  it("protects all Admin routes on direct navigation and shows dismissible login error on redirect failure", async () => {
+    for (const route of ["/specializations", "/doctors", "/schedules", "/configuration", "/reporting"]) {
+      window.history.pushState({}, "", route);
+      const { unmount } = render(<App />);
+      expect(screen.getByRole("heading", { name: "Welcome to MediConnect" })).toBeInTheDocument();
+      unmount();
+    }
+
+    msalAuthState.loginRedirect.mockRejectedValueOnce(new Error("Popup/redirect cancelled"));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Continue with Microsoft/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/cancelled or could not be started/i);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("formats large KPI numbers, handles null analytics safely, and closes header menu on Escape", async () => {
+    mockAuthorizedAdmin();
+    apiMocks.getAdminDashboard.mockResolvedValueOnce({
+      generated_at_utc: "2026-12-16T12:00:00Z",
+      kpis: {
+        total_doctors: 12500,
+        active_doctors: 10400,
+        total_departments: 120,
+        total_specializations: 350,
+        upcoming_appointments: 48200,
+        todays_appointments: 1350,
+      },
+      doctors_by_department: null,
+      appointment_trends: null,
+      operational_overview: {
+        total_slots: 0,
+        available_slots: 0,
+        reserved_slots: 0,
+        blocked_slots: 0,
+        pending_doctors: 2100,
+        active_departments: 110,
+        active_specializations: 340,
+        waiting_list_entries: 0,
+      },
+    });
+
+    render(<App />);
+    expect(await screen.findByText("12,500")).toBeInTheDocument();
+    expect(screen.getByText("48,200")).toBeInTheDocument();
+    expect(screen.getByText("No Department Data")).toBeInTheDocument();
+
+    const userMenuBtn = screen.getByRole("button", { name: /MediConnect Admin/i });
+    fireEvent.click(userMenuBtn);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(userMenuBtn, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("navigates across all 7 Admin routes and closes mobile drawer on Escape", async () => {
+    mockAuthorizedAdmin();
+    render(<App />);
+    expect(await screen.findByText("Hospital Operational Dashboard")).toBeInTheDocument();
+
+    const plannedRoutes = [
+      { label: "Departments", phaseText: "Module Scheduled for Phase 4" },
+      { label: "Specializations", phaseText: "Module Scheduled for Phase 4" },
+      { label: "Doctors", phaseText: "Module Scheduled for Phase 4" },
+      { label: "Schedules", phaseText: "Module Scheduled for Phase 4" },
+      { label: "Configuration", phaseText: "Module Scheduled for Phase 4" },
+      { label: "Reporting", phaseText: "Module Scheduled for Phase 4+" },
+    ];
+
+    for (const route of plannedRoutes) {
+      fireEvent.click(screen.getByRole("link", { name: new RegExp(route.label, "i") }));
+      expect(await screen.findByRole("heading", { level: 1, name: route.label })).toBeInTheDocument();
+      expect(screen.getByText(route.phaseText)).toBeInTheDocument();
+      expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent(
+        `MediConnect Admin/${route.label}`,
+      );
+    }
+
+    // Return to Dashboard
+    fireEvent.click(screen.getByRole("link", { name: /Dashboard/i }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeInTheDocument();
+
+    // Mobile drawer Escape-key close
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

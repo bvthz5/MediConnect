@@ -4,6 +4,7 @@ from collections.abc import Generator
 
 from sqlalchemy.orm import Session, sessionmaker
 
+import app.database.models  # noqa: F401  # Register all 27 ORM mappers before queries execute
 from app.database.connection import get_engine
 
 

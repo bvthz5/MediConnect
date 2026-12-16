@@ -12,6 +12,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@azure/msal-browser": "^5.31.2",
+    "@azure/msal-react": "^5.9.0",
     "@hookform/resolvers": "^4.1.0",
     "@mediconnect/api-client": "workspace:*",
     "@mediconnect/shared-config": "workspace:*",

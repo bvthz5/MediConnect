@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     """Strongly typed runtime configuration for the MediConnect FastAPI backend."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=("../.env", ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -53,7 +53,9 @@ class Settings(BaseSettings):
     db_port: int = 1433
     db_name: str = "MediConnectDev"
     db_user: str | None = None
-    db_password: str | None = None
+    db_password: str | None = Field(default=None, repr=False)
+    db_migration_user: str | None = None
+    db_migration_password: str | None = Field(default=None, repr=False)
     db_encrypt: bool = True
     db_trust_server_certificate: bool = False
     db_always_encrypted: bool = False
@@ -62,18 +64,26 @@ class Settings(BaseSettings):
     db_pool_timeout: int = 30
     db_connect_timeout: int = 15
 
-    # Authentication — Microsoft Entra ID (staff) & Entra External ID (patients)
+    # Authentication — Microsoft Entra ID (workforce) & Entra External ID (patients)
     auth_mode: AuthMode = "entra"
     dev_auth_allow_insecure_local: bool = False
 
     entra_staff_tenant_id: str = ""
+    entra_staff_client_id: str = ""
     entra_staff_audience: str = "api://mediconnect-api"
     entra_staff_issuer: str = ""
+    entra_staff_authority: str = ""
+    entra_staff_metadata_url: str = ""
+    entra_staff_jwks_uri: str = ""
 
     entra_patient_tenant_id: str = ""
+    entra_patient_client_id: str = ""
     entra_patient_subdomain: str = ""
     entra_patient_audience: str = "api://mediconnect-api"
     entra_patient_issuer: str = ""
+    entra_patient_authority: str = ""
+    entra_patient_metadata_url: str = ""
+    entra_patient_jwks_uri: str = ""
     jwks_cache_ttl_seconds: int = 3600
 
     # Azure Services (Managed Identity in cloud; Azurite locally)
@@ -112,6 +122,24 @@ class Settings(BaseSettings):
                 raise ValueError("DB_TRUST_SERVER_CERTIFICATE must be false in staging/production.")
             if self.debug:
                 raise ValueError("DEBUG must be false in staging/production.")
+            if not self.resolved_staff_issuer or not self.entra_staff_audience:
+                raise ValueError(
+                    "Entra ID staff issuer and audience must be configured in staging/production."
+                )
+            if not self.resolved_patient_issuer or not self.entra_patient_audience:
+                raise ValueError(
+                    "Entra External ID patient issuer and audience must be configured "
+                    "in staging/production."
+                )
+
+        if (
+            self.resolved_staff_issuer
+            and self.resolved_patient_issuer
+            and self.resolved_staff_issuer.rstrip("/") == self.resolved_patient_issuer.rstrip("/")
+        ):
+            raise ValueError(
+                "Staff Entra ID issuer and Patient Entra External ID issuer must be distinct."
+            )
 
         return self
 
@@ -120,25 +148,60 @@ class Settings(BaseSettings):
         return self.environment in ("local", "development")
 
     @property
+    def resolved_staff_authority(self) -> str:
+        if self.entra_staff_authority:
+            return self.entra_staff_authority.rstrip("/")
+        if self.entra_staff_tenant_id:
+            return f"https://login.microsoftonline.com/{self.entra_staff_tenant_id}"
+        return ""
+
+    @property
     def resolved_staff_issuer(self) -> str:
         if self.entra_staff_issuer:
-            return self.entra_staff_issuer
+            return self.entra_staff_issuer.rstrip("/")
         if self.entra_staff_tenant_id:
             return f"https://login.microsoftonline.com/{self.entra_staff_tenant_id}/v2.0"
         return ""
 
     @property
-    def resolved_patient_issuer(self) -> str:
-        if self.entra_patient_issuer:
-            return self.entra_patient_issuer
+    def resolved_staff_metadata_url(self) -> str:
+        if self.entra_staff_metadata_url:
+            return self.entra_staff_metadata_url
+        if self.resolved_staff_issuer:
+            return f"{self.resolved_staff_issuer}/.well-known/openid-configuration"
+        return ""
+
+    @property
+    def resolved_patient_authority(self) -> str:
+        if self.entra_patient_authority:
+            return self.entra_patient_authority.rstrip("/")
         if self.entra_patient_subdomain and self.entra_patient_tenant_id:
             return (
                 f"https://{self.entra_patient_subdomain}.ciamlogin.com/"
+                f"{self.entra_patient_tenant_id}"
+            )
+        return ""
+
+    @property
+    def resolved_patient_issuer(self) -> str:
+        if self.entra_patient_issuer:
+            return self.entra_patient_issuer.rstrip("/")
+        if self.entra_patient_tenant_id:
+            return (
+                f"https://{self.entra_patient_tenant_id}.ciamlogin.com/"
                 f"{self.entra_patient_tenant_id}/v2.0"
             )
         return ""
 
-    def build_odbc_connection_string(self) -> str:
+    @property
+    def resolved_patient_metadata_url(self) -> str:
+        if self.entra_patient_metadata_url:
+            return self.entra_patient_metadata_url
+        if self.resolved_patient_issuer:
+            return f"{self.resolved_patient_issuer}/.well-known/openid-configuration"
+        return ""
+
+    def build_odbc_connection_string(self, *, use_migration_credentials: bool = False) -> str:
         """Build an ODBC Driver 18 connection string for SQL Server / Azure SQL."""
         parts = [
             f"DRIVER={{{self.db_driver}}}",
@@ -152,16 +215,33 @@ class Settings(BaseSettings):
             parts.append("ColumnEncryption=Enabled")
 
         if self.db_auth_mode == "sql_password":
-            if self.db_user:
-                parts.append(f"UID={self.db_user}")
-            if self.db_password:
-                parts.append(f"PWD={self.db_password}")
+            user: str | None
+            password: str | None
+            if use_migration_credentials and self.db_migration_user:
+                user = self.db_migration_user
+                password = self.db_migration_password
+                if not password:
+                    raise ValueError(
+                        "DB_MIGRATION_PASSWORD must be set when DB_MIGRATION_USER is configured."
+                    )
+            else:
+                user = self.db_user
+                password = self.db_password
+
+            if user:
+                escaped_user = user.replace("}", "}}")
+                parts.append(f"UID={{{escaped_user}}}")
+            if password:
+                escaped_pwd = password.replace("}", "}}")
+                parts.append(f"PWD={{{escaped_pwd}}}")
 
         return ";".join(parts) + ";"
 
-    def build_sqlalchemy_url(self) -> str:
+    def build_sqlalchemy_url(self, *, use_migration_credentials: bool = False) -> str:
         """Return the SQLAlchemy 2.x mssql+pyodbc URL using odbc_connect."""
-        odbc_str = self.build_odbc_connection_string()
+        odbc_str = self.build_odbc_connection_string(
+            use_migration_credentials=use_migration_credentials
+        )
         return f"mssql+pyodbc:///?odbc_connect={quote_plus(odbc_str)}"
 
 

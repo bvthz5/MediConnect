@@ -19,6 +19,7 @@ from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.database import models as _registered_models  # noqa: F401
 from app.database.connection import dispose_engine
 from app.database.health import check_database_health
 from app.shared.middleware.correlation_id import CorrelationIdMiddleware

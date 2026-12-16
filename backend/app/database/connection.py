@@ -30,10 +30,14 @@ def _encode_azure_sql_token(raw_token: str) -> bytes:
     return struct.pack(f"<I{len(token_bytes)}s", len(token_bytes), token_bytes)
 
 
-def create_database_engine(settings: Settings | None = None) -> Engine:
+def create_database_engine(
+    settings: Settings | None = None,
+    *,
+    use_migration_credentials: bool = False,
+) -> Engine:
     """Construct a configured SQLAlchemy 2.x Engine for Microsoft Azure SQL / SQL Server."""
     cfg = settings or get_settings()
-    url = cfg.build_sqlalchemy_url()
+    url = cfg.build_sqlalchemy_url(use_migration_credentials=use_migration_credentials)
 
     engine = create_engine(
         url,

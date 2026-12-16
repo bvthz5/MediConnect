@@ -1,0 +1,128 @@
+"""SQLAlchemy 2.x ORM models for the notification module (Wave 11).
+
+Owns: Notification, NotificationDelivery (2 tables, 15 columns).
+"""
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.mssql import DATETIME2, NVARCHAR
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database.base import Base
+
+if TYPE_CHECKING:
+    from app.modules.appointment.models import Appointment
+    from app.modules.identity.models import UserAccount
+
+
+class Notification(Base):
+    """Scheduled or queued notification message (confirmation, 24h/1h reminder, etc.)."""
+
+    __tablename__ = "Notification"
+    __table_args__ = (
+        CheckConstraint(
+            "NotificationType IN "
+            "(N'Confirmation', N'Reminder24h', N'Reminder1h', N'Cancellation', N'WaitingList')",
+            name="NotificationType",
+        ),
+        CheckConstraint("Channel IN (N'SMS', N'Email')", name="Channel"),
+        CheckConstraint(
+            "NotificationStatus IN (N'Queued', N'Sent', N'Failed', N'Cancelled')",
+            name="NotificationStatus",
+        ),
+        Index("IX_Notification_Status_Scheduled", "NotificationStatus", "ScheduledAt"),
+    )
+
+    notification_id: Mapped[int] = mapped_column(
+        "NotificationID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    recipient_user_id: Mapped[int] = mapped_column(
+        "RecipientUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    appointment_id: Mapped[int | None] = mapped_column(
+        "AppointmentID",
+        BigInteger,
+        ForeignKey("Appointment.AppointmentID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    notification_type: Mapped[str] = mapped_column("NotificationType", NVARCHAR(40), nullable=False)
+    channel: Mapped[str] = mapped_column("Channel", NVARCHAR(20), nullable=False)
+    scheduled_at: Mapped[datetime] = mapped_column(
+        "ScheduledAt", DATETIME2(precision=3), nullable=False
+    )
+    notification_status: Mapped[str] = mapped_column(
+        "NotificationStatus",
+        NVARCHAR(20),
+        nullable=False,
+        server_default=text("N'Queued'"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    recipient_user: Mapped["UserAccount"] = relationship(
+        "UserAccount", back_populates="notifications", passive_deletes=True
+    )
+    appointment: Mapped["Appointment | None"] = relationship(
+        "Appointment", back_populates="notifications", passive_deletes=True
+    )
+    deliveries: Mapped[list["NotificationDelivery"]] = relationship(
+        "NotificationDelivery", back_populates="notification", passive_deletes=True
+    )
+
+
+class NotificationDelivery(Base):
+    """Individual delivery attempt and ACS provider outcome for a Notification."""
+
+    __tablename__ = "NotificationDelivery"
+    __table_args__ = (
+        UniqueConstraint("NotificationID", "AttemptNumber"),
+        CheckConstraint("AttemptNumber > 0", name="AttemptNumber"),
+        CheckConstraint(
+            "DeliveryStatus IN (N'Accepted', N'Delivered', N'Failed')",
+            name="DeliveryStatus",
+        ),
+    )
+
+    delivery_id: Mapped[int] = mapped_column(
+        "DeliveryID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    notification_id: Mapped[int] = mapped_column(
+        "NotificationID",
+        BigInteger,
+        ForeignKey("Notification.NotificationID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    attempt_number: Mapped[int] = mapped_column("AttemptNumber", Integer, nullable=False)
+    provider_message_ref: Mapped[str | None] = mapped_column(
+        "ProviderMessageRef", NVARCHAR(200), nullable=True
+    )
+    attempted_at: Mapped[datetime] = mapped_column(
+        "AttemptedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    delivery_status: Mapped[str] = mapped_column("DeliveryStatus", NVARCHAR(20), nullable=False)
+    failure_code: Mapped[str | None] = mapped_column("FailureCode", NVARCHAR(80), nullable=True)
+
+    notification: Mapped["Notification"] = relationship(
+        "Notification", back_populates="deliveries", passive_deletes=True
+    )

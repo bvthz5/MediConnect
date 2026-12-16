@@ -13,6 +13,7 @@ from alembic import context
 from sqlalchemy import pool
 
 from app.core.config import get_settings
+from app.database import models as _models  # noqa: F401  # Register all 27 ORM models
 from app.database.base import Base
 from app.database.connection import create_database_engine
 
@@ -27,7 +28,7 @@ target_metadata = Base.metadata
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode to emit SQL scripts without a live DB connection."""
     settings = get_settings()
-    url = settings.build_sqlalchemy_url()
+    url = settings.build_sqlalchemy_url(use_migration_credentials=True)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -42,9 +43,9 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    """Run migrations in 'online' mode using the configured Azure SQL / SQL Server engine."""
+    """Run migrations in 'online' mode using the dedicated migration account / Azure SQL engine."""
     settings = get_settings()
-    connectable = create_database_engine(settings)
+    connectable = create_database_engine(settings, use_migration_credentials=True)
 
     with connectable.connect() as connection:
         context.configure(

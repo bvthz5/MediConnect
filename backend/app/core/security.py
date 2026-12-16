@@ -17,9 +17,12 @@ from jwt import InvalidTokenError
 
 from app.core.config import Settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
+from app.core.logging import get_logger
 from app.integrations.entra.jwks import EntraJwksProvider
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import IdentityProvider
+
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,13 +136,24 @@ class TokenVerifier:
         except InvalidTokenError as exc:
             raise AuthenticationError("Malformed JWT.") from exc
 
+        alg = str(unverified_header.get("alg", ""))
+        if alg != "RS256":
+            raise AuthenticationError("Unsupported JWT signing algorithm.")
+
         kid = unverified_header.get("kid")
-        issuer = str(unverified_claims.get("iss", ""))
-        if not kid or not issuer:
+        issuer = str(unverified_claims.get("iss", "")).rstrip("/")
+        if not isinstance(kid, str) or not kid or not issuer:
             raise AuthenticationError("JWT missing required 'kid' or 'iss' claim.")
 
-        provider, expected_audience = self._resolve_issuer_config(issuer)
-        signing_key = await self._jwks_provider.get_signing_key(issuer=issuer, kid=kid)
+        provider, expected_audience, expected_tenant_id, metadata_url, jwks_uri = (
+            self._resolve_issuer_config(issuer)
+        )
+        signing_key = await self._jwks_provider.get_signing_key(
+            issuer=issuer,
+            kid=kid,
+            metadata_url=metadata_url or None,
+            jwks_uri=jwks_uri or None,
+        )
 
         try:
             verified: dict[str, Any] = jwt.decode(
@@ -148,12 +162,27 @@ class TokenVerifier:
                 algorithms=["RS256"],
                 audience=expected_audience,
                 issuer=issuer,
-                options={"require": ["exp", "iss", "aud", "sub"]},
+                options={
+                    "require": ["exp", "iss", "aud", "sub", "tid"],
+                    "verify_exp": True,
+                    "verify_nbf": True,
+                    "verify_iss": True,
+                    "verify_aud": True,
+                },
             )
         except InvalidTokenError as exc:
+            logger.warning(
+                "jwt_validation_failed",
+                identity_provider=provider.value,
+                error_type=type(exc).__name__,
+            )
             raise AuthenticationError("JWT signature or claims validation failed.") from exc
 
-        subject = str(verified.get("oid") or verified.get("sub") or "")
+        token_tid = str(verified.get("tid") or "").strip()
+        if not token_tid or token_tid != expected_tenant_id:
+            raise AuthenticationError("JWT tenant ID validation failed.")
+
+        subject = str(verified.get("oid") or verified.get("sub") or "").strip()
         if not subject:
             raise AuthenticationError("JWT missing subject identifier.")
 
@@ -167,14 +196,36 @@ class TokenVerifier:
             raw_claims=verified,
         )
 
-    def _resolve_issuer_config(self, issuer: str) -> tuple[IdentityProvider, str]:
-        staff_issuer = self._settings.resolved_staff_issuer
-        patient_issuer = self._settings.resolved_patient_issuer
+    def _resolve_issuer_config(self, issuer: str) -> tuple[IdentityProvider, str, str, str, str]:
+        normalized = issuer.rstrip("/")
+        staff_issuer = self._settings.resolved_staff_issuer.rstrip("/")
+        patient_issuer = self._settings.resolved_patient_issuer.rstrip("/")
 
-        if staff_issuer and issuer.rstrip("/") == staff_issuer.rstrip("/"):
-            return IdentityProvider.ENTRA_ID, self._settings.entra_staff_audience
-        if patient_issuer and issuer.rstrip("/") == patient_issuer.rstrip("/"):
-            return IdentityProvider.ENTRA_EXTERNAL_ID, self._settings.entra_patient_audience
+        if staff_issuer and normalized == staff_issuer:
+            if not self._settings.entra_staff_audience:
+                raise AuthenticationError("Staff identity provider audience is not configured.")
+            if not self._settings.entra_staff_tenant_id.strip():
+                raise AuthenticationError("Staff identity provider tenant ID is not configured.")
+            return (
+                IdentityProvider.ENTRA_ID,
+                self._settings.entra_staff_audience,
+                self._settings.entra_staff_tenant_id.strip(),
+                self._settings.resolved_staff_metadata_url,
+                self._settings.entra_staff_jwks_uri,
+            )
+
+        if patient_issuer and normalized == patient_issuer:
+            if not self._settings.entra_patient_audience:
+                raise AuthenticationError("Patient identity provider audience is not configured.")
+            if not self._settings.entra_patient_tenant_id.strip():
+                raise AuthenticationError("Patient identity provider tenant ID is not configured.")
+            return (
+                IdentityProvider.ENTRA_EXTERNAL_ID,
+                self._settings.entra_patient_audience,
+                self._settings.entra_patient_tenant_id.strip(),
+                self._settings.resolved_patient_metadata_url,
+                self._settings.entra_patient_jwks_uri,
+            )
 
         raise AuthenticationError("Untrusted JWT issuer.")
 
@@ -183,13 +234,19 @@ def enforce_roles(
     user: AuthenticatedUser,
     allowed_roles: set[RoleName] | frozenset[RoleName],
     *,
-    require_doctor_mfa: bool = True,
+    require_mfa: bool = True,
 ) -> AuthenticatedUser:
-    """Enforce role membership and mandatory Doctor MFA policy at the API boundary."""
+    """Enforce role membership and mandatory Doctor & Admin MFA policy (SDR-20)."""
     if not user.has_any_role(allowed_roles):
         raise AuthorizationError("You do not have permission to perform this operation.")
 
-    if require_doctor_mfa and user.has_role(RoleName.DOCTOR) and not user.mfa_verified:
-        raise AuthorizationError("Multi-factor authentication (MFA) is required for doctors.")
+    if (
+        require_mfa
+        and (user.has_role(RoleName.DOCTOR) or user.has_role(RoleName.ADMIN))
+        and not user.mfa_verified
+    ):
+        raise AuthorizationError(
+            "Multi-factor authentication (MFA) is required for doctors and administrators."
+        )
 
     return user

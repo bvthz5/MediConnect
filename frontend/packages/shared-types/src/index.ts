@@ -70,11 +70,120 @@ export interface ApiHealthResponse {
   registered_modules: ModuleManifestItem[];
 }
 
+export type AccountStatus = "Active" | "Disabled" | "Pending";
+
 export interface CurrentPrincipal {
+  user_id?: number;
   subject_id: string;
   identity_provider: IdentityProvider;
   roles: RoleName[];
   email: string | null;
   display_name: string | null;
+  account_status?: AccountStatus;
   mfa_verified: boolean;
+  patient_id?: number | null;
+  doctor_id?: number | null;
+}
+
+export interface PatientRegistrationRequest {
+  first_name: string;
+  last_name: string;
+  privacy_notice_accepted: boolean;
+  sms_reminders_consent?: boolean;
+  email_reminders_consent?: boolean;
+}
+
+export interface PatientRegistrationResponse {
+  user_id: number;
+  patient_id: number;
+  subject_id: string;
+  identity_provider: IdentityProvider;
+  email: string | null;
+  display_name: string;
+  account_status: AccountStatus;
+  roles: RoleName[];
+  already_registered: boolean;
+}
+
+export interface PatientProfile {
+  patient_id: number;
+  user_id: number;
+  first_name: string;
+  last_name: string;
+  date_of_birth: string | null;
+  phone: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PatientProfileUpdateRequest {
+  first_name?: string;
+  last_name?: string;
+  date_of_birth?: string | null;
+  phone?: string | null;
+}
+
+export type ConsentType = "PrivacyNotice" | "SmsReminders" | "EmailReminders";
+
+export interface ConsentRecord {
+  consent_id: number;
+  patient_id: number;
+  consent_type: ConsentType;
+  policy_version: string;
+  is_granted: boolean;
+  recorded_at: string;
+}
+
+export interface PatientConsentsResponse {
+  patient_id: number;
+  current_preferences: Record<string, boolean>;
+  history: ConsentRecord[];
+}
+
+export interface PatientConsentUpdateRequest {
+  sms_reminders_consent?: boolean;
+  email_reminders_consent?: boolean;
+  policy_version?: string;
+}
+
+export interface AdminDashboardKpis {
+  total_doctors: number;
+  active_doctors: number;
+  total_departments: number;
+  total_specializations: number;
+  upcoming_appointments: number;
+  todays_appointments: number;
+}
+
+export interface DepartmentDoctorCount {
+  department_id: number;
+  department_name: string;
+  is_active: boolean;
+  doctor_count: number;
+}
+
+export interface AppointmentTrendPoint {
+  trend_date: string;
+  label: string;
+  total_appointments: number;
+}
+
+export interface OperationalOverview {
+  total_slots: number;
+  available_slots: number;
+  reserved_slots: number;
+  blocked_slots: number;
+  pending_doctors: number;
+  active_departments: number;
+  active_specializations: number;
+  waiting_list_entries: number;
+}
+
+export interface AdminDashboardResponse {
+  generated_at_utc: string;
+  kpis: AdminDashboardKpis;
+  doctors_by_department: DepartmentDoctorCount[];
+  appointment_trends: AppointmentTrendPoint[];
+  operational_overview: OperationalOverview;
 }

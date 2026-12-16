@@ -36,3 +36,37 @@ export const workingHourRangeSchema = z
     message: "End time must be strictly after start time.",
     path: ["endTime"],
   });
+
+const PHONE_REGEX = /^\+?[0-9][0-9\-\s()]{6,18}[0-9]$/;
+
+/** Patient demographic profile update schema matching PATCH /api/v1/patients/me. */
+export const patientProfileFormSchema = z.object({
+  first_name: z
+    .string()
+    .trim()
+    .min(1, "First name is required.")
+    .max(100, "First name must be 100 characters or fewer."),
+  last_name: z
+    .string()
+    .trim()
+    .min(1, "Last name is required.")
+    .max(100, "Last name must be 100 characters or fewer."),
+  date_of_birth: z
+    .string()
+    .trim()
+    .refine((val) => val === "" || dateOfBirthSchema.safeParse(val).success, {
+      message: "Date of birth must be YYYY-MM-DD and cannot be in the future.",
+    })
+    .refine((val) => val === "" || val >= "1900-01-01", {
+      message: "Date of birth must be on or after 1900-01-01.",
+    }),
+  phone: z
+    .string()
+    .trim()
+    .max(20, "Phone number must be 20 characters or fewer.")
+    .refine((val) => val === "" || PHONE_REGEX.test(val), {
+      message: "Enter a valid phone number (e.g. +91 98765 43210).",
+    }),
+});
+
+export type PatientProfileFormValues = z.infer<typeof patientProfileFormSchema>;

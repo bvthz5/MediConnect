@@ -1,27 +1,21 @@
-"""Identity API routes — authenticated principal inspection and Phase 3 role endpoints."""
+"""Identity API routes — DB-resolved principal inspection and SDR-21 patient onboarding."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Response, status
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_correlation_id, get_current_user
 from app.core.security import AuthenticatedUser
-from app.shared.constants.roles import RoleName
-from app.shared.constants.statuses import IdentityProvider
+from app.modules.identity.dependencies import get_current_principal, get_identity_service
+from app.modules.identity.schemas import (
+    AuthenticatedPrincipal,
+    CurrentPrincipalResponse,
+    PatientRegistrationRequest,
+    PatientRegistrationResponse,
+)
+from app.modules.identity.service import IdentityService
 
 router = APIRouter(prefix="/identity", tags=["Identity & Access"])
-
-
-class CurrentPrincipalResponse(BaseModel):
-    """Verified identity claims resolved by the backend JWT validator."""
-
-    subject_id: str
-    identity_provider: IdentityProvider
-    roles: list[RoleName]
-    email: str | None
-    display_name: str | None
-    mfa_verified: bool
 
 
 @router.get(
@@ -30,14 +24,65 @@ class CurrentPrincipalResponse(BaseModel):
     summary="Inspect authenticated caller identity",
 )
 async def read_current_principal(
-    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    service: Annotated[IdentityService, Depends(get_identity_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> CurrentPrincipalResponse:
-    """Return the cryptographically verified caller principal from the bearer token."""
+    """Return the verified, database-resolved caller principal and enforce SDR-20 MFA."""
+    service.enforce_principal_roles(
+        principal,
+        principal.roles,
+        require_mfa=True,
+        correlation_id=correlation_id,
+    )
     return CurrentPrincipalResponse(
-        subject_id=user.subject_id,
-        identity_provider=user.identity_provider,
-        roles=sorted(user.roles, key=lambda r: r.value),
-        email=user.email,
-        display_name=user.display_name,
-        mfa_verified=user.mfa_verified,
+        user_id=principal.user_id,
+        subject_id=principal.subject_id,
+        identity_provider=principal.identity_provider,
+        email=principal.email,
+        display_name=principal.display_name,
+        account_status=principal.account_status,
+        roles=sorted(principal.roles, key=lambda r: r.value),
+        mfa_verified=principal.mfa_verified,
+        patient_id=principal.patient_id,
+        doctor_id=principal.doctor_id,
+    )
+
+
+@router.post(
+    "/register/patient",
+    response_model=PatientRegistrationResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Idempotent self-service onboarding for Entra External ID patients (SDR-21)",
+)
+async def register_patient_account(
+    payload: PatientRegistrationRequest,
+    response: Response,
+    token_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    service: Annotated[IdentityService, Depends(get_identity_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PatientRegistrationResponse:
+    """Provision or return an existing Patient UserAccount, UserRole, Patient, and Consent."""
+    result = service.register_patient(
+        token_user,
+        payload,
+        correlation_id=correlation_id,
+    )
+    if result.already_registered:
+        response.status_code = status.HTTP_200_OK
+
+    principal = result.principal
+    if principal.patient_id is None:
+        raise ValueError("Provisioned patient account is missing a PatientID.")
+
+    return PatientRegistrationResponse(
+        user_id=principal.user_id,
+        patient_id=principal.patient_id,
+        subject_id=principal.subject_id,
+        identity_provider=principal.identity_provider,
+        email=principal.email,
+        display_name=principal.display_name,
+        account_status=principal.account_status,
+        roles=sorted(principal.roles, key=lambda r: r.value),
+        already_registered=result.already_registered,
     )

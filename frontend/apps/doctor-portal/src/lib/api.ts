@@ -1,11 +1,9 @@
 import { createApiClient } from "@mediconnect/api-client";
+import { acquireDoctorApiAccessToken } from "../auth/msalConfig";
 
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
 
 export const doctorApiClient = createApiClient({
   baseUrl: apiBaseUrl,
-  getAccessToken: () => {
-    // Phase 3 wires Microsoft Entra ID (Workforce + MFA) bearer token acquisition here.
-    return null;
-  },
+  getAccessToken: acquireDoctorApiAccessToken,
 });

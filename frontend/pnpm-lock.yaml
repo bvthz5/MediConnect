@@ -65,6 +65,12 @@ importers:
 
   apps/admin-portal:
     dependencies:
+      '@azure/msal-browser':
+        specifier: ^5.31.2
+        version: 5.31.2
+      '@azure/msal-react':
+        specifier: ^5.9.0
+        version: 5.9.0(@azure/msal-browser@5.31.2)(react@19.3.1)
       '@hookform/resolvers':
         specifier: ^4.1.0
         version: 4.1.3(react-hook-form@7.93.0(@types/react@19.3.3)(react@19.3.1))
@@ -104,6 +110,12 @@ importers:
 
   apps/doctor-portal:
     dependencies:
+      '@azure/msal-browser':
+        specifier: ^5.31.2
+        version: 5.31.2
+      '@azure/msal-react':
+        specifier: ^5.9.0
+        version: 5.9.0(@azure/msal-browser@5.31.2)(react@19.3.1)
       '@hookform/resolvers':
         specifier: ^4.1.0
         version: 4.1.3(react-hook-form@7.93.0(@types/react@19.3.3)(react@19.3.1))
@@ -143,6 +155,12 @@ importers:
 
   apps/patient-portal:
     dependencies:
+      '@azure/msal-browser':
+        specifier: ^5.31.2
+        version: 5.31.2
+      '@azure/msal-react':
+        specifier: ^5.9.0
+        version: 5.9.0(@azure/msal-browser@5.31.2)(react@19.3.1)
       '@hookform/resolvers':
         specifier: ^4.1.0
         version: 4.1.3(react-hook-form@7.93.0(@types/react@19.3.3)(react@19.3.1))
@@ -221,6 +239,21 @@ packages:
 
   '@asamuzakjp/css-color@3.2.0':
     resolution: {integrity: sha512-K1A6z8tS3XsmCMM86xoWdn7Fkdn9m6RSVtocUrJYIwZnFVkng/PvkEoWtOWmP+Scc6saYWHWZYbndEEXxl24jw==}
+
+  '@azure/msal-browser@5.31.2':
+    resolution: {integrity: sha512-nLoWuabcj67wiefYFryIXFlWUd9bm7Klv6+l7GmuhKBZ9WVqvRSYoYlqAOVMDgaPpXjhzrnAUeKE0dIZEr/nfQ==}
+    engines: {node: '>=0.8.0'}
+
+  '@azure/msal-common@16.18.0':
+    resolution: {integrity: sha512-s8KSGftv9kpQDD4RpOPTdsyK3SjSIKdCNDfAjeWOQAKi/EkNZ0Bk9ePZS+rUdYXXSSuQH5n992+zOZFP60W+uw==}
+    engines: {node: '>=0.8.0'}
+
+  '@azure/msal-react@5.9.0':
+    resolution: {integrity: sha512-dMdomMTFwKD4mCa1gz1B6dbhhEz+wfWlue3Zk0BLfEEhxph/yc6GozRFwnrO2zhmIKRRIQiAwaloCaGJriGDWg==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@azure/msal-browser': ^5.31.0
+      react: ^16.8.0 || ^17 || ^18 || ^19.2.1
 
   '@babel/code-frame@7.29.17':
     resolution: {integrity: sha512-IdlVpcDeoDATtN2cfmnVk0A4XJKhu7SlpGuSaiOFdko09YC1MD07WokWUSEdw5R2o4o8VObX2LzViQW6VXnzkA==}
@@ -2056,6 +2089,17 @@ snapshots:
       '@csstools/css-parser-algorithms': 3.0.5(@csstools/css-tokenizer@3.0.4)
       '@csstools/css-tokenizer': 3.0.4
       lru-cache: 10.4.3
+
+  '@azure/msal-browser@5.31.2':
+    dependencies:
+      '@azure/msal-common': 16.18.0
+
+  '@azure/msal-common@16.18.0': {}
+
+  '@azure/msal-react@5.9.0(@azure/msal-browser@5.31.2)(react@19.3.1)':
+    dependencies:
+      '@azure/msal-browser': 5.31.2
+      react: 19.3.1
 
   '@babel/code-frame@7.29.17':
     dependencies:
