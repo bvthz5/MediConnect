@@ -60,8 +60,7 @@ export const ADMIN_NAV_GROUPS: readonly AdminNavGroup[] = [
         label: "Configuration",
         to: "/configuration",
         icon: "sliders",
-        badge: "Phase 4",
-        description: "Hospital-level settings such as time zone and reminders.",
+        description: "Hospital identity, contact details, address, and activation status.",
       },
       {
         label: "Reporting",

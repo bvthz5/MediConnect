@@ -187,3 +187,45 @@ export interface AdminDashboardResponse {
   appointment_trends: AppointmentTrendPoint[];
   operational_overview: OperationalOverview;
 }
+
+export interface HospitalProfile {
+  name: string;
+  registration_number: string;
+}
+
+export interface HospitalContact {
+  email: string;
+  phone: string;
+}
+
+export interface HospitalAddress {
+  line1: string;
+  line2: string | null;
+  city: string;
+  state: string;
+  country: string;
+  postal_code: string;
+}
+
+export interface HospitalConfigurationUpsertRequest {
+  profile: HospitalProfile;
+  contact: HospitalContact;
+  address: HospitalAddress;
+}
+
+export interface HospitalConfigurationResponse {
+  is_configured: boolean;
+  is_active: boolean;
+  is_complete: boolean;
+  missing_required_fields: string[];
+  profile: HospitalProfile | null;
+  contact: HospitalContact | null;
+  address: HospitalAddress | null;
+  last_updated_at: string | null;
+}
+
+export interface HospitalConfigurationValidationResponse {
+  valid: boolean;
+  is_complete: boolean;
+  errors: ErrorDetail[];
+}

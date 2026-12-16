@@ -6,6 +6,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AdminAuthProvider } from "./auth/AdminAuthContext";
 import { msalInstance } from "./auth/msalConfig";
 import { AdminLoginPage } from "./features/auth/AdminLoginPage";
+import { HospitalConfigurationPage } from "./features/configuration/HospitalConfigurationPage";
 import { AdminOverviewPage } from "./features/overview/AdminOverviewPage";
 import { PlannedAdminModulePage } from "./features/planned/PlannedAdminModulePage";
 import { AdminLayout } from "./layouts/AdminLayout";
@@ -116,15 +117,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/configuration"
                   element={
                     <AdminRouteGuard>
-                      <PlannedAdminModulePage
-                        title="Configuration"
-                        phase="Phase 4"
-                        summary="Manage hospital time zone, reminder timing, and operational settings stored in HospitalConfiguration."
-                        plannedCapabilities={[
-                          "Configure hospital IANA timezone and slot duration policies",
-                          "Manage 24h and 1h reminder scheduling parameters",
-                        ]}
-                      />
+                      <HospitalConfigurationPage />
                     </AdminRouteGuard>
                   }
                 />

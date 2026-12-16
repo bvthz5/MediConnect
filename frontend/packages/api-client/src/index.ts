@@ -3,7 +3,11 @@ import type {
   AdminDashboardResponse,
   ApiHealthResponse,
   CurrentPrincipal,
+  ErrorDetail,
   ErrorEnvelope,
+  HospitalConfigurationResponse,
+  HospitalConfigurationUpsertRequest,
+  HospitalConfigurationValidationResponse,
   PatientConsentsResponse,
   PatientConsentUpdateRequest,
   PatientProfile,
@@ -23,18 +27,21 @@ export class ApiRequestError extends Error {
   readonly statusCode: number;
   readonly errorCode: string;
   readonly correlationId: string | null;
+  readonly details: ErrorDetail[];
 
   constructor(params: {
     message: string;
     statusCode: number;
     errorCode: string;
     correlationId: string | null;
+    details?: ErrorDetail[];
   }) {
     super(params.message);
     this.name = "ApiRequestError";
     this.statusCode = params.statusCode;
     this.errorCode = params.errorCode;
     this.correlationId = params.correlationId;
+    this.details = params.details ?? [];
   }
 }
 
@@ -48,6 +55,7 @@ export function normalizeAxiosError(error: unknown): ApiRequestError {
       statusCode,
       errorCode: data?.error ?? (statusCode === 0 ? "network_error" : "api_error"),
       correlationId: data?.correlation_id ?? null,
+      details: Array.isArray(data?.details) ? data.details : [],
     });
   }
   return new ApiRequestError({
@@ -55,6 +63,7 @@ export function normalizeAxiosError(error: unknown): ApiRequestError {
     statusCode: 0,
     errorCode: "unexpected_error",
     correlationId: null,
+    details: [],
   });
 }
 
@@ -70,6 +79,15 @@ export interface MediConnectApiClient {
     payload: PatientConsentUpdateRequest,
   ) => Promise<PatientConsentsResponse>;
   getAdminDashboard: () => Promise<AdminDashboardResponse>;
+  getHospitalConfiguration: () => Promise<HospitalConfigurationResponse>;
+  upsertHospitalConfiguration: (
+    payload: HospitalConfigurationUpsertRequest,
+  ) => Promise<HospitalConfigurationResponse>;
+  validateHospitalConfiguration: (
+    payload: HospitalConfigurationUpsertRequest,
+  ) => Promise<HospitalConfigurationValidationResponse>;
+  activateHospitalConfiguration: () => Promise<HospitalConfigurationResponse>;
+  deactivateHospitalConfiguration: () => Promise<HospitalConfigurationResponse>;
 }
 
 /**
@@ -149,6 +167,42 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     },
     async getAdminDashboard(): Promise<AdminDashboardResponse> {
       const response = await http.get<AdminDashboardResponse>("/api/v1/reporting/admin-dashboard");
+      return response.data;
+    },
+    async getHospitalConfiguration(): Promise<HospitalConfigurationResponse> {
+      const response = await http.get<HospitalConfigurationResponse>(
+        "/api/v1/hospital/configuration",
+      );
+      return response.data;
+    },
+    async upsertHospitalConfiguration(
+      payload: HospitalConfigurationUpsertRequest,
+    ): Promise<HospitalConfigurationResponse> {
+      const response = await http.put<HospitalConfigurationResponse>(
+        "/api/v1/hospital/configuration",
+        payload,
+      );
+      return response.data;
+    },
+    async validateHospitalConfiguration(
+      payload: HospitalConfigurationUpsertRequest,
+    ): Promise<HospitalConfigurationValidationResponse> {
+      const response = await http.post<HospitalConfigurationValidationResponse>(
+        "/api/v1/hospital/configuration/validate",
+        payload,
+      );
+      return response.data;
+    },
+    async activateHospitalConfiguration(): Promise<HospitalConfigurationResponse> {
+      const response = await http.post<HospitalConfigurationResponse>(
+        "/api/v1/hospital/configuration/activate",
+      );
+      return response.data;
+    },
+    async deactivateHospitalConfiguration(): Promise<HospitalConfigurationResponse> {
+      const response = await http.post<HospitalConfigurationResponse>(
+        "/api/v1/hospital/configuration/deactivate",
+      );
       return response.data;
     },
   };

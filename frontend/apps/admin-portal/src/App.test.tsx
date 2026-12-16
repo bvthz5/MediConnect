@@ -23,6 +23,16 @@ const apiMocks = vi.hoisted(() => ({
   }),
   getCurrentPrincipal: vi.fn(),
   getAdminDashboard: vi.fn(),
+  getHospitalConfiguration: vi.fn().mockResolvedValue({
+    is_configured: false,
+    is_active: false,
+    is_complete: false,
+    missing_required_fields: [],
+    profile: null,
+    contact: null,
+    address: null,
+    last_updated_at: null,
+  }),
   unauthorizedCallback: null as (() => void) | null,
 }));
 
@@ -48,6 +58,7 @@ vi.mock("./lib/api", () => ({
     getApiHealth: apiMocks.getApiHealth,
     getCurrentPrincipal: apiMocks.getCurrentPrincipal,
     getAdminDashboard: apiMocks.getAdminDashboard,
+    getHospitalConfiguration: apiMocks.getHospitalConfiguration,
   },
 }));
 
@@ -458,18 +469,18 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     expect(await screen.findByText("Hospital Overview")).toBeInTheDocument();
 
     const plannedRoutes = [
-      { label: "Departments", phaseText: "Module Scheduled for Phase 4" },
-      { label: "Specializations", phaseText: "Module Scheduled for Phase 4" },
-      { label: "Doctors", phaseText: "Module Scheduled for Phase 4" },
-      { label: "Schedules", phaseText: "Module Scheduled for Phase 4" },
-      { label: "Configuration", phaseText: "Module Scheduled for Phase 4" },
-      { label: "Reporting", phaseText: "Module Scheduled for Phase 4+" },
+      { label: "Departments", expectedText: "Module Scheduled for Phase 4" },
+      { label: "Specializations", expectedText: "Module Scheduled for Phase 4" },
+      { label: "Doctors", expectedText: "Module Scheduled for Phase 4" },
+      { label: "Schedules", expectedText: "Module Scheduled for Phase 4" },
+      { label: "Configuration", expectedText: "No Hospital Configuration Saved Yet" },
+      { label: "Reporting", expectedText: "Module Scheduled for Phase 4+" },
     ];
 
     for (const route of plannedRoutes) {
       fireEvent.click(screen.getByRole("link", { name: new RegExp(route.label, "i") }));
       expect(await screen.findByRole("heading", { level: 1, name: route.label })).toBeInTheDocument();
-      expect(screen.getByText(route.phaseText)).toBeInTheDocument();
+      expect(await screen.findByText(route.expectedText)).toBeInTheDocument();
       expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent(
         `MediConnect Admin/${route.label}`,
       );

@@ -70,3 +70,51 @@ export const patientProfileFormSchema = z.object({
 });
 
 export type PatientProfileFormValues = z.infer<typeof patientProfileFormSchema>;
+
+const HOSPITAL_PHONE_REGEX = /^\+?[0-9][0-9\-\s()]{5,18}[0-9]$/;
+
+const requiredTextField = (label: string, min: number, max: number) =>
+  z
+    .string()
+    .trim()
+    .min(min, `${label} must be at least ${min} characters.`)
+    .max(max, `${label} must be at most ${max} characters.`);
+
+/** Hospital Configuration form schema matching PUT/POST /api/v1/hospital/configuration. */
+export const hospitalConfigurationFormSchema = z.object({
+  profile: z.object({
+    name: requiredTextField("Hospital name", 2, 150),
+    registration_number: requiredTextField("Registration number", 2, 80),
+  }),
+  contact: z.object({
+    email: z
+      .string()
+      .trim()
+      .min(5, "Hospital contact email is required.")
+      .max(254, "Email must be 254 characters or fewer.")
+      .email("Enter a valid official email address."),
+    phone: z
+      .string()
+      .trim()
+      .min(7, "Telephone number must be at least 7 characters.")
+      .max(20, "Telephone number must be 20 characters or fewer.")
+      .refine((val) => HOSPITAL_PHONE_REGEX.test(val), {
+        message: "Enter a valid telephone number (e.g. +1 555 234 5678).",
+      }),
+  }),
+  address: z.object({
+    line1: requiredTextField("Address line 1", 2, 250),
+    line2: z
+      .string()
+      .trim()
+      .max(250, "Address line 2 must be at most 250 characters.")
+      .optional()
+      .or(z.literal("")),
+    city: requiredTextField("City", 2, 100),
+    state: requiredTextField("State", 2, 100),
+    country: requiredTextField("Country", 2, 100),
+    postal_code: requiredTextField("Postal code", 2, 20),
+  }),
+});
+
+export type HospitalConfigurationFormValues = z.infer<typeof hospitalConfigurationFormSchema>;
