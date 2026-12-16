@@ -1,4 +1,4 @@
-@import "tailwindcss";
+﻿@import "tailwindcss";
 @import "@mediconnect/shared-config/tokens.css";
 @source "../../../packages/ui/src";
 
@@ -179,6 +179,17 @@
   animation: mc-error-enter 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.mc-auth-spotlight-sheen {
+  opacity: var(--mc-spot-opacity, 0);
+  transition: opacity 600ms cubic-bezier(0.16, 1, 0.3, 1);
+  background: radial-gradient(
+    340px circle at var(--mc-spot-x, 50%) var(--mc-spot-y, 50%),
+    rgba(14, 124, 123, 0.085) 0%,
+    rgba(14, 124, 123, 0.04) 45%,
+    transparent 78%
+  );
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mc-ambient-orb-primary,
   .mc-ambient-orb-secondary,
@@ -194,5 +205,101 @@
     animation: none !important;
     transition: none !important;
     transform: none !important;
+  }
+
+  .mc-auth-spotlight-sheen {
+    display: none;
+  }
+}
+
+/* ============================================================================
+ * Admin dashboard motion — transform/opacity only
+ * ============================================================================ */
+
+@keyframes mc-bar-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes mc-bar-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes mc-menu-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mc-drawer-in {
+  from {
+    opacity: 0.6;
+    transform: translate3d(-28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mc-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* "backwards" fill so hover transforms still work once the entrance has finished */
+.mc-enter-up {
+  animation: mc-reveal-up 0.6s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mc-bar-grow-x {
+  transform-origin: left center;
+  animation: mc-bar-grow-x 0.8s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mc-bar-grow-y {
+  transform-origin: center bottom;
+  animation: mc-bar-grow-y 0.8s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mc-menu-in {
+  transform-origin: top right;
+  animation: mc-menu-in 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-drawer-in {
+  animation: mc-drawer-in 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-overlay-in {
+  animation: mc-overlay-in 0.2s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-enter-up,
+  .mc-bar-grow-x,
+  .mc-bar-grow-y,
+  .mc-menu-in,
+  .mc-drawer-in,
+  .mc-overlay-in {
+    animation: none !important;
   }
 }

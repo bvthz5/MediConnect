@@ -159,9 +159,13 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     mockAuthorizedAdmin();
     render(<App />);
 
-    // Dashboard KPIs & Charts from live API
-    expect(await screen.findByText("Hospital Operational Dashboard")).toBeInTheDocument();
+    // Dashboard Hero, KPIs & Charts from live API
+    expect(await screen.findByText("Hospital Overview")).toBeInTheDocument();
+    expect(
+      screen.getByText("Monitor hospital administration and operational performance."),
+    ).toBeInTheDocument();
     expect(await screen.findByText("Live SQL Data")).toBeInTheDocument();
+    expect(await screen.findByText("API Connected")).toBeInTheDocument();
     for (const kpi of [
       "Total Doctors",
       "Active Doctors",
@@ -178,8 +182,17 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     expect(screen.getByText("Cardiology")).toBeInTheDocument();
     expect(screen.getByText("Doctors by Department")).toBeInTheDocument();
     expect(screen.getByText("Appointment Trends")).toBeInTheDocument();
+    expect(screen.getByTestId("appointment-trends-plot")).toBeInTheDocument();
+    expect(screen.getByText(/Last 7 days: 33 total/i)).toBeInTheDocument();
     expect(screen.getByText("Operational Overview")).toBeInTheDocument();
+    expect(screen.getByText("30 (60%)")).toBeInTheDocument();
+    expect(screen.getByText("15 (30%)")).toBeInTheDocument();
+    expect(screen.getByText("5 (10%)")).toBeInTheDocument();
     expect(screen.getByText("Operational Readiness & Activity")).toBeInTheDocument();
+    expect(screen.getByText("Live Session & Backend Connectivity")).toBeInTheDocument();
+    expect(screen.getByText("MediConnect API v0.1.0 · Connected")).toBeInTheDocument();
+    expect(screen.getByText("Hospital Setup")).toBeInTheDocument();
+    expect(screen.getByText("Operations")).toBeInTheDocument();
 
     // Navigate via sidebar to Departments placeholder page
     const deptLink = screen.getByRole("link", { name: /Departments/i });
@@ -442,7 +455,7 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
   it("navigates across all 7 Admin routes and closes mobile drawer on Escape", async () => {
     mockAuthorizedAdmin();
     render(<App />);
-    expect(await screen.findByText("Hospital Operational Dashboard")).toBeInTheDocument();
+    expect(await screen.findByText("Hospital Overview")).toBeInTheDocument();
 
     const plannedRoutes = [
       { label: "Departments", phaseText: "Module Scheduled for Phase 4" },
@@ -473,4 +486,25 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+
+  it("shows a soft teal cursor glow on the right panel without affecting admin-login-heading", () => {
+    render(<App />);
+    const main = screen.getByRole("main");
+    const heading = screen.getByRole("heading", { name: "Welcome to MediConnect" });
+    expect(screen.getByTestId("auth-cursor-glow")).toBeInTheDocument();
+
+    fireEvent.pointerMove(main, { clientX: 80, clientY: 120, pointerType: "mouse" });
+    expect(main.style.getPropertyValue("--mc-spot-opacity")).toBe("1");
+
+    // Moving onto the login card / heading softens spotlight to 0 so heading stays untouched
+    fireEvent.pointerMove(heading, { clientX: 200, clientY: 220, pointerType: "mouse" });
+    expect(main.style.getPropertyValue("--mc-spot-opacity")).toBe("0");
+
+    fireEvent.pointerMove(main, { clientX: 60, clientY: 90, pointerType: "mouse" });
+    expect(main.style.getPropertyValue("--mc-spot-opacity")).toBe("1");
+
+    fireEvent.pointerLeave(main);
+    expect(main.style.getPropertyValue("--mc-spot-opacity")).toBe("0");
+  });
 });
+

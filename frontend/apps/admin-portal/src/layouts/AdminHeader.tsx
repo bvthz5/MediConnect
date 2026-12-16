@@ -1,87 +1,125 @@
-import { StatusBadge } from "@mediconnect/ui";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { AdminIcon } from "../components/AdminIcon";
+import { getInitials } from "../lib/initials";
 
 export interface AdminHeaderProps {
   pageTitle: string;
+  pageDescription?: string;
   displayName: string | null;
+  mfaVerified: boolean;
   onOpenMobileMenu: () => void;
   onSignOut: () => void;
 }
 
 export function AdminHeader({
   pageTitle,
+  pageDescription,
   displayName,
+  mfaVerified,
   onOpenMobileMenu,
   onSignOut,
 }: AdminHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const name = displayName ?? "Hospital Admin";
+
+  useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, [menuOpen]);
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
+    <header className="sticky top-0 z-30 border-b border-[#E5EAF1] bg-white/90 backdrop-blur-sm">
       <div className="flex h-16 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={onOpenMobileMenu}
             aria-label="Open navigation menu"
-            className="inline-flex rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
+            className="inline-flex shrink-0 rounded-lg border border-[#E5EAF1] p-2 text-slate-600 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 lg:hidden"
           >
-            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M4 6h16M4 12h16M4 18h16" />
-            </svg>
+            <AdminIcon name="menu" className="h-5 w-5" />
           </button>
 
-          <div>
-            <nav aria-label="Breadcrumb" className="text-xs text-slate-500">
+          <div className="min-w-0">
+            <nav aria-label="Breadcrumb" className="text-xs text-[#64748B]">
               <span>MediConnect Admin</span>
               <span className="mx-1.5" aria-hidden="true">
                 /
               </span>
               <span className="font-medium text-teal-700">{pageTitle}</span>
             </nav>
-            <h1 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
+            <h1 className="truncate text-base font-semibold tracking-tight text-[#14213D] sm:text-lg">
               {pageTitle}
             </h1>
+            {pageDescription && (
+              <p className="hidden truncate text-xs text-[#64748B] md:block">{pageDescription}</p>
+            )}
           </div>
         </div>
 
         <div
-          className="relative flex items-center gap-3"
+          ref={menuContainerRef}
+          className="relative flex shrink-0 items-center gap-3"
           onKeyDown={(event) => {
             if (event.key === "Escape" && menuOpen) {
               setMenuOpen(false);
             }
           }}
         >
-          <StatusBadge tone="success">MFA Verified</StatusBadge>
+          {mfaVerified && (
+            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 sm:inline-flex">
+              <AdminIcon name="shieldCheck" className="h-3.5 w-3.5" />
+              MFA Verified
+            </span>
+          )}
 
           <button
             type="button"
             aria-expanded={menuOpen}
             aria-haspopup="menu"
+            aria-label={`Admin menu: ${name}`}
             onClick={() => setMenuOpen((prev) => !prev)}
-            className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 transition hover:bg-slate-100"
+            className="flex items-center gap-2 rounded-xl border border-[#E5EAF1] bg-white py-1.5 pl-1.5 pr-2.5 text-xs font-medium text-[#14213D] transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
           >
-            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0B132B] text-[10px] font-bold text-white">
-              {(displayName ?? "HA").slice(0, 2).toUpperCase()}
+            <span
+              aria-hidden="true"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0B1428] text-[10px] font-semibold text-white"
+            >
+              {getInitials(displayName)}
             </span>
-            <span className="hidden sm:inline">{displayName ?? "Hospital Admin"}</span>
-            <svg className="h-3.5 w-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M6 9l6 6 6-6" />
-            </svg>
+            <span className="hidden max-w-[140px] truncate sm:inline">{name}</span>
+            <AdminIcon
+              name="chevronDown"
+              className={`h-3.5 w-3.5 text-slate-500 transition-transform duration-200 motion-reduce:transition-none ${
+                menuOpen ? "rotate-180" : ""
+              }`}
+            />
           </button>
 
           {menuOpen && (
             <div
               role="menu"
               aria-label="Admin user menu"
-              className="absolute right-0 top-12 w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-lg"
+              className="mc-menu-in absolute right-0 top-12 w-64 rounded-xl border border-[#E5EAF1] bg-white p-2 shadow-[0_18px_40px_-16px_rgba(20,33,61,0.28)]"
             >
-              <div className="border-b border-slate-100 px-3 py-2">
-                <p className="truncate text-xs font-semibold text-slate-900">
-                  {displayName ?? "Hospital Admin"}
-                </p>
-                <p className="text-[11px] text-slate-500">Role: Admin · Entra ID + MFA</p>
+              <div className="border-b border-[#EEF2F7] px-3 pb-3 pt-2">
+                <p className="truncate text-xs font-semibold text-[#14213D]">{name}</p>
+                <p className="mt-0.5 text-[11px] text-[#64748B]">Role: Admin · Workforce Entra ID</p>
+                {mfaVerified && (
+                  <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                    <AdminIcon name="shieldCheck" className="h-3 w-3" />
+                    MFA verified by server
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -90,8 +128,9 @@ export function AdminHeader({
                   setMenuOpen(false);
                   onSignOut();
                 }}
-                className="mt-1 flex w-full items-center rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-700 hover:bg-rose-50"
+                className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
               >
+                <AdminIcon name="logout" className="h-4 w-4" />
                 Sign Out
               </button>
             </div>

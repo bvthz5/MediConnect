@@ -1,4 +1,11 @@
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { useAdminAuth } from "../../auth/AdminAuthContext";
 import { HospitalCommandVisual } from "./HospitalCommandVisual";
 
@@ -62,10 +69,65 @@ function SpinnerIcon() {
   );
 }
 
+interface SecurityRow {
+  label: string;
+  value: string;
+  icon: ReactNode;
+  emphasis?: boolean;
+}
+
+const SECURITY_ROWS: readonly SecurityRow[] = [
+  {
+    label: "Identity Provider",
+    value: "Microsoft Entra ID",
+    icon: <path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-4h6v4" />,
+  },
+  {
+    label: "Access Requirement",
+    value: "Authorized Admin Account",
+    icon: <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM17 11l2 2 4-4" />,
+  },
+  {
+    label: "Security",
+    value: "Multi-Factor Authentication Required",
+    emphasis: true,
+    icon: (
+      <>
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+        <path d="m9 12 2 2 4-4" />
+      </>
+    ),
+  },
+];
+
 export function AdminLoginPage() {
   const { status, errorMessage, isSigningIn, signIn, signOut } = useAdminAuth();
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const authPanelRef = useRef<HTMLElement | null>(null);
+  const authCardRef = useRef<HTMLElement | null>(null);
   const isBusy = status === "loading" || isSigningIn;
+
+  const handleAuthPanelPointerMove = useCallback((event: PointerEvent<HTMLElement>) => {
+    if (event.pointerType === "touch") {
+      return;
+    }
+    const panel = authPanelRef.current;
+    if (!panel) {
+      return;
+    }
+    const rect = panel.getBoundingClientRect();
+    panel.style.setProperty("--mc-spot-x", `${event.clientX - rect.left}px`);
+    panel.style.setProperty("--mc-spot-y", `${event.clientY - rect.top}px`);
+
+    const isOverCard = Boolean(
+      authCardRef.current && authCardRef.current.contains(event.target as Node),
+    );
+    panel.style.setProperty("--mc-spot-opacity", isOverCard ? "0" : "1");
+  }, []);
+
+  const handleAuthPanelPointerLeave = useCallback(() => {
+    authPanelRef.current?.style.setProperty("--mc-spot-opacity", "0");
+  }, []);
 
   useEffect(() => {
     if (!errorMessage) {
@@ -164,7 +226,10 @@ export function AdminLoginPage() {
       {/* RIGHT PANEL — AUTHENTICATION EXPERIENCE (46% desktop, 54% tablet, full-width mobile) */}
       <main
         id="main-content"
-        className="relative flex flex-1 flex-col items-center justify-center px-5 py-10 sm:px-8 md:w-[54%] md:px-10 lg:w-[46%] lg:px-14"
+        ref={authPanelRef}
+        onPointerMove={handleAuthPanelPointerMove}
+        onPointerLeave={handleAuthPanelPointerLeave}
+        className="relative flex flex-1 flex-col items-center justify-center overflow-hidden px-5 py-10 sm:px-8 md:w-[54%] md:px-10 lg:w-[46%] lg:px-14"
       >
         {/* Subtle warm-white architectural dot grid & soft radial illumination */}
         <div
@@ -176,13 +241,21 @@ export function AdminLoginPage() {
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(14,124,123,0.05)_0%,transparent_58%)]"
         />
 
+        {/* Soft, plain cursor glow in the brand teal; sits behind the card */}
+        <div
+          aria-hidden="true"
+          data-testid="auth-cursor-glow"
+          className="mc-auth-spotlight-sheen pointer-events-none absolute inset-0 z-0"
+        />
+
         {/* Centered Enterprise Authentication Card */}
         <section
+          ref={authCardRef}
           aria-labelledby="admin-login-heading"
           className="mc-reveal-up mc-reveal-delay-1 relative z-10 w-full max-w-[440px] rounded-[20px] border border-slate-200/90 bg-white p-7 shadow-[0_22px_50px_-18px_rgba(8,15,35,0.10),0_4px_14px_-2px_rgba(8,15,35,0.04)] sm:p-10"
         >
           {/* Top Eyebrow */}
-          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#0F4C5C]">
+          <div className="flex items-center justify-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#0F4C5C]">
             <span className="h-1.5 w-1.5 rounded-full bg-teal-600" aria-hidden="true" />
             <span>MEDICONNECT / ADMIN PORTAL</span>
           </div>
@@ -190,81 +263,52 @@ export function AdminLoginPage() {
           {/* Primary Heading & Supporting Copy */}
           <h1
             id="admin-login-heading"
-            className="mt-4 text-[28px] font-semibold leading-[1.16] tracking-[-0.02em] text-[#080F23] sm:text-[32px]"
+            className="mt-3 text-balance text-center text-[22px] font-semibold leading-tight tracking-[-0.015em] text-[#080F23] sm:text-2xl"
           >
             Welcome to MediConnect
           </h1>
-          <p className="mt-2.5 text-[15px] leading-relaxed text-slate-600">
+          <p className="mx-auto mt-2 max-w-[320px] text-pretty text-center text-sm leading-relaxed text-slate-600">
             Sign in to access your hospital administration workspace.
           </p>
 
           {/* Security Information Section */}
-          <dl className="mt-7 divide-y divide-slate-200/75 rounded-xl border border-slate-200/85 bg-slate-50/75 px-4 py-1 text-[13px]">
-            <div className="flex items-center justify-between gap-3 py-3">
-              <dt className="flex items-center gap-2.5 font-medium text-slate-500">
-                <svg
-                  className="h-4 w-4 shrink-0 text-slate-400"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
+          <dl className="mt-7 divide-y divide-slate-200/75 rounded-xl border border-slate-200/85 bg-slate-50/70 px-4">
+            {SECURITY_ROWS.map((row) => (
+              <div key={row.label} className="flex items-center gap-3.5 py-3.5">
+                <span
                   aria-hidden="true"
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                    row.emphasis
+                      ? "border-teal-200/80 bg-teal-50 text-teal-700"
+                      : "border-slate-200 bg-white text-slate-500"
+                  }`}
                 >
-                  <path
+                  <svg
+                    className="h-4 w-4"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-4h6v4"
-                  />
-                </svg>
-                Identity Provider
-              </dt>
-              <dd className="text-right font-semibold text-slate-900">Microsoft Entra ID</dd>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-3">
-              <dt className="flex items-center gap-2.5 font-medium text-slate-500">
-                <svg
-                  className="h-4 w-4 shrink-0 text-slate-400"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  aria-hidden="true"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM17 11l2 2 4-4"
-                  />
-                </svg>
-                Access Requirement
-              </dt>
-              <dd className="text-right font-semibold text-slate-900">Authorized Admin Account</dd>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-3">
-              <dt className="flex items-center gap-2.5 font-medium text-slate-500">
-                <svg
-                  className="h-4 w-4 shrink-0 text-teal-600"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  aria-hidden="true"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"
-                  />
-                  <path strokeLinecap="round" strokeLinejoin="round" d="m9 12 2 2 4-4" />
-                </svg>
-                Security
-              </dt>
-              <dd className="text-right font-semibold text-[#0F4C5C]">
-                Multi-Factor Authentication Required
-              </dd>
-            </div>
+                  >
+                    {row.icon}
+                  </svg>
+                </span>
+                <div className="min-w-0">
+                  <dt className="text-[11px] font-medium uppercase tracking-[0.08em] text-slate-500">
+                    {row.label}
+                  </dt>
+                  <dd
+                    className={`mt-0.5 text-[13px] font-semibold leading-snug ${
+                      row.emphasis ? "text-[#0F4C5C]" : "text-slate-900"
+                    }`}
+                  >
+                    {row.value}
+                  </dd>
+                </div>
+              </div>
+            ))}
           </dl>
 
           {/* Accessible Error Banner */}
