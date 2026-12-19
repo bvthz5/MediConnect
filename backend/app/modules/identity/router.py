@@ -10,6 +10,7 @@ from app.modules.identity.dependencies import get_current_principal, get_identit
 from app.modules.identity.schemas import (
     AuthenticatedPrincipal,
     CurrentPrincipalResponse,
+    HospitalMembershipSummary,
     PatientRegistrationRequest,
     PatientRegistrationResponse,
 )
@@ -46,6 +47,17 @@ async def read_current_principal(
         mfa_verified=principal.mfa_verified,
         patient_id=principal.patient_id,
         doctor_id=principal.doctor_id,
+        hospital_memberships=[
+            HospitalMembershipSummary(
+                hospital_id=m.hospital_id,
+                hospital_code=m.hospital_code,
+                hospital_name=m.hospital_name,
+                hospital_status=m.hospital_status,
+                role=m.role,
+                is_active=m.is_active,
+            )
+            for m in principal.hospital_memberships
+        ],
     )
 
 

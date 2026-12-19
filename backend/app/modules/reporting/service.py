@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 
+from app.core.exceptions import AuthorizationError
+from app.modules.hospital.context import HospitalContext, validate_hospital_id_value
 from app.modules.reporting.repository import ReportingRepositoryProtocol
 from app.modules.reporting.schemas import (
     AdminDashboardKpis,
@@ -10,6 +12,7 @@ from app.modules.reporting.schemas import (
     DepartmentDoctorCount,
     OperationalOverview,
 )
+from app.shared.constants.roles import RoleName
 
 
 class ReportingService:
@@ -18,14 +21,25 @@ class ReportingService:
     def __init__(self, repository: ReportingRepositoryProtocol) -> None:
         self._repository = repository
 
-    def get_admin_dashboard(self, *, now_utc: datetime | None = None) -> AdminDashboardResponse:
-        """Build the 7-day Admin dashboard summary in UTC without exposing clinical/PHI data."""
+    def get_admin_dashboard(
+        self, context: HospitalContext, *, now_utc: datetime | None = None
+    ) -> AdminDashboardResponse:
+        """Build the 7-day Admin dashboard summary scoped strictly to context.hospital_id."""
+        if not isinstance(context, HospitalContext):
+            raise AuthorizationError("Trusted HospitalContext is required.")
+        validate_hospital_id_value(context.hospital_id)
+        if context.effective_role != RoleName.HOSPITAL_ADMIN:
+            raise AuthorizationError(
+                "HospitalAdmin role within active hospital context is required."
+            )
+
         current_utc = now_utc or datetime.now(UTC)
         now_utc_naive = current_utc.astimezone(UTC).replace(tzinfo=None)
         trend_end_date = now_utc_naive.date()
         trend_start_date = trend_end_date - timedelta(days=6)
 
         raw = self._repository.get_admin_dashboard_data(
+            hospital_id=context.hospital_id,
             now_utc_naive=now_utc_naive,
             trend_start_date=trend_start_date,
             trend_end_date=trend_end_date,

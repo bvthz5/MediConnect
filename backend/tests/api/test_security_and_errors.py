@@ -57,15 +57,40 @@ def test_doctor_without_mfa_is_denied_by_policy() -> None:
         enforce_roles(doctor_no_mfa, {RoleName.DOCTOR})
 
 
-def test_admin_without_mfa_is_denied_by_policy() -> None:
+def test_hospital_admin_without_mfa_is_denied_by_policy() -> None:
     admin_no_mfa = AuthenticatedUser(
         subject_id="adm-002",
         identity_provider=IdentityProvider.ENTRA_ID,
-        roles=frozenset({RoleName.ADMIN}),
+        roles=frozenset({RoleName.HOSPITAL_ADMIN}),
         mfa_verified=False,
     )
     with pytest.raises(AuthorizationError, match="MFA"):
-        enforce_roles(admin_no_mfa, {RoleName.ADMIN})
+        enforce_roles(admin_no_mfa, {RoleName.HOSPITAL_ADMIN})
+
+
+def test_super_admin_without_mfa_is_denied_by_policy() -> None:
+    super_no_mfa = AuthenticatedUser(
+        subject_id="sup-002",
+        identity_provider=IdentityProvider.ENTRA_ID,
+        roles=frozenset({RoleName.SUPER_ADMIN}),
+        mfa_verified=False,
+    )
+    with pytest.raises(AuthorizationError, match="MFA"):
+        enforce_roles(super_no_mfa, {RoleName.SUPER_ADMIN})
+
+
+def test_legacy_admin_and_unknown_dev_tokens_are_rejected(client: TestClient) -> None:
+    legacy = client.get(
+        "/api/v1/identity/me",
+        headers={"Authorization": "Bearer dev:admin:adm-001:mfa"},
+    )
+    assert legacy.status_code == 401
+
+    unknown = client.get(
+        "/api/v1/identity/me",
+        headers={"Authorization": "Bearer dev:platformsupportadmin:sup-001:mfa"},
+    )
+    assert unknown.status_code == 401
 
 
 def test_cross_role_access_is_denied() -> None:
@@ -75,4 +100,6 @@ def test_cross_role_access_is_denied() -> None:
         roles=frozenset({RoleName.PATIENT}),
     )
     with pytest.raises(AuthorizationError):
-        enforce_roles(patient, {RoleName.ADMIN})
+        enforce_roles(patient, {RoleName.HOSPITAL_ADMIN})
+    with pytest.raises(AuthorizationError):
+        enforce_roles(patient, {RoleName.SUPER_ADMIN})

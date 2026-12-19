@@ -1,9 +1,37 @@
 import { ApiRequestError } from "@mediconnect/api-client";
-import type { HospitalConfigurationResponse } from "@mediconnect/shared-types";
+import type { CurrentPrincipal, HospitalConfigurationResponse } from "@mediconnect/shared-types";
+import { TenantProvider } from "@mediconnect/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HospitalConfigurationPage } from "./HospitalConfigurationPage";
+
+const TEST_PRINCIPAL: CurrentPrincipal = {
+  user_id: 2,
+  subject_id: "adm-001",
+  identity_provider: "EntraID",
+  roles: ["HospitalAdmin"],
+  email: "admin@hospital.local",
+  display_name: "MediConnect Admin",
+  account_status: "Active",
+  mfa_verified: true,
+  hospital_memberships: [
+    {
+      hospital_id: 1,
+      hospital_code: "MEDICONNECT_TEST",
+      hospital_name: "MediConnect Test Hospital",
+      hospital_status: "Active",
+      role: "HospitalAdmin",
+      is_active: true,
+    },
+  ],
+};
+
+vi.mock("../../auth/AdminAuthContext", () => ({
+  useAdminAuth: () => ({
+    principal: TEST_PRINCIPAL,
+  }),
+}));
 
 const apiMocks = vi.hoisted(() => ({
   getHospitalConfiguration: vi.fn(),
@@ -29,7 +57,9 @@ function renderPage() {
   });
   return render(
     <QueryClientProvider client={client}>
-      <HospitalConfigurationPage />
+      <TenantProvider principal={TEST_PRINCIPAL} allowedRoles={["HospitalAdmin"]}>
+        <HospitalConfigurationPage />
+      </TenantProvider>
     </QueryClientProvider>,
   );
 }

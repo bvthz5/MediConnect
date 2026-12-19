@@ -31,7 +31,44 @@ pytestmark = [
 ]
 
 
+M1_NEW_TABLES: frozenset[str] = frozenset(
+    {
+        "Hospital",
+        "HospitalMembership",
+        "HospitalDoctor",
+        "HospitalPatient",
+        "HospitalSpecialization",
+    }
+)
+
+M1_HOSPITAL_ID_TABLES: frozenset[str] = frozenset(
+    {
+        "Department",
+        "HospitalConfiguration",
+        "HospitalHoliday",
+        "DoctorDepartment",
+        "DoctorWorkingHour",
+        "DoctorLeave",
+        "AppointmentSlot",
+        "Appointment",
+        "WaitingListEntry",
+        "Consultation",
+        "ConsultationNote",
+        "Prescription",
+        "PrescriptionItem",
+        "TelehealthSession",
+        "MedicalDocument",
+        "Notification",
+        "NotificationDelivery",
+        "PatientConsent",
+        "AuditEvent",
+        "PatientRecordAccessLog",
+    }
+)
+
+
 def test_live_schema_matches_database_design_v2() -> None:
+    """Verify live SQL Server catalog matches Database Design v2.0 + M1 additive schema."""
     settings = get_settings()
     engine = create_database_engine(settings, use_migration_credentials=True)
     try:
@@ -45,13 +82,15 @@ def test_live_schema_matches_database_design_v2() -> None:
                 .scalars()
                 .all()
             )
-            assert len(domain_tables) == 27
-            assert set(domain_tables) == set(Base.metadata.tables.keys())
+            expected_tables = set(Base.metadata.tables.keys()) | M1_NEW_TABLES
+            assert len(domain_tables) == 32
+            assert set(domain_tables) == expected_tables
+            assert M1_NEW_TABLES.issubset(set(domain_tables))
 
             alembic_revs = (
                 conn.execute(text("SELECT version_num FROM dbo.alembic_version")).scalars().all()
             )
-            assert alembic_revs == ["874789f78b30"]
+            assert alembic_revs == ["c4a9e2b17f30"]
 
             col_count = conn.execute(
                 text(
@@ -60,7 +99,23 @@ def test_live_schema_matches_database_design_v2() -> None:
                     "WHERE t.name <> 'alembic_version'"
                 )
             ).scalar_one()
-            assert col_count == 177
+            assert col_count == 226
+
+            hosp_id_rows = (
+                conn.execute(
+                    text(
+                        "SELECT TABLE_NAME, DATA_TYPE, IS_NULLABLE "
+                        "FROM INFORMATION_SCHEMA.COLUMNS "
+                        "WHERE TABLE_SCHEMA = 'dbo' AND COLUMN_NAME = 'HospitalID' "
+                        "AND TABLE_NAME NOT IN "
+                        "('Hospital','HospitalMembership','HospitalDoctor','HospitalPatient','HospitalSpecialization')"
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            assert {str(r["TABLE_NAME"]) for r in hosp_id_rows} == M1_HOSPITAL_ID_TABLES
+            assert all(r["DATA_TYPE"] == "int" and r["IS_NULLABLE"] == "YES" for r in hosp_id_rows)
 
             fk_rows = (
                 conn.execute(
@@ -72,7 +127,7 @@ def test_live_schema_matches_database_design_v2() -> None:
                 .mappings()
                 .all()
             )
-            assert len(fk_rows) == 37
+            assert len(fk_rows) == 46
             assert all(
                 r["delete_referential_action_desc"] == "NO_ACTION"
                 and r["update_referential_action_desc"] == "NO_ACTION"
@@ -85,7 +140,7 @@ def test_live_schema_matches_database_design_v2() -> None:
                     "WHERE type = 'UQ' AND OBJECT_NAME(parent_object_id) <> 'alembic_version'"
                 )
             ).scalar_one()
-            assert uq_count == 17
+            assert uq_count == 23
 
             ck_count = conn.execute(
                 text(
@@ -93,7 +148,7 @@ def test_live_schema_matches_database_design_v2() -> None:
                     "WHERE OBJECT_NAME(parent_object_id) <> 'alembic_version'"
                 )
             ).scalar_one()
-            assert ck_count == 26
+            assert ck_count == 28
 
             idx_rows = (
                 conn.execute(
@@ -107,13 +162,21 @@ def test_live_schema_matches_database_design_v2() -> None:
                 .mappings()
                 .all()
             )
-            assert len(idx_rows) == 14
+            assert len(idx_rows) == 16
             idx_map = {str(r["name"]): r for r in idx_rows}
             assert idx_map["UX_Appointment_ActiveSlot"]["is_unique"] is True
             assert idx_map["UX_Appointment_ActiveSlot"]["has_filter"] is True
             assert (
                 idx_map["UX_Appointment_ActiveSlot"]["filter_definition"]
                 == "([AppointmentStatus]=N'Booked')"
+            )
+            assert idx_map["UX_HospitalPatient_HospitalID_MedicalRecordNumber"]["is_unique"] is True
+            assert (
+                idx_map["UX_HospitalPatient_HospitalID_MedicalRecordNumber"]["has_filter"] is True
+            )
+            assert (
+                idx_map["UX_HospitalPatient_HospitalID_MedicalRecordNumber"]["filter_definition"]
+                == "([MedicalRecordNumber] IS NOT NULL)"
             )
 
             rv_row = (
@@ -151,7 +214,10 @@ def test_live_schema_matches_database_design_v2() -> None:
         for table_name in Base.metadata.tables:
             live_cols = [c["name"] for c in inspector.get_columns(table_name)]
             sa_cols = [c.name for c in Base.metadata.tables[table_name].columns]
-            assert live_cols == sa_cols
+            expected_cols = (
+                [*sa_cols, "HospitalID"] if table_name in M1_HOSPITAL_ID_TABLES else sa_cols
+            )
+            assert live_cols == expected_cols
     finally:
         engine.dispose()
 
@@ -206,7 +272,7 @@ def test_app_and_migrator_least_privilege_and_session_factory() -> None:
             count = session.execute(
                 text("SELECT COUNT(*) FROM sys.tables WHERE name <> 'alembic_version'")
             ).scalar_one()
-            assert count == 27
+            assert count == 32
     finally:
         app_engine.dispose()
         mig_engine.dispose()

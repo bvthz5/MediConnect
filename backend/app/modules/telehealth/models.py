@@ -6,7 +6,7 @@ Owns: TelehealthSession (1 table, 8 columns).
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, text
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Integer, text
 from sqlalchemy.dialects.mssql import DATETIME2, NVARCHAR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -64,6 +64,12 @@ class TelehealthSession(Base):
         DATETIME2(precision=3),
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )
 
     appointment: Mapped["Appointment"] = relationship(

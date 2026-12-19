@@ -1,10 +1,12 @@
-import { useIsAuthenticated } from "@azure/msal-react";
+import { useIsAuthenticated, useMsal } from "@azure/msal-react";
 import { useQuery } from "@tanstack/react-query";
 import { StatePanel, StatusBadge, SurfaceCard } from "@mediconnect/ui";
 import { doctorApiClient } from "../../lib/api";
 
 export function DoctorOverviewPage() {
   const isAuthenticated = useIsAuthenticated();
+  const { instance, accounts } = useMsal();
+  const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
 
   const healthQuery = useQuery({
     queryKey: ["api-health"],
@@ -13,7 +15,10 @@ export function DoctorOverviewPage() {
   });
 
   const principalQuery = useQuery({
-    queryKey: ["identity-me"],
+    queryKey: [
+      "doctor-identity-me",
+      activeAccount?.homeAccountId ?? activeAccount?.username ?? "none",
+    ],
     queryFn: () => doctorApiClient.getCurrentPrincipal(),
     enabled: isAuthenticated,
     retry: false,

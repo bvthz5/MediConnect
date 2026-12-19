@@ -38,6 +38,8 @@ vi.mock("@azure/msal-react", () => ({
 }));
 
 vi.mock("./lib/api", () => ({
+  registerDoctorHospitalIdProvider: vi.fn(),
+  registerDoctorUnauthorizedHandler: vi.fn(),
   doctorApiClient: apiMocks,
 }));
 
@@ -52,13 +54,13 @@ describe("Doctor Portal App", () => {
     window.history.pushState({}, "", "/");
   });
 
-  it("renders Doctor Portal shell, sign-in control, and triggers loginRedirect", async () => {
+  it("protects root / with DoctorRouteGuard when unauthenticated and triggers loginRedirect", async () => {
     render(<App />);
     expect(screen.getByText("Doctor Portal")).toBeInTheDocument();
+    expect(screen.getByText(/Staff Sign-in & MFA Required/i)).toBeInTheDocument();
     const signInBtn = screen.getByRole("button", { name: "Sign In" });
     fireEvent.click(signInBtn);
     expect(msalAuthState.loginRedirect).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText(/MediConnect API v0\.1\.0 Connected/i)).toBeInTheDocument();
   });
 
   it("enforces DoctorRouteGuard UX and triggers logoutRedirect on Sign Out", async () => {
@@ -70,6 +72,16 @@ describe("Doctor Portal App", () => {
       email: "doc-001@hospital.local",
       display_name: "Dr. Synthetic",
       mfa_verified: true,
+      hospital_memberships: [
+        {
+          hospital_id: 1,
+          hospital_code: "HOSP_A",
+          hospital_name: "Hospital A",
+          hospital_status: "Active",
+          role: "Doctor",
+          is_active: true,
+        },
+      ],
     });
 
     const { rerender } = render(<App />);
@@ -79,8 +91,62 @@ describe("Doctor Portal App", () => {
     msalAuthState.accounts = [{ name: "Dr. Synthetic", username: "doc-001@hospital.local" }];
     rerender(<App />);
 
-    expect(screen.getByText("Daily Schedule & Availability")).toBeInTheDocument();
+    expect(await screen.findByText("Daily Schedule & Availability")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Sign Out" }));
     expect(msalAuthState.logoutRedirect).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects HospitalAdmin, SuperAdmin, Patient, and unverified MFA accounts in DoctorRouteGuard", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [{ name: "Staff User", username: "staff@hospital.local" }];
+    window.history.pushState({}, "", "/schedule");
+
+    for (const nonDoctorRole of ["HospitalAdmin", "SuperAdmin", "Patient", "Admin"]) {
+      apiMocks.getCurrentPrincipal.mockResolvedValueOnce({
+        subject_id: "non-doc",
+        identity_provider: "EntraID",
+        roles: [nonDoctorRole as never],
+        email: "staff@hospital.local",
+        display_name: "Staff User",
+        account_status: "Active",
+        mfa_verified: true,
+      });
+      const { unmount } = render(<App />);
+      expect(await screen.findByText("Doctor Access Required")).toBeInTheDocument();
+      unmount();
+    }
+
+    apiMocks.getCurrentPrincipal.mockResolvedValueOnce({
+      subject_id: "doc-no-mfa",
+      identity_provider: "EntraID",
+      roles: ["Doctor"],
+      email: "doc@hospital.local",
+      display_name: "Dr. No MFA",
+      account_status: "Active",
+      mfa_verified: false,
+    });
+    render(<App />);
+    expect(
+      await screen.findByText("Multi-Factor Authentication (MFA) Required"),
+    ).toBeInTheDocument();
+  });
+
+  it("requires active hospital membership on hospital-scoped doctor routes", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [{ name: "Dr. No Hosp", username: "doc@hospital.local" }];
+    window.history.pushState({}, "", "/schedule");
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      subject_id: "doc-no-hosp",
+      identity_provider: "EntraID",
+      roles: ["Doctor"],
+      email: "doc@hospital.local",
+      display_name: "Dr. No Hosp",
+      account_status: "Active",
+      mfa_verified: true,
+      hospital_memberships: [],
+    });
+
+    render(<App />);
+    expect(await screen.findByText("No Active Hospital Membership")).toBeInTheDocument();
   });
 });

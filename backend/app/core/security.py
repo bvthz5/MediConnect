@@ -9,6 +9,7 @@ Supports:
   to operate outside `local`/`development` environments.
 """
 
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,11 +19,16 @@ from jwt import InvalidTokenError
 from app.core.config import Settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.logging import get_logger
+from app.core.telemetry import SecurityEventName, emit_security_event
 from app.integrations.entra.jwks import EntraJwksProvider
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import IdentityProvider
 
 logger = get_logger(__name__)
+
+_MFA_REQUIRED_ROLES: frozenset[RoleName] = frozenset(
+    {RoleName.SUPER_ADMIN, RoleName.HOSPITAL_ADMIN, RoleName.DOCTOR}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,15 +140,34 @@ class TokenVerifier:
                 options={"verify_signature": False, "verify_exp": False, "verify_aud": False},
             )
         except InvalidTokenError as exc:
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                severity="WARNING",
+                outcome="DENIED",
+                reason_code="JWT_MALFORMED",
+                metadata={"error_type": type(exc).__name__},
+            )
             raise AuthenticationError("Malformed JWT.") from exc
 
         alg = str(unverified_header.get("alg", ""))
         if alg != "RS256":
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                severity="HIGH",
+                outcome="DENIED",
+                reason_code="JWT_UNSUPPORTED_ALGORITHM",
+            )
             raise AuthenticationError("Unsupported JWT signing algorithm.")
 
         kid = unverified_header.get("kid")
         issuer = str(unverified_claims.get("iss", "")).rstrip("/")
         if not isinstance(kid, str) or not kid or not issuer:
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                severity="WARNING",
+                outcome="DENIED",
+                reason_code="JWT_MISSING_KID_OR_ISSUER",
+            )
             raise AuthenticationError("JWT missing required 'kid' or 'iss' claim.")
 
         provider, expected_audience, expected_tenant_id, metadata_url, jwks_uri = (
@@ -176,15 +201,67 @@ class TokenVerifier:
                 identity_provider=provider.value,
                 error_type=type(exc).__name__,
             )
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                severity="WARNING",
+                outcome="DENIED",
+                reason_code="JWT_SIGNATURE_OR_CLAIMS_FAILED",
+                metadata={"identity_provider": provider.value, "error_type": type(exc).__name__},
+            )
             raise AuthenticationError("JWT signature or claims validation failed.") from exc
 
         token_tid = str(verified.get("tid") or "").strip()
         if not token_tid or token_tid != expected_tenant_id:
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                severity="HIGH",
+                outcome="DENIED",
+                reason_code="JWT_TENANT_MISMATCH",
+                metadata={"identity_provider": provider.value},
+            )
             raise AuthenticationError("JWT tenant ID validation failed.")
 
-        subject = str(verified.get("oid") or verified.get("sub") or "").strip()
-        if not subject:
-            raise AuthenticationError("JWT missing subject identifier.")
+        if provider == IdentityProvider.ENTRA_ID:
+            raw_oid = verified.get("oid")
+            if not isinstance(raw_oid, str) or not raw_oid.strip():
+                logger.warning(
+                    "workforce_jwt_missing_oid",
+                    identity_provider=provider.value,
+                )
+                emit_security_event(
+                    SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                    severity="HIGH",
+                    outcome="DENIED",
+                    reason_code="WORKFORCE_JWT_MISSING_OID",
+                    metadata={"identity_provider": provider.value},
+                )
+                raise AuthenticationError("Workforce JWT missing required 'oid' claim.")
+            try:
+                subject = str(uuid.UUID(raw_oid.strip()))
+            except ValueError as exc:
+                logger.warning(
+                    "workforce_jwt_invalid_oid",
+                    identity_provider=provider.value,
+                )
+                emit_security_event(
+                    SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                    severity="HIGH",
+                    outcome="DENIED",
+                    reason_code="WORKFORCE_JWT_INVALID_OID",
+                    metadata={"identity_provider": provider.value},
+                )
+                raise AuthenticationError("Workforce JWT has invalid 'oid' claim.") from exc
+        else:
+            subject = str(verified.get("oid") or verified.get("sub") or "").strip()
+            if not subject:
+                emit_security_event(
+                    SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                    severity="WARNING",
+                    outcome="DENIED",
+                    reason_code="PATIENT_JWT_MISSING_SUBJECT",
+                    metadata={"identity_provider": provider.value},
+                )
+                raise AuthenticationError("JWT missing subject identifier.")
 
         return AuthenticatedUser(
             subject_id=subject,
@@ -203,8 +280,20 @@ class TokenVerifier:
 
         if staff_issuer and normalized == staff_issuer:
             if not self._settings.entra_staff_audience:
+                emit_security_event(
+                    SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                    severity="CRITICAL",
+                    outcome="FAILED",
+                    reason_code="STAFF_IDP_AUDIENCE_UNCONFIGURED",
+                )
                 raise AuthenticationError("Staff identity provider audience is not configured.")
             if not self._settings.entra_staff_tenant_id.strip():
+                emit_security_event(
+                    SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                    severity="CRITICAL",
+                    outcome="FAILED",
+                    reason_code="STAFF_IDP_TENANT_UNCONFIGURED",
+                )
                 raise AuthenticationError("Staff identity provider tenant ID is not configured.")
             return (
                 IdentityProvider.ENTRA_ID,
@@ -216,8 +305,20 @@ class TokenVerifier:
 
         if patient_issuer and normalized == patient_issuer:
             if not self._settings.entra_patient_audience:
+                emit_security_event(
+                    SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                    severity="CRITICAL",
+                    outcome="FAILED",
+                    reason_code="PATIENT_IDP_AUDIENCE_UNCONFIGURED",
+                )
                 raise AuthenticationError("Patient identity provider audience is not configured.")
             if not self._settings.entra_patient_tenant_id.strip():
+                emit_security_event(
+                    SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                    severity="CRITICAL",
+                    outcome="FAILED",
+                    reason_code="PATIENT_IDP_TENANT_UNCONFIGURED",
+                )
                 raise AuthenticationError("Patient identity provider tenant ID is not configured.")
             return (
                 IdentityProvider.ENTRA_EXTERNAL_ID,
@@ -227,6 +328,12 @@ class TokenVerifier:
                 self._settings.entra_patient_jwks_uri,
             )
 
+        emit_security_event(
+            SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+            severity="HIGH",
+            outcome="DENIED",
+            reason_code="JWT_UNTRUSTED_ISSUER",
+        )
         raise AuthenticationError("Untrusted JWT issuer.")
 
 
@@ -236,15 +343,18 @@ def enforce_roles(
     *,
     require_mfa: bool = True,
 ) -> AuthenticatedUser:
-    """Enforce role membership and mandatory Doctor & Admin MFA policy (SDR-20)."""
+    """Enforce role membership and mandatory Workforce MFA policy (SDR-20)."""
     if not user.has_any_role(allowed_roles):
         raise AuthorizationError("You do not have permission to perform this operation.")
 
-    if (
-        require_mfa
-        and (user.has_role(RoleName.DOCTOR) or user.has_role(RoleName.ADMIN))
-        and not user.mfa_verified
-    ):
+    if require_mfa and user.has_any_role(_MFA_REQUIRED_ROLES) and not user.mfa_verified:
+        emit_security_event(
+            SecurityEventName.AUTHENTICATION_MFA_DENIED,
+            severity="WARNING",
+            outcome="DENIED",
+            reason_code="WORKFORCE_MFA_REQUIRED",
+            metadata={"identity_provider": user.identity_provider.value},
+        )
         raise AuthorizationError(
             "Multi-factor authentication (MFA) is required for doctors and administrators."
         )

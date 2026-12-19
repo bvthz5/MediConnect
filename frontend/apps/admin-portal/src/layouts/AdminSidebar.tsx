@@ -11,6 +11,7 @@ export interface AdminSidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   displayName: string | null;
+  roles: readonly string[];
   mfaVerified: boolean;
   onSignOut: () => void;
 }
@@ -20,6 +21,7 @@ interface SidebarContentProps {
   isMobile: boolean;
   onCloseMobile: () => void;
   displayName: string | null;
+  roles: readonly string[];
   mfaVerified: boolean;
   onSignOut: () => void;
   closeButtonRef?: Ref<HTMLButtonElement>;
@@ -30,12 +32,14 @@ function SidebarContent({
   isMobile,
   onCloseMobile,
   displayName,
+  roles,
   mfaVerified,
   onSignOut,
   closeButtonRef,
 }: SidebarContentProps) {
   const isCollapsed = collapsed && !isMobile;
-  const name = displayName ?? "Hospital Admin";
+  const name = displayName ?? "Administrator";
+  const roleBadge = roles.length > 0 ? roles.join(", ") : "Administrator";
 
   return (
     <div className="flex h-full flex-col bg-[#0B1428] text-slate-200">
@@ -51,7 +55,7 @@ function SidebarContent({
             <p className="truncate text-[15px] font-semibold leading-tight tracking-tight text-white">
               MediConnect
             </p>
-            <p className="truncate text-[11px] text-slate-400">Hospital Admin</p>
+            <p className="truncate text-[11px] text-slate-400">{roleBadge}</p>
           </div>
         )}
         {isMobile && (
@@ -176,6 +180,7 @@ export function AdminSidebar({
   mobileOpen,
   onCloseMobile,
   displayName,
+  roles,
   mfaVerified,
   onSignOut,
 }: AdminSidebarProps) {
@@ -201,6 +206,7 @@ export function AdminSidebar({
             isMobile={false}
             onCloseMobile={onCloseMobile}
             displayName={displayName}
+            roles={roles}
             mfaVerified={mfaVerified}
             onSignOut={onSignOut}
           />
@@ -240,6 +246,7 @@ export function AdminSidebar({
               isMobile
               onCloseMobile={onCloseMobile}
               displayName={displayName}
+              roles={roles}
               mfaVerified={mfaVerified}
               onSignOut={onSignOut}
               closeButtonRef={closeButtonRef}

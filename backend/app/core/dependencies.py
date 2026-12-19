@@ -54,7 +54,7 @@ def require_roles(
     *roles: RoleName,
     require_mfa: bool = True,
 ) -> Callable[..., AuthenticatedUser]:
-    """Dependency factory enforcing RBAC and Doctor/Admin MFA policy (SDR-20)."""
+    """Dependency factory enforcing RBAC and Workforce MFA policy (SDR-20)."""
     allowed = frozenset(roles)
 
     def _dependency(

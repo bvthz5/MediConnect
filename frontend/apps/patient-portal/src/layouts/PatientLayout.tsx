@@ -1,8 +1,15 @@
 import { InteractionStatus } from "@azure/msal-browser";
 import { useIsAuthenticated, useMsal } from "@azure/msal-react";
+import {
+  HospitalSelector,
+  PortalShell,
+  StatusBadge,
+  useTenantContext,
+  type PortalNavItem,
+} from "@mediconnect/ui";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { PortalShell, StatusBadge, type PortalNavItem } from "@mediconnect/ui";
 import { patientLoginRequest, patientSignUpRequest } from "../auth/msalConfig";
 
 const NAV_ITEMS: Omit<PortalNavItem, "active">[] = [
@@ -19,6 +26,8 @@ export function PatientLayout() {
   const navigate = useNavigate();
   const isAuthenticated = useIsAuthenticated();
   const { instance, accounts, inProgress } = useMsal();
+  const queryClient = useQueryClient();
+  const { clearTenantContext } = useTenantContext();
   const [authError, setAuthError] = useState<string | null>(null);
 
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
@@ -35,6 +44,8 @@ export function PatientLayout() {
 
   const handleSignOut = async () => {
     setAuthError(null);
+    clearTenantContext();
+    queryClient.clear();
     try {
       await instance.logoutRedirect({
         account: activeAccount ?? undefined,
@@ -51,6 +62,7 @@ export function PatientLayout() {
 
   const headerControls = (
     <div className="flex flex-wrap items-center gap-2">
+      {isAuthenticated && <HospitalSelector />}
       {isBusy ? (
         <StatusBadge tone="neutral">Authenticating...</StatusBadge>
       ) : isAuthenticated && activeAccount ? (

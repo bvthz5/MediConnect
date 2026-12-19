@@ -11,7 +11,7 @@ from app.core.exceptions import AuthorizationError
 from app.main import create_app
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.repository import ProvisionPatientResult, UserAccountRecord
-from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.identity.schemas import AuthenticatedPrincipal, HospitalMembershipRecord
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, IdentityProvider
 
@@ -24,6 +24,7 @@ class InMemoryIdentityRepository:
     roles: dict[int, list[RoleName]] = field(default_factory=dict)
     patient_ids: dict[int, int] = field(default_factory=dict)
     doctor_ids: dict[int, int] = field(default_factory=dict)
+    hospital_memberships: dict[int, list[HospitalMembershipRecord]] = field(default_factory=dict)
     audit_events: list[dict[str, object]] = field(default_factory=list)
     consents: list[dict[str, object]] = field(default_factory=list)
     _next_user_id: int = 100
@@ -43,6 +44,20 @@ class InMemoryIdentityRepository:
     def get_doctor_id_for_user(self, *, user_id: int) -> int | None:
         return self.doctor_ids.get(user_id)
 
+    def get_hospital_memberships_for_user(
+        self,
+        *,
+        user_id: int,
+        roles: frozenset[RoleName],
+        patient_id: int | None,
+        doctor_id: int | None,
+    ) -> list[HospitalMembershipRecord]:
+        if RoleName.SUPER_ADMIN in roles:
+            return []
+        return [
+            m for m in self.hospital_memberships.get(user_id, []) if m.role in roles and m.is_active
+        ]
+
     def record_audit_event(
         self,
         *,
@@ -52,9 +67,11 @@ class InMemoryIdentityRepository:
         entity_id: str | None,
         event_summary: str,
         correlation_id: str | None = None,
+        hospital_id: int | None = None,
     ) -> None:
         self.audit_events.append(
             {
+                "hospital_id": hospital_id,
                 "actor_user_id": actor_user_id,
                 "event_type": event_type,
                 "entity_name": entity_name,
@@ -142,7 +159,7 @@ class InMemoryIdentityRepository:
             )
         self.record_audit_event(
             actor_user_id=user_id,
-            event_type="PatientSelfRegistered",
+            event_type="PatientRegistered",
             entity_name="Patient",
             entity_id=str(patient_id),
             event_summary="Provisioned synthetic Patient account.",
@@ -192,10 +209,20 @@ def build_default_synthetic_identity_repo() -> InMemoryIdentityRepository:
         identity_provider=IdentityProvider.ENTRA_ID.value,
         external_subject_id="adm-001",
         email="adm-001@mediconnect.local",
-        display_name="Synthetic Admin 001",
+        display_name="Synthetic Hospital Admin 001",
         account_status=AccountStatus.ACTIVE.value,
     )
-    repo.roles[3] = [RoleName.ADMIN]
+    repo.roles[3] = [RoleName.HOSPITAL_ADMIN]
+
+    repo.users[(IdentityProvider.ENTRA_ID.value, "sup-001")] = UserAccountRecord(
+        user_id=4,
+        identity_provider=IdentityProvider.ENTRA_ID.value,
+        external_subject_id="sup-001",
+        email="sup-001@mediconnect.local",
+        display_name="Synthetic Super Admin 001",
+        account_status=AccountStatus.ACTIVE.value,
+    )
+    repo.roles[4] = [RoleName.SUPER_ADMIN]
     return repo
 
 

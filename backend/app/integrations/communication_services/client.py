@@ -3,6 +3,18 @@
 from dataclasses import dataclass
 from typing import Protocol
 
+from app.core.exceptions import DomainValidationError
+
+
+def validate_communication_hospital_id(hospital_id: object) -> int:
+    """Validate that a communication hospital_id is a strict positive integer."""
+    if isinstance(hospital_id, bool) or not isinstance(hospital_id, int) or hospital_id <= 0:
+        raise DomainValidationError(
+            "Communication operations require a valid positive integer hospital_id.",
+            error_code="invalid_hospital_id",
+        )
+    return hospital_id
+
 
 @dataclass(frozen=True, slots=True)
 class DeliveryReceipt:
@@ -25,23 +37,31 @@ class VideoSessionToken:
 class CommunicationServicesPort(Protocol):
     """Domain-facing messaging and video calling abstraction."""
 
-    async def send_sms(self, *, recipient_phone: str, message_body: str) -> DeliveryReceipt:
-        """Send an SMS notification via Azure Communication Services."""
+    async def send_sms(
+        self,
+        *,
+        hospital_id: int,
+        recipient_phone: str,
+        message_body: str,
+    ) -> DeliveryReceipt:
+        """Send a hospital-scoped SMS notification via Azure Communication Services."""
         ...
 
     async def send_email(
         self,
         *,
+        hospital_id: int,
         recipient_email: str,
         subject: str,
         plain_body: str,
     ) -> DeliveryReceipt:
-        """Send an Email notification via Azure Communication Services."""
+        """Send a hospital-scoped Email notification via Azure Communication Services."""
         ...
 
     async def issue_video_token(
         self,
         *,
+        hospital_id: int,
         appointment_id: int,
         actor_subject_id: str,
     ) -> VideoSessionToken:

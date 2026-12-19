@@ -1,18 +1,29 @@
 import type { ReactNode } from "react";
-import { StatePanel } from "@mediconnect/ui";
+import { HospitalSelector, StatePanel, useTenantContext } from "@mediconnect/ui";
 import { useAdminAuth } from "../auth/AdminAuthContext";
 import { AdminLoginPage } from "../features/auth/AdminLoginPage";
 
 export interface AdminRouteGuardProps {
   children: ReactNode;
+  requireHospitalContext?: boolean;
 }
 
 /**
  * UX-only route guard backed by MSAL + FastAPI /api/v1/identity/me verification.
- * Security Note: Backend JWT, Admin role, AccountStatus, and MFA (SDR-20) are the sole security boundary.
+ * Security Note: Backend JWT, Admin role, AccountStatus, MFA (SDR-20), and X-Hospital-ID membership are the sole security boundary.
  */
-export function AdminRouteGuard({ children }: AdminRouteGuardProps) {
-  const { status, errorMessage, signOut, retryVerification } = useAdminAuth();
+export function AdminRouteGuard({
+  children,
+  requireHospitalContext = true,
+}: AdminRouteGuardProps) {
+  const { status, errorMessage, isHospitalAdmin, isSuperAdmin, signOut, retryVerification } =
+    useAdminAuth();
+  const {
+    authorizedHospitals,
+    selectedHospitalId,
+    hasMembershipContract,
+    requiresExplicitSelection,
+  } = useTenantContext();
 
   if (status === "unauthenticated") {
     return <AdminLoginPage />;
@@ -23,7 +34,7 @@ export function AdminRouteGuard({ children }: AdminRouteGuardProps) {
       <StatePanel
         variant="loading"
         title="Verifying Administrator Session..."
-        description="Validating Microsoft Entra ID token, Admin role, and MFA assurance with FastAPI."
+        description="Validating Microsoft Entra ID token, administrator role, and MFA assurance with FastAPI."
       />
     );
   }
@@ -35,7 +46,7 @@ export function AdminRouteGuard({ children }: AdminRouteGuardProps) {
         title="Administrator Access Required"
         description={
           errorMessage ??
-          "Your account does not hold the Hospital Administrator role required for this portal."
+          "Your account does not hold the HospitalAdmin or SuperAdmin role required for this portal."
         }
         action={
           <button
@@ -119,6 +130,47 @@ export function AdminRouteGuard({ children }: AdminRouteGuardProps) {
         }
       />
     );
+  }
+
+  if (requireHospitalContext) {
+    if (isSuperAdmin && !isHospitalAdmin) {
+      return (
+        <StatePanel
+          variant="error"
+          title="Hospital Administrator Access Required"
+          description="Platform SuperAdmin accounts cannot access hospital-scoped clinical or hospital configuration routes."
+        />
+      );
+    }
+
+    if (isHospitalAdmin && selectedHospitalId === null) {
+      if (requiresExplicitSelection) {
+        return (
+          <StatePanel
+            variant="empty"
+            title="Select Active Hospital"
+            description="Your account holds active HospitalAdmin memberships across multiple hospitals. Choose the hospital you want to manage."
+            action={<HospitalSelector />}
+          />
+        );
+      }
+
+      return (
+        <StatePanel
+          variant="error"
+          title={
+            hasMembershipContract
+              ? "No Active Hospital Membership"
+              : "Hospital Membership Context Unavailable"
+          }
+          description={
+            hasMembershipContract || authorizedHospitals.length === 0
+              ? "No active HospitalAdmin hospital membership was confirmed by the backend for your account."
+              : "Unable to resolve an active hospital context."
+          }
+        />
+      );
+    }
   }
 
   return <>{children}</>;

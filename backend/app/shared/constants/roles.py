@@ -1,12 +1,17 @@
-"""Canonical MediConnect application roles (Database Design v2.0 Table 8.2 Role).
+"""Canonical MediConnect application roles (Multi-Hospital SaaS 4-Role Model).
 
-Note: Receptionist is explicitly TBC / out of scope until formally approved (DEC-05).
+Exactly four canonical application roles are permitted:
+- SuperAdmin: Platform-level SaaS administration (MFA required; no automatic clinical access).
+- HospitalAdmin: Hospital-scoped administration (MFA required; SDR-19 clinical restrictions).
+- Doctor: Clinical practitioner access (MFA required; care-relationship and hospital scoped).
+- Patient: Self-service patient identity and authorized hospital relationships.
 """
 
 from enum import StrEnum
 
 
 class RoleName(StrEnum):
-    ADMIN = "Admin"
+    SUPER_ADMIN = "SuperAdmin"
+    HOSPITAL_ADMIN = "HospitalAdmin"
     DOCTOR = "Doctor"
     PATIENT = "Patient"

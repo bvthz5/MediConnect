@@ -9,6 +9,8 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
 from app.main import create_app
+from app.modules.hospital.context import HospitalTenantRecord
+from app.modules.hospital.dependencies import get_hospital_tenant_repository
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.repository import UserAccountRecord
 from app.modules.reporting.repository import (
@@ -17,8 +19,9 @@ from app.modules.reporting.repository import (
 )
 from app.modules.reporting.router import get_reporting_repository
 from app.shared.constants.roles import RoleName
-from app.shared.constants.statuses import AccountStatus, IdentityProvider
+from app.shared.constants.statuses import AccountStatus, HospitalStatus, IdentityProvider
 from tests.conftest import InMemoryIdentityRepository, build_default_synthetic_identity_repo
+from tests.unit.test_hospital_context import FakeHospitalTenantRepository
 
 
 @dataclass
@@ -30,11 +33,12 @@ class FakeReportingRepository:
     def get_admin_dashboard_data(
         self,
         *,
+        hospital_id: int,
         now_utc_naive: datetime,
         trend_start_date: date,
         trend_end_date: date,
     ) -> RawAdminDashboardData:
-        _ = (now_utc_naive, trend_start_date, trend_end_date)
+        _ = (hospital_id, now_utc_naive, trend_start_date, trend_end_date)
         return self.data
 
 
@@ -112,6 +116,19 @@ def reporting_client(
     application.dependency_overrides[get_settings] = lambda: test_settings
     application.dependency_overrides[get_identity_repository] = lambda: identity_repo
     application.dependency_overrides[get_reporting_repository] = lambda: reporting_repo
+    application.dependency_overrides[get_hospital_tenant_repository] = lambda: (
+        FakeHospitalTenantRepository(
+            hospitals={
+                1: HospitalTenantRecord(
+                    hospital_id=1,
+                    hospital_code="HOSP-A",
+                    hospital_name="Hospital A",
+                    hospital_status=HospitalStatus.ACTIVE,
+                )
+            },
+            memberships={(1, 3, RoleName.HOSPITAL_ADMIN)},
+        )
+    )
     with TestClient(application) as test_client:
         yield test_client
     application.dependency_overrides.clear()
@@ -122,7 +139,10 @@ def test_admin_dashboard_returns_metrics_for_mfa_verified_admin(
 ) -> None:
     response = reporting_client.get(
         "/api/v1/reporting/admin-dashboard",
-        headers={"Authorization": "Bearer dev:admin:adm-001:mfa"},
+        headers={
+            "Authorization": "Bearer dev:hospitaladmin:adm-001:mfa",
+            "X-Hospital-ID": "1",
+        },
     )
     assert response.status_code == 200
     body = response.json()
@@ -158,7 +178,10 @@ def test_admin_dashboard_handles_empty_database(
     reporting_repo.data = _empty_raw_data()
     response = reporting_client.get(
         "/api/v1/reporting/admin-dashboard",
-        headers={"Authorization": "Bearer dev:admin:adm-001:mfa"},
+        headers={
+            "Authorization": "Bearer dev:hospitaladmin:adm-001:mfa",
+            "X-Hospital-ID": "1",
+        },
     )
     assert response.status_code == 200
     body = response.json()
@@ -188,7 +211,7 @@ def test_admin_dashboard_rejects_admin_without_mfa(
 ) -> None:
     response = reporting_client.get(
         "/api/v1/reporting/admin-dashboard",
-        headers={"Authorization": "Bearer dev:admin:adm-001"},
+        headers={"Authorization": "Bearer dev:hospitaladmin:adm-001"},
     )
     assert response.status_code == 403
 
@@ -208,6 +231,13 @@ def test_admin_dashboard_rejects_doctor_and_patient_roles(
     )
     assert pat_response.status_code == 403
 
+    # SuperAdmin does not automatically inherit HospitalAdmin dashboard permissions
+    sup_response = reporting_client.get(
+        "/api/v1/reporting/admin-dashboard",
+        headers={"Authorization": "Bearer dev:superadmin:sup-001:mfa"},
+    )
+    assert sup_response.status_code == 403
+
 
 def test_admin_dashboard_rejects_inactive_admin(
     test_settings: Settings,
@@ -222,7 +252,7 @@ def test_admin_dashboard_rejects_inactive_admin(
         display_name="Disabled Admin",
         account_status=AccountStatus.DISABLED.value,
     )
-    repo.roles[99] = [RoleName.ADMIN]
+    repo.roles[99] = [RoleName.HOSPITAL_ADMIN]
 
     application = create_app(settings=test_settings)
     application.dependency_overrides[get_settings] = lambda: test_settings
@@ -231,7 +261,7 @@ def test_admin_dashboard_rejects_inactive_admin(
     with TestClient(application) as client:
         response = client.get(
             "/api/v1/reporting/admin-dashboard",
-            headers={"Authorization": "Bearer dev:admin:adm-disabled:mfa"},
+            headers={"Authorization": "Bearer dev:hospitaladmin:adm-disabled:mfa"},
         )
         assert response.status_code == 403
     application.dependency_overrides.clear()

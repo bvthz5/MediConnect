@@ -70,7 +70,7 @@ def test_sqlserver_admin_dashboard_aggregations_and_auth() -> None:
         with factory() as session:
             seed_canonical_roles(session)
             admin_role = session.execute(
-                select(Role).where(Role.role_name == RoleName.ADMIN.value)
+                select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
             ).scalar_one()
             doctor_role = session.execute(
                 select(Role).where(Role.role_name == RoleName.DOCTOR.value)
@@ -135,7 +135,7 @@ def test_sqlserver_admin_dashboard_aggregations_and_auth() -> None:
         with TestClient(app) as client:
             baseline_resp = client.get(
                 "/api/v1/reporting/admin-dashboard",
-                headers={"Authorization": f"Bearer dev:admin:{admin_sub}:mfa"},
+                headers={"Authorization": f"Bearer dev:hospitaladmin:{admin_sub}:mfa"},
             )
             assert baseline_resp.status_code == 200
             baseline = baseline_resp.json()
@@ -236,7 +236,7 @@ def test_sqlserver_admin_dashboard_aggregations_and_auth() -> None:
         with TestClient(app) as client:
             resp = client.get(
                 "/api/v1/reporting/admin-dashboard",
-                headers={"Authorization": f"Bearer dev:admin:{admin_sub}:mfa"},
+                headers={"Authorization": f"Bearer dev:hospitaladmin:{admin_sub}:mfa"},
             )
             assert resp.status_code == 200
             after = resp.json()
@@ -298,7 +298,7 @@ def test_sqlserver_admin_dashboard_aggregations_and_auth() -> None:
             assert (
                 client.get(
                     "/api/v1/reporting/admin-dashboard",
-                    headers={"Authorization": f"Bearer dev:admin:{admin_sub}"},
+                    headers={"Authorization": f"Bearer dev:hospitaladmin:{admin_sub}"},
                 ).status_code
                 == 403
             )

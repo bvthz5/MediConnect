@@ -14,9 +14,10 @@ export function AdminLayout() {
 
   const navItem = resolveAdminNavItem(location.pathname);
   const mfaVerified = principal?.mfa_verified === true;
+  const roles = principal?.roles ?? [];
 
   return (
-    <AdminRouteGuard>
+    <AdminRouteGuard requireHospitalContext={false}>
       <div className="flex min-h-screen bg-[#F5F7FB] text-[#14213D]">
         <a
           href="#main-content"
@@ -31,6 +32,7 @@ export function AdminLayout() {
           mobileOpen={mobileDrawerOpen}
           onCloseMobile={() => setMobileDrawerOpen(false)}
           displayName={displayName}
+          roles={roles}
           mfaVerified={mfaVerified}
           onSignOut={() => void signOut()}
         />
@@ -40,6 +42,7 @@ export function AdminLayout() {
             pageTitle={navItem.label}
             pageDescription={navItem.description}
             displayName={displayName}
+            roles={roles}
             mfaVerified={mfaVerified}
             onOpenMobileMenu={() => setMobileDrawerOpen(true)}
             onSignOut={() => void signOut()}

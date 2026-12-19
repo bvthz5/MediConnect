@@ -9,8 +9,9 @@ from sqlalchemy.dialects.mssql import DATE as MSSQL_DATE
 from sqlalchemy.orm import Session
 
 from app.modules.appointment.models import Appointment, WaitingListEntry
-from app.modules.doctor.models import Doctor, DoctorDepartment
-from app.modules.hospital.models import Department, Specialization
+from app.modules.doctor.models import DoctorDepartment
+from app.modules.hospital.context import validate_hospital_id_value
+from app.modules.hospital.models import Department, HospitalDoctor, HospitalSpecialization
 from app.modules.scheduling.models import AppointmentSlot
 from app.shared.constants.statuses import (
     AppointmentStatus,
@@ -54,6 +55,7 @@ class ReportingRepositoryProtocol(Protocol):
     def get_admin_dashboard_data(
         self,
         *,
+        hospital_id: int,
         now_utc_naive: datetime,
         trend_start_date: date,
         trend_end_date: date,
@@ -61,7 +63,7 @@ class ReportingRepositoryProtocol(Protocol):
 
 
 class SqlReportingRepository:
-    """SQL Server / Azure SQL implementation of read-only Admin dashboard queries."""
+    """SQL Server / Azure SQL implementation of tenant-scoped Admin dashboard queries."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -69,31 +71,42 @@ class SqlReportingRepository:
     def get_admin_dashboard_data(
         self,
         *,
+        hospital_id: int,
         now_utc_naive: datetime,
         trend_start_date: date,
         trend_end_date: date,
     ) -> RawAdminDashboardData:
-        # 1. Doctor counts (single table scan, no M2M joins)
+        scoped_hospital_id = validate_hospital_id_value(hospital_id)
+
+        # 1. Doctor counts scoped via HospitalDoctor (Doctor profile itself is global)
         doctor_row = self._session.execute(
             select(
-                func.count(Doctor.doctor_id),
+                func.count(func.distinct(HospitalDoctor.doctor_id)),
                 func.coalesce(
-                    func.sum(case((Doctor.doctor_status == DoctorStatus.ACTIVE.value, 1), else_=0)),
+                    func.sum(
+                        case(
+                            (HospitalDoctor.doctor_status == DoctorStatus.ACTIVE.value, 1),
+                            else_=0,
+                        )
+                    ),
                     0,
                 ),
                 func.coalesce(
                     func.sum(
-                        case((Doctor.doctor_status == DoctorStatus.PENDING.value, 1), else_=0)
+                        case(
+                            (HospitalDoctor.doctor_status == DoctorStatus.PENDING.value, 1),
+                            else_=0,
+                        )
                     ),
                     0,
                 ),
-            )
+            ).where(HospitalDoctor.hospital_id == scoped_hospital_id)
         ).one()
         total_doctors = int(doctor_row[0] or 0)
         active_doctors = int(doctor_row[1] or 0)
         pending_doctors = int(doctor_row[2] or 0)
 
-        # 2. Department counts
+        # 2. Department counts scoped to HospitalID
         dept_row = self._session.execute(
             select(
                 func.count(Department.department_id),
@@ -101,25 +114,25 @@ class SqlReportingRepository:
                     func.sum(case((Department.is_active == true(), 1), else_=0)),
                     0,
                 ),
-            )
+            ).where(Department.hospital_id == scoped_hospital_id)
         ).one()
         total_departments = int(dept_row[0] or 0)
         active_departments = int(dept_row[1] or 0)
 
-        # 3. Specialization counts
+        # 3. Specialization counts scoped via HospitalSpecialization
         spec_row = self._session.execute(
             select(
-                func.count(Specialization.specialization_id),
+                func.count(func.distinct(HospitalSpecialization.specialization_id)),
                 func.coalesce(
-                    func.sum(case((Specialization.is_active == true(), 1), else_=0)),
+                    func.sum(case((HospitalSpecialization.is_active == true(), 1), else_=0)),
                     0,
                 ),
-            )
+            ).where(HospitalSpecialization.hospital_id == scoped_hospital_id)
         ).one()
         total_specializations = int(spec_row[0] or 0)
         active_specializations = int(spec_row[1] or 0)
 
-        # 4. Appointment KPI counts (UTC day boundaries)
+        # 4. Appointment KPI counts (UTC day boundaries, both Appointment and Slot tenant-scoped)
         today_start = datetime(now_utc_naive.year, now_utc_naive.month, now_utc_naive.day, 0, 0, 0)
         tomorrow_start = today_start + timedelta(days=1)
 
@@ -127,8 +140,15 @@ class SqlReportingRepository:
             self._session.execute(
                 select(func.count(func.distinct(Appointment.appointment_id)))
                 .select_from(Appointment)
-                .join(AppointmentSlot, Appointment.slot_id == AppointmentSlot.slot_id)
+                .join(
+                    AppointmentSlot,
+                    and_(
+                        Appointment.slot_id == AppointmentSlot.slot_id,
+                        AppointmentSlot.hospital_id == scoped_hospital_id,
+                    ),
+                )
                 .where(
+                    Appointment.hospital_id == scoped_hospital_id,
                     Appointment.appointment_status == AppointmentStatus.BOOKED.value,
                     AppointmentSlot.start_at >= now_utc_naive,
                 )
@@ -140,8 +160,15 @@ class SqlReportingRepository:
             self._session.execute(
                 select(func.count(func.distinct(Appointment.appointment_id)))
                 .select_from(Appointment)
-                .join(AppointmentSlot, Appointment.slot_id == AppointmentSlot.slot_id)
+                .join(
+                    AppointmentSlot,
+                    and_(
+                        Appointment.slot_id == AppointmentSlot.slot_id,
+                        AppointmentSlot.hospital_id == scoped_hospital_id,
+                    ),
+                )
                 .where(
+                    Appointment.hospital_id == scoped_hospital_id,
                     Appointment.appointment_status.in_(
                         (AppointmentStatus.BOOKED.value, AppointmentStatus.COMPLETED.value)
                     ),
@@ -152,7 +179,7 @@ class SqlReportingRepository:
             or 0
         )
 
-        # 5. Slot capacity counts (upcoming & current slots from today_start onward)
+        # 5. Slot capacity counts scoped to HospitalID
         slot_row = self._session.execute(
             select(
                 func.count(AppointmentSlot.slot_id),
@@ -177,43 +204,55 @@ class SqlReportingRepository:
                     ),
                     0,
                 ),
-            ).where(AppointmentSlot.start_at >= today_start)
+            ).where(
+                AppointmentSlot.hospital_id == scoped_hospital_id,
+                AppointmentSlot.start_at >= today_start,
+            )
         ).one()
         total_slots = int(slot_row[0] or 0)
         available_slots = int(slot_row[1] or 0)
         reserved_slots = int(slot_row[2] or 0)
         blocked_slots = int(slot_row[3] or 0)
 
-        # 6. Waiting list entries currently waiting
+        # 6. Waiting list entries currently waiting scoped to HospitalID
         waiting_list_entries = int(
             self._session.execute(
                 select(func.count(WaitingListEntry.waiting_list_id)).where(
-                    WaitingListEntry.entry_status == WaitingListStatus.WAITING.value
+                    WaitingListEntry.hospital_id == scoped_hospital_id,
+                    WaitingListEntry.entry_status == WaitingListStatus.WAITING.value,
                 )
             ).scalar_one()
             or 0
         )
 
-        # 7. Active doctors grouped by department (COUNT(DISTINCT) prevents M2M duplicates)
+        # 7. Active doctors grouped by department (every joined table tenant-scoped)
         dept_doctor_rows = self._session.execute(
             select(
                 Department.department_id,
                 Department.department_name,
                 Department.is_active,
-                func.count(func.distinct(Doctor.doctor_id)).label("doctor_count"),
+                func.count(func.distinct(HospitalDoctor.doctor_id)).label("doctor_count"),
             )
             .select_from(Department)
-            .outerjoin(DoctorDepartment, Department.department_id == DoctorDepartment.department_id)
             .outerjoin(
-                Doctor,
+                DoctorDepartment,
                 and_(
-                    DoctorDepartment.doctor_id == Doctor.doctor_id,
-                    Doctor.doctor_status == DoctorStatus.ACTIVE.value,
+                    Department.department_id == DoctorDepartment.department_id,
+                    DoctorDepartment.hospital_id == scoped_hospital_id,
                 ),
             )
+            .outerjoin(
+                HospitalDoctor,
+                and_(
+                    DoctorDepartment.doctor_id == HospitalDoctor.doctor_id,
+                    HospitalDoctor.hospital_id == scoped_hospital_id,
+                    HospitalDoctor.doctor_status == DoctorStatus.ACTIVE.value,
+                ),
+            )
+            .where(Department.hospital_id == scoped_hospital_id)
             .group_by(Department.department_id, Department.department_name, Department.is_active)
             .order_by(
-                func.count(func.distinct(Doctor.doctor_id)).desc(),
+                func.count(func.distinct(HospitalDoctor.doctor_id)).desc(),
                 Department.department_name.asc(),
             )
         ).all()
@@ -228,7 +267,7 @@ class SqlReportingRepository:
             for row in dept_doctor_rows
         ]
 
-        # 8. Appointment trends over [trend_start_date, trend_end_date] UTC
+        # 8. Appointment trends over [trend_start_date, trend_end_date] UTC, tenant-scoped
         trend_start_dt = datetime(
             trend_start_date.year, trend_start_date.month, trend_start_date.day, 0, 0, 0
         )
@@ -243,8 +282,15 @@ class SqlReportingRepository:
                 func.count(func.distinct(Appointment.appointment_id)).label("total"),
             )
             .select_from(Appointment)
-            .join(AppointmentSlot, Appointment.slot_id == AppointmentSlot.slot_id)
+            .join(
+                AppointmentSlot,
+                and_(
+                    Appointment.slot_id == AppointmentSlot.slot_id,
+                    AppointmentSlot.hospital_id == scoped_hospital_id,
+                ),
+            )
             .where(
+                Appointment.hospital_id == scoped_hospital_id,
                 Appointment.appointment_status.in_(
                     (AppointmentStatus.BOOKED.value, AppointmentStatus.COMPLETED.value)
                 ),

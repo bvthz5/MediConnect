@@ -1,35 +1,308 @@
-"""SQLAlchemy 2.x ORM models for the hospital master data module (Wave 2).
+"""SQLAlchemy 2.x ORM models for the hospital master data module (Wave 2 + M1 multi-hospital).
 
-Owns: Department, Specialization, HospitalConfiguration (3 tables, 12 columns).
+Owns:
+- Hospital, HospitalMembership, HospitalDoctor, HospitalPatient, HospitalSpecialization
+- Department, Specialization, HospitalConfiguration
 """
 
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Identity, Integer, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.mssql import BIT, DATETIME2, NVARCHAR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
 
 if TYPE_CHECKING:
-    from app.modules.doctor.models import DoctorDepartment, DoctorSpecialization
+    from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
+    from app.modules.identity.models import Role, UserAccount
+    from app.modules.patient.models import Patient
+
+
+class Hospital(Base):
+    """Hospital tenant organization in the multi-hospital MediConnect platform."""
+
+    __tablename__ = "Hospital"
+    __table_args__ = (
+        UniqueConstraint("HospitalCode", name="UQ_Hospital_HospitalCode"),
+        UniqueConstraint("RegistrationNumber", name="UQ_Hospital_RegistrationNumber"),
+        CheckConstraint(
+            "HospitalStatus IN (N'Pending', N'Active', N'Suspended', N'Inactive')",
+            name="CK_Hospital_HospitalStatus",
+        ),
+    )
+
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID", Integer, Identity(start=1, increment=1), primary_key=True
+    )
+    hospital_code: Mapped[str] = mapped_column("HospitalCode", NVARCHAR(40), nullable=False)
+    hospital_name: Mapped[str] = mapped_column("HospitalName", NVARCHAR(150), nullable=False)
+    registration_number: Mapped[str] = mapped_column(
+        "RegistrationNumber", NVARCHAR(80), nullable=False
+    )
+    hospital_status: Mapped[str] = mapped_column(
+        "HospitalStatus",
+        NVARCHAR(20),
+        nullable=False,
+        server_default=text("N'Active'"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        "UpdatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    memberships: Mapped[list["HospitalMembership"]] = relationship(
+        "HospitalMembership", back_populates="hospital", passive_deletes=True
+    )
+    hospital_doctors: Mapped[list["HospitalDoctor"]] = relationship(
+        "HospitalDoctor", back_populates="hospital", passive_deletes=True
+    )
+    hospital_patients: Mapped[list["HospitalPatient"]] = relationship(
+        "HospitalPatient", back_populates="hospital", passive_deletes=True
+    )
+    hospital_specializations: Mapped[list["HospitalSpecialization"]] = relationship(
+        "HospitalSpecialization", back_populates="hospital", passive_deletes=True
+    )
+
+
+class HospitalMembership(Base):
+    """Scoped user-role membership binding a UserAccount to a Hospital."""
+
+    __tablename__ = "HospitalMembership"
+    __table_args__ = (
+        UniqueConstraint(
+            "HospitalID",
+            "UserID",
+            "RoleID",
+            name="UQ_HospitalMembership_HospitalID_UserID_RoleID",
+        ),
+        Index("IX_HospitalMembership_UserID_IsActive", "UserID", "IsActive"),
+    )
+
+    membership_id: Mapped[int] = mapped_column(
+        "MembershipID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    user_id: Mapped[int] = mapped_column(
+        "UserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    role_id: Mapped[int] = mapped_column(
+        "RoleID",
+        Integer,
+        ForeignKey("Role.RoleID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    is_active: Mapped[bool] = mapped_column(
+        "IsActive", BIT, nullable=False, server_default=text("1")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    hospital: Mapped["Hospital"] = relationship(
+        "Hospital", back_populates="memberships", passive_deletes=True
+    )
+    user_account: Mapped["UserAccount"] = relationship("UserAccount", passive_deletes=True)
+    role: Mapped["Role"] = relationship("Role", passive_deletes=True)
+
+
+class HospitalDoctor(Base):
+    """Hospital-scoped affiliation and operational status of a global Doctor profile."""
+
+    __tablename__ = "HospitalDoctor"
+    __table_args__ = (
+        UniqueConstraint(
+            "HospitalID",
+            "DoctorID",
+            name="UQ_HospitalDoctor_HospitalID_DoctorID",
+        ),
+        CheckConstraint(
+            "DoctorStatus IN (N'Pending', N'Active', N'Inactive')",
+            name="CK_HospitalDoctor_DoctorStatus",
+        ),
+    )
+
+    hospital_doctor_id: Mapped[int] = mapped_column(
+        "HospitalDoctorID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    doctor_id: Mapped[int] = mapped_column(
+        "DoctorID",
+        BigInteger,
+        ForeignKey("Doctor.DoctorID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    doctor_status: Mapped[str] = mapped_column(
+        "DoctorStatus",
+        NVARCHAR(20),
+        nullable=False,
+        server_default=text("N'Pending'"),
+    )
+    is_online_enabled: Mapped[bool] = mapped_column(
+        "IsOnlineEnabled", BIT, nullable=False, server_default=text("0")
+    )
+    joined_at: Mapped[datetime] = mapped_column(
+        "JoinedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    hospital: Mapped["Hospital"] = relationship(
+        "Hospital", back_populates="hospital_doctors", passive_deletes=True
+    )
+    doctor: Mapped["Doctor"] = relationship("Doctor", passive_deletes=True)
+
+
+class HospitalPatient(Base):
+    """Hospital-scoped enrollment and MRN of a global Patient profile."""
+
+    __tablename__ = "HospitalPatient"
+    __table_args__ = (
+        UniqueConstraint(
+            "HospitalID",
+            "PatientID",
+            name="UQ_HospitalPatient_HospitalID_PatientID",
+        ),
+        Index(
+            "UX_HospitalPatient_HospitalID_MedicalRecordNumber",
+            "HospitalID",
+            "MedicalRecordNumber",
+            unique=True,
+            mssql_where=text("MedicalRecordNumber IS NOT NULL"),
+        ),
+    )
+
+    hospital_patient_id: Mapped[int] = mapped_column(
+        "HospitalPatientID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    patient_id: Mapped[int] = mapped_column(
+        "PatientID",
+        BigInteger,
+        ForeignKey("Patient.PatientID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    medical_record_number: Mapped[str | None] = mapped_column(
+        "MedicalRecordNumber", NVARCHAR(50), nullable=True
+    )
+    is_active: Mapped[bool] = mapped_column(
+        "IsActive", BIT, nullable=False, server_default=text("1")
+    )
+    enrolled_at: Mapped[datetime] = mapped_column(
+        "EnrolledAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    hospital: Mapped["Hospital"] = relationship(
+        "Hospital", back_populates="hospital_patients", passive_deletes=True
+    )
+    patient: Mapped["Patient"] = relationship("Patient", passive_deletes=True)
+
+
+class HospitalSpecialization(Base):
+    """Hospital-scoped activation of global clinical specializations."""
+
+    __tablename__ = "HospitalSpecialization"
+    __table_args__ = (
+        UniqueConstraint(
+            "HospitalID",
+            "SpecializationID",
+            name="UQ_HospitalSpecialization_HospitalID_SpecializationID",
+        ),
+    )
+
+    hospital_specialization_id: Mapped[int] = mapped_column(
+        "HospitalSpecializationID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    specialization_id: Mapped[int] = mapped_column(
+        "SpecializationID",
+        Integer,
+        ForeignKey("Specialization.SpecializationID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    is_active: Mapped[bool] = mapped_column(
+        "IsActive", BIT, nullable=False, server_default=text("1")
+    )
+
+    hospital: Mapped["Hospital"] = relationship(
+        "Hospital", back_populates="hospital_specializations", passive_deletes=True
+    )
+    specialization: Mapped["Specialization"] = relationship("Specialization", passive_deletes=True)
 
 
 class Department(Base):
     """Hospital departments. Only active departments are shown to patients."""
 
     __tablename__ = "Department"
+    __table_args__ = (
+        UniqueConstraint(
+            "HospitalID",
+            "DepartmentName",
+            name="UQ_Department_HospitalID_DepartmentName",
+        ),
+    )
 
     department_id: Mapped[int] = mapped_column(
         "DepartmentID", Integer, Identity(start=1, increment=1), primary_key=True
     )
-    department_name: Mapped[str] = mapped_column(
-        "DepartmentName", NVARCHAR(100), nullable=False, unique=True
-    )
+    department_name: Mapped[str] = mapped_column("DepartmentName", NVARCHAR(100), nullable=False)
     description: Mapped[str | None] = mapped_column("Description", NVARCHAR(300), nullable=True)
     is_active: Mapped[bool] = mapped_column(
         "IsActive", BIT, nullable=False, server_default=text("1")
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )
 
     doctor_links: Mapped[list["DoctorDepartment"]] = relationship(
@@ -61,11 +334,18 @@ class HospitalConfiguration(Base):
     """Hospital-level key/value configuration (time zone, reminder hours, slot duration)."""
 
     __tablename__ = "HospitalConfiguration"
+    __table_args__ = (
+        UniqueConstraint(
+            "HospitalID",
+            "ConfigKey",
+            name="UQ_HospitalConfiguration_HospitalID_ConfigKey",
+        ),
+    )
 
     config_id: Mapped[int] = mapped_column(
         "ConfigID", Integer, Identity(start=1, increment=1), primary_key=True
     )
-    config_key: Mapped[str] = mapped_column("ConfigKey", NVARCHAR(100), nullable=False, unique=True)
+    config_key: Mapped[str] = mapped_column("ConfigKey", NVARCHAR(100), nullable=False)
     config_value: Mapped[str] = mapped_column("ConfigValue", NVARCHAR(500), nullable=False)
     description: Mapped[str | None] = mapped_column("Description", NVARCHAR(250), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
@@ -73,4 +353,10 @@ class HospitalConfiguration(Base):
         DATETIME2(precision=3),
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )

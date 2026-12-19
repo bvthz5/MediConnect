@@ -9,6 +9,24 @@ from pathlib import Path
 
 from tests.unit.test_database_models_metadata import EXPECTED_INDEXES, EXPECTED_TABLE_COLUMNS
 
+_M1_TABLES = frozenset(
+    {
+        "Hospital",
+        "HospitalMembership",
+        "HospitalDoctor",
+        "HospitalPatient",
+        "HospitalSpecialization",
+    }
+)
+_M1_INDEXES = frozenset(
+    {
+        "IX_HospitalMembership_UserID_IsActive",
+        "UX_HospitalPatient_HospitalID_MedicalRecordNumber",
+    }
+)
+_INITIAL_TABLES = frozenset(EXPECTED_TABLE_COLUMNS.keys()) - _M1_TABLES
+_INITIAL_INDEXES = EXPECTED_INDEXES - _M1_INDEXES
+
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[2]
     / "migrations"
@@ -78,9 +96,9 @@ def test_upgrade_creates_all_27_tables_14_indexes_and_no_action_fks() -> None:
                     assert call.func.attr not in ("drop_table", "drop_column")
 
     assert len(created_tables) == 27
-    assert set(created_tables) == set(EXPECTED_TABLE_COLUMNS.keys())
+    assert set(created_tables) == _INITIAL_TABLES
     assert len(created_indexes) == 14
-    assert set(created_indexes) == EXPECTED_INDEXES
+    assert set(created_indexes) == _INITIAL_INDEXES
     assert fk_calls == 37
 
 
@@ -119,7 +137,7 @@ def test_downgrade_drops_all_27_tables_and_14_indexes_in_reverse() -> None:
 
     assert dropped_tables == list(reversed(created_tables))
     assert len(dropped_indexes) == 14
-    assert set(dropped_indexes) == EXPECTED_INDEXES
+    assert set(dropped_indexes) == _INITIAL_INDEXES
 
 
 def test_migration_preserves_sql_server_rowversion_and_filtered_index() -> None:

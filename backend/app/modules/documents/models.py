@@ -6,7 +6,7 @@ Owns: MedicalDocument (1 table, 10 columns).
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, ForeignKey, Identity, Index, desc, text
+from sqlalchemy import BigInteger, ForeignKey, Identity, Index, Integer, desc, text
 from sqlalchemy.dialects.mssql import BIT, DATETIME2, NVARCHAR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -59,6 +59,12 @@ class MedicalDocument(Base):
     )
     is_released: Mapped[bool] = mapped_column(
         "IsReleased", BIT, nullable=False, server_default=text("0")
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )
 
     patient: Mapped["Patient"] = relationship(

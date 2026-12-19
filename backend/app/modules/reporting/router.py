@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db_session
-from app.modules.identity.dependencies import require_admin_mfa
-from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.hospital.context import HospitalContext
+from app.modules.hospital.dependencies import require_hospital_admin_context
 from app.modules.reporting.repository import ReportingRepositoryProtocol, SqlReportingRepository
 from app.modules.reporting.schemas import AdminDashboardResponse
 from app.modules.reporting.service import ReportingService
@@ -31,8 +31,8 @@ def get_reporting_service(
 
 @router.get("/admin-dashboard", response_model=AdminDashboardResponse)
 def get_admin_dashboard(
-    _principal: Annotated[AuthenticatedPrincipal, Depends(require_admin_mfa)],
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
     service: Annotated[ReportingService, Depends(get_reporting_service)],
 ) -> AdminDashboardResponse:
-    """Return read-only operational KPIs and analytics for MFA-verified Hospital Administrators."""
-    return service.get_admin_dashboard()
+    """Return read-only operational KPIs scoped to the verified HospitalAdmin's hospital."""
+    return service.get_admin_dashboard(context)

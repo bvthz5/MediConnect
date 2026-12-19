@@ -1,14 +1,18 @@
 """Identity resolution, MFA policy, resource authorization, and audit event service."""
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.logging import get_logger
 from app.core.security import AuthenticatedUser
+from app.core.telemetry import SecurityEventName, emit_security_event
 from app.modules.identity.repository import IdentityRepositoryProtocol, ProvisionPatientResult
 from app.modules.identity.schemas import AuthenticatedPrincipal, PatientRegistrationRequest
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, IdentityProvider
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 logger = get_logger(__name__)
 
@@ -24,6 +28,10 @@ ResourceKind = Literal[
 ]
 ResourceAction = Literal["read", "create", "update", "delete"]
 
+_MFA_REQUIRED_ROLES: frozenset[RoleName] = frozenset(
+    {RoleName.SUPER_ADMIN, RoleName.HOSPITAL_ADMIN, RoleName.DOCTOR}
+)
+
 _ADMIN_FORBIDDEN_RESOURCES: frozenset[ResourceKind] = frozenset(
     {
         "AuditEvent",
@@ -34,12 +42,33 @@ _ADMIN_FORBIDDEN_RESOURCES: frozenset[ResourceKind] = frozenset(
     }
 )
 
+_SUPER_ADMIN_FORBIDDEN_RESOURCES: frozenset[ResourceKind] = frozenset(
+    {
+        "Appointment",
+        "AuditEvent",
+        "PatientRecordAccessLog",
+        "MedicalDocument",
+        "ConsultationNote",
+        "Prescription",
+        "PatientProfile",
+        "DoctorSchedule",
+    }
+)
+
 
 class IdentityService:
     """Resolves verified Entra JWTs against UserAccount/UserRole and enforces RBAC + SDR-19/20."""
 
-    def __init__(self, repository: IdentityRepositoryProtocol) -> None:
+    def __init__(
+        self,
+        repository: IdentityRepositoryProtocol,
+        session: "Session | None" = None,
+        *,
+        manage_transactions: bool = True,
+    ) -> None:
         self._repository = repository
+        self._session = session
+        self._manage_transactions = manage_transactions
 
     def register_patient(
         self,
@@ -74,17 +103,26 @@ class IdentityService:
             raise AuthorizationError("Privacy Notice acknowledgment is required.")
 
         display_name = f"{payload.first_name} {payload.last_name}".strip()[:150]
-        return self._repository.provision_patient_account(
-            identity_provider=token_user.identity_provider.value,
-            external_subject_id=token_user.subject_id,
-            email=token_user.email,
-            display_name=display_name,
-            first_name=payload.first_name,
-            last_name=payload.last_name,
-            sms_reminders_consent=payload.sms_reminders_consent,
-            email_reminders_consent=payload.email_reminders_consent,
-            correlation_id=correlation_id,
-        )
+        try:
+            result = self._repository.provision_patient_account(
+                identity_provider=token_user.identity_provider.value,
+                external_subject_id=token_user.subject_id,
+                email=token_user.email,
+                display_name=display_name,
+                first_name=payload.first_name,
+                last_name=payload.last_name,
+                sms_reminders_consent=payload.sms_reminders_consent,
+                email_reminders_consent=payload.email_reminders_consent,
+                correlation_id=correlation_id,
+            )
+        except Exception:
+            if self._manage_transactions and self._session is not None:
+                self._session.rollback()
+            raise
+
+        if self._manage_transactions and self._session is not None:
+            self._session.commit()
+        return result
 
     def resolve_principal(
         self,
@@ -160,6 +198,18 @@ class IdentityService:
             if RoleName.DOCTOR in db_roles
             else None
         )
+        hospital_memberships = (
+            ()
+            if RoleName.SUPER_ADMIN in db_roles
+            else tuple(
+                self._repository.get_hospital_memberships_for_user(
+                    user_id=account.user_id,
+                    roles=db_roles,
+                    patient_id=patient_id,
+                    doctor_id=doctor_id,
+                )
+            )
+        )
 
         return AuthenticatedPrincipal(
             user_id=account.user_id,
@@ -172,6 +222,7 @@ class IdentityService:
             mfa_verified=token_user.mfa_verified,
             patient_id=patient_id,
             doctor_id=doctor_id,
+            hospital_memberships=hospital_memberships,
         )
 
     def enforce_principal_roles(
@@ -181,6 +232,7 @@ class IdentityService:
         *,
         require_mfa: bool = True,
         correlation_id: str | None = None,
+        hospital_id: int | None = None,
     ) -> AuthenticatedPrincipal:
         """Enforce DB-backed role membership and SDR-20 Doctor/Admin MFA requirement."""
         if not principal.has_any_role(allowed_roles):
@@ -191,19 +243,21 @@ class IdentityService:
                 entity_id=str(principal.user_id),
                 event_summary="Denied operation due to insufficient role membership.",
                 correlation_id=correlation_id,
+                hospital_id=hospital_id,
             )
             raise AuthorizationError("You do not have permission to perform this operation.")
 
         if (
             require_mfa
-            and (principal.has_role(RoleName.DOCTOR) or principal.has_role(RoleName.ADMIN))
+            and principal.has_any_role(_MFA_REQUIRED_ROLES)
             and not principal.mfa_verified
         ):
             logger.warning(
                 "workforce_mfa_rejected",
                 identity_provider=principal.identity_provider.value,
                 is_doctor=principal.has_role(RoleName.DOCTOR),
-                is_admin=principal.has_role(RoleName.ADMIN),
+                is_hospital_admin=principal.has_role(RoleName.HOSPITAL_ADMIN),
+                is_super_admin=principal.has_role(RoleName.SUPER_ADMIN),
                 mfa_verified=principal.mfa_verified,
                 correlation_id=correlation_id,
             )
@@ -214,6 +268,17 @@ class IdentityService:
                 entity_id=str(principal.user_id),
                 event_summary="Denied workforce access due to missing MFA assurance claim.",
                 correlation_id=correlation_id,
+                hospital_id=hospital_id,
+            )
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_MFA_DENIED,
+                severity="WARNING",
+                outcome="DENIED",
+                reason_code="WORKFORCE_MFA_REQUIRED",
+                correlation_id=correlation_id,
+                actor_user_id=principal.user_id,
+                target_identity_ref=f"UserAccount:{principal.user_id}",
+                metadata={"identity_provider": principal.identity_provider.value},
             )
             raise AuthorizationError(
                 "Multi-factor authentication (MFA) is required for doctors and administrators."
@@ -227,6 +292,7 @@ class IdentityService:
         target_patient_id: int,
         *,
         correlation_id: str | None = None,
+        hospital_id: int | None = None,
     ) -> None:
         """Ensure a Patient caller can access only their own PatientID."""
         if not principal.has_role(RoleName.PATIENT) or principal.patient_id != target_patient_id:
@@ -237,6 +303,7 @@ class IdentityService:
                 entity_id=str(target_patient_id),
                 event_summary="Denied cross-patient record access.",
                 correlation_id=correlation_id,
+                hospital_id=hospital_id,
             )
             raise AuthorizationError("You may only access your own patient records.")
 
@@ -246,10 +313,15 @@ class IdentityService:
         target_doctor_id: int,
         *,
         correlation_id: str | None = None,
+        hospital_id: int | None = None,
     ) -> None:
         """Ensure an MFA-verified Doctor caller can mutate only their own DoctorID."""
         self.enforce_principal_roles(
-            principal, {RoleName.DOCTOR}, require_mfa=True, correlation_id=correlation_id
+            principal,
+            {RoleName.DOCTOR},
+            require_mfa=True,
+            correlation_id=correlation_id,
+            hospital_id=hospital_id,
         )
         if principal.doctor_id != target_doctor_id:
             self._repository.record_audit_event(
@@ -259,6 +331,7 @@ class IdentityService:
                 entity_id=str(target_doctor_id),
                 event_summary="Denied cross-doctor resource access.",
                 correlation_id=correlation_id,
+                hospital_id=hospital_id,
             )
             raise AuthorizationError("You may only access your own doctor resources.")
 
@@ -272,11 +345,50 @@ class IdentityService:
         owner_doctor_id: int | None = None,
         has_care_relationship: bool = False,
         correlation_id: str | None = None,
+        hospital_id: int | None = None,
     ) -> None:
-        """Enforce SDR-19 Admin restrictions and Patient/Doctor resource-level authorization."""
-        if principal.has_role(RoleName.ADMIN):
+        """Enforce SDR-19 HospitalAdmin/SuperAdmin restrictions and Patient/Doctor authorization."""
+        if principal.has_role(RoleName.SUPER_ADMIN):
             self.enforce_principal_roles(
-                principal, {RoleName.ADMIN}, require_mfa=True, correlation_id=correlation_id
+                principal,
+                {RoleName.SUPER_ADMIN},
+                require_mfa=True,
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
+            )
+            if resource in _SUPER_ADMIN_FORBIDDEN_RESOURCES:
+                self._repository.record_audit_event(
+                    actor_user_id=principal.user_id,
+                    event_type="AuthzSuperAdminClinicalDenied",
+                    entity_name=resource,
+                    entity_id=None,
+                    event_summary=(
+                        f"Denied SuperAdmin direct access to clinical/operational {resource}."
+                    ),
+                    correlation_id=correlation_id,
+                    hospital_id=hospital_id,
+                )
+                emit_security_event(
+                    SecurityEventName.AUTHZ_SUPERADMIN_CLINICAL_DENIED,
+                    severity="HIGH",
+                    outcome="DENIED",
+                    reason_code="SDR19_SUPERADMIN_CLINICAL_DENIED",
+                    correlation_id=correlation_id,
+                    actor_user_id=principal.user_id,
+                    target_identity_ref=f"Resource:{resource}",
+                    metadata={"resource": resource, "action": action},
+                )
+                raise AuthorizationError(
+                    f"Platform super administrators do not have direct access to {resource}."
+                )
+
+        if principal.has_role(RoleName.HOSPITAL_ADMIN):
+            self.enforce_principal_roles(
+                principal,
+                {RoleName.HOSPITAL_ADMIN},
+                require_mfa=True,
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
             )
             if resource in _ADMIN_FORBIDDEN_RESOURCES:
                 self._repository.record_audit_event(
@@ -284,8 +396,19 @@ class IdentityService:
                     event_type="AuthzAdminBoundaryDenied",
                     entity_name=resource,
                     entity_id=None,
-                    event_summary=f"Denied Admin direct access to {resource} (SDR-19).",
+                    event_summary=f"Denied HospitalAdmin direct access to {resource} (SDR-19).",
                     correlation_id=correlation_id,
+                    hospital_id=hospital_id,
+                )
+                emit_security_event(
+                    SecurityEventName.AUTHZ_HOSPITAL_ADMIN_ACCESS_DENIED,
+                    severity="WARNING",
+                    outcome="DENIED",
+                    reason_code="SDR19_HOSPITAL_ADMIN_FORBIDDEN_RESOURCE",
+                    correlation_id=correlation_id,
+                    actor_user_id=principal.user_id,
+                    target_identity_ref=f"Resource:{resource}",
+                    metadata={"resource": resource, "action": action},
                 )
                 raise AuthorizationError(
                     f"Hospital administrators do not have direct access to {resource}."
@@ -296,8 +419,21 @@ class IdentityService:
                     event_type="AuthzAdminAppointmentMutationDenied",
                     entity_name="Appointment",
                     entity_id=None,
-                    event_summary="Denied Admin write on Appointment (read-only per SDR-19).",
+                    event_summary=(
+                        "Denied HospitalAdmin write on Appointment (read-only per SDR-19)."
+                    ),
                     correlation_id=correlation_id,
+                    hospital_id=hospital_id,
+                )
+                emit_security_event(
+                    SecurityEventName.AUTHZ_HOSPITAL_ADMIN_ACCESS_DENIED,
+                    severity="WARNING",
+                    outcome="DENIED",
+                    reason_code="SDR19_HOSPITAL_ADMIN_APPOINTMENT_READONLY",
+                    correlation_id=correlation_id,
+                    actor_user_id=principal.user_id,
+                    target_identity_ref="Resource:Appointment",
+                    metadata={"resource": resource, "action": action},
                 )
                 raise AuthorizationError(
                     "Hospital administrators have read-only access to appointments."
@@ -306,7 +442,11 @@ class IdentityService:
 
         if principal.has_role(RoleName.DOCTOR):
             self.enforce_principal_roles(
-                principal, {RoleName.DOCTOR}, require_mfa=True, correlation_id=correlation_id
+                principal,
+                {RoleName.DOCTOR},
+                require_mfa=True,
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
             )
             if resource == "DoctorSchedule":
                 if owner_doctor_id is not None and principal.doctor_id == owner_doctor_id:

@@ -19,8 +19,53 @@ import type {
 export interface ApiClientConfig {
   baseUrl: string;
   getAccessToken?: () => Promise<string | null> | string | null;
+  getHospitalId?: () => number | null;
   onUnauthorized?: () => void;
   timeoutMs?: number;
+}
+
+const GLOBAL_OR_SELF_SCOPED_PREFIXES = [
+  "/health/live",
+  "/health/ready",
+  "/api/v1/health",
+  "/api/v1/identity/me",
+  "/api/v1/identity/register/patient",
+  "/api/v1/patients/me",
+] as const;
+
+export function normalizeApiPath(url: string | undefined): string {
+  if (!url) {
+    return "";
+  }
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return "";
+  }
+  const withoutFragment = trimmed.split("#")[0] ?? "";
+  const withoutQuery = withoutFragment.split("?")[0] ?? "";
+  let pathPart = withoutQuery;
+
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(withoutQuery)) {
+    try {
+      pathPart = new URL(withoutQuery).pathname;
+    } catch {
+      return "";
+    }
+  }
+
+  const withLeadingSlash = pathPart.startsWith("/") ? pathPart : `/${pathPart}`;
+  const collapsed = withLeadingSlash.replace(/\/{2,}/g, "/");
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, "") : collapsed;
+}
+
+export function isHospitalScopedApiPath(url: string | undefined): boolean {
+  const normalized = normalizeApiPath(url);
+  if (!normalized || normalized === "/") {
+    return false;
+  }
+  return !GLOBAL_OR_SELF_SCOPED_PREFIXES.some(
+    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
+  );
 }
 
 export class ApiRequestError extends Error {
@@ -46,6 +91,9 @@ export class ApiRequestError extends Error {
 }
 
 export function normalizeAxiosError(error: unknown): ApiRequestError {
+  if (error instanceof ApiRequestError) {
+    return error;
+  }
   if (axios.isAxiosError(error)) {
     const axiosErr = error as AxiosError<Partial<ErrorEnvelope>>;
     const statusCode = axiosErr.response?.status ?? 0;
@@ -105,12 +153,44 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
   });
 
   http.interceptors.request.use(async (reqConfig) => {
+    let token: string | null = null;
     if (config.getAccessToken) {
-      const token = await config.getAccessToken();
+      token = await config.getAccessToken();
       if (token) {
         reqConfig.headers.Authorization = `Bearer ${token}`;
       }
     }
+
+    if (reqConfig.headers["X-Hospital-ID"] !== undefined) {
+      delete reqConfig.headers["X-Hospital-ID"];
+    }
+
+    if (isHospitalScopedApiPath(reqConfig.url) && (!config.getAccessToken || Boolean(token))) {
+      const hospitalId = config.getHospitalId?.() ?? null;
+      if (hospitalId !== null) {
+        if (!Number.isInteger(hospitalId) || hospitalId <= 0) {
+          return Promise.reject(
+            new ApiRequestError({
+              message: "Invalid active hospital context.",
+              statusCode: 400,
+              errorCode: "invalid_hospital_context",
+              correlationId: null,
+            }),
+          );
+        }
+        reqConfig.headers["X-Hospital-ID"] = String(hospitalId);
+      } else if (config.getHospitalId) {
+        return Promise.reject(
+          new ApiRequestError({
+            message: "An active authorized hospital must be selected before this request.",
+            statusCode: 400,
+            errorCode: "missing_hospital_context",
+            correlationId: null,
+          }),
+        );
+      }
+    }
+
     return reqConfig;
   });
 

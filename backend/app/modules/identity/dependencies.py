@@ -24,9 +24,10 @@ def get_identity_repository(
 
 def get_identity_service(
     repository: Annotated[IdentityRepositoryProtocol, Depends(get_identity_repository)],
+    session: Annotated[Session, Depends(get_db_session)],
 ) -> IdentityService:
     """Provide the IdentityService for principal resolution and authorization."""
-    return IdentityService(repository=repository)
+    return IdentityService(repository=repository, session=session)
 
 
 async def get_current_principal(
@@ -70,13 +71,23 @@ def require_doctor_mfa(
     return principal
 
 
-def require_admin_mfa(
+def require_hospital_admin_mfa(
     principal: Annotated[
         AuthenticatedPrincipal,
-        Depends(require_principal_roles(RoleName.ADMIN, require_mfa=True)),
+        Depends(require_principal_roles(RoleName.HOSPITAL_ADMIN, require_mfa=True)),
     ],
 ) -> AuthenticatedPrincipal:
     """Require an active Hospital Administrator principal with verified MFA."""
+    return principal
+
+
+def require_super_admin_mfa(
+    principal: Annotated[
+        AuthenticatedPrincipal,
+        Depends(require_principal_roles(RoleName.SUPER_ADMIN, require_mfa=True)),
+    ],
+) -> AuthenticatedPrincipal:
+    """Require an active Platform Super Administrator principal with verified MFA."""
     return principal
 
 

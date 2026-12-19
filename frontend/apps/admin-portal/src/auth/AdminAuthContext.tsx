@@ -2,6 +2,7 @@ import { InteractionStatus } from "@azure/msal-browser";
 import { useIsAuthenticated, useMsal } from "@azure/msal-react";
 import { ApiRequestError } from "@mediconnect/api-client";
 import type { CurrentPrincipal } from "@mediconnect/shared-types";
+import { TenantProvider } from "@mediconnect/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -9,10 +10,15 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { adminApiClient, registerAdminUnauthorizedHandler } from "../lib/api";
+import {
+  adminApiClient,
+  registerAdminHospitalIdProvider,
+  registerAdminUnauthorizedHandler,
+} from "../lib/api";
 import { adminLoginRequest } from "./msalConfig";
 
 export type AdminAuthStatus =
@@ -28,6 +34,8 @@ export interface AdminAuthContextValue {
   status: AdminAuthStatus;
   principal: CurrentPrincipal | null;
   displayName: string | null;
+  isHospitalAdmin: boolean;
+  isSuperAdmin: boolean;
   errorMessage: string | null;
   isSigningIn: boolean;
   signIn: () => Promise<void>;
@@ -37,6 +45,8 @@ export interface AdminAuthContextValue {
 
 const AdminAuthContext = createContext<AdminAuthContextValue | null>(null);
 
+const ADMIN_TENANT_ROLES = ["HospitalAdmin"] as const;
+
 export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const isMsalAuthenticated = useIsAuthenticated();
   const { instance, accounts, inProgress } = useMsal();
@@ -44,6 +54,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   const [authActionError, setAuthActionError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const activeHospitalIdRef = useRef<number | null>(null);
 
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
   const isMsalBusy = inProgress !== InteractionStatus.None;
@@ -55,10 +66,19 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   }, [isMsalAuthenticated]);
 
   useEffect(() => {
+    registerAdminHospitalIdProvider?.(() => activeHospitalIdRef.current);
+    return () => {
+      registerAdminHospitalIdProvider?.(null);
+      activeHospitalIdRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     registerAdminUnauthorizedHandler(() => {
+      activeHospitalIdRef.current = null;
       setSessionExpired(true);
       setAuthActionError("Your session has expired or is not provisioned. Please sign in again.");
-      queryClient.removeQueries({ queryKey: ["admin-identity-me"] });
+      queryClient.clear();
     });
     return () => {
       registerAdminUnauthorizedHandler(null);
@@ -83,6 +103,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   }, [instance]);
 
   const signOut = useCallback(async () => {
+    activeHospitalIdRef.current = null;
     setAuthActionError(null);
     setSessionExpired(false);
     queryClient.clear();
@@ -105,43 +126,46 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     const displayName =
       identityQuery.data?.display_name || activeAccount?.name || activeAccount?.username || null;
 
+    const makeValue = (
+      partial: Omit<AdminAuthContextValue, "isHospitalAdmin" | "isSuperAdmin" | "signIn" | "signOut" | "retryVerification">,
+      flags?: { isHospitalAdmin?: boolean; isSuperAdmin?: boolean },
+    ): AdminAuthContextValue => ({
+      ...partial,
+      isHospitalAdmin: flags?.isHospitalAdmin ?? false,
+      isSuperAdmin: flags?.isSuperAdmin ?? false,
+      signIn,
+      signOut,
+      retryVerification,
+    });
+
     if (isMsalBusy) {
-      return {
+      return makeValue({
         status: "loading",
         principal: null,
         displayName,
         errorMessage: null,
         isSigningIn: true,
-        signIn,
-        signOut,
-        retryVerification,
-      };
+      });
     }
 
     if (!isMsalAuthenticated || sessionExpired) {
-      return {
+      return makeValue({
         status: "unauthenticated",
         principal: null,
         displayName: null,
         errorMessage: authActionError,
         isSigningIn: false,
-        signIn,
-        signOut,
-        retryVerification,
-      };
+      });
     }
 
     if (identityQuery.isPending || identityQuery.isFetching) {
-      return {
+      return makeValue({
         status: "loading",
         principal: null,
         displayName,
         errorMessage: null,
         isSigningIn: false,
-        signIn,
-        signOut,
-        retryVerification,
-      };
+      });
     }
 
     if (identityQuery.isError) {
@@ -151,117 +175,96 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
       if (err instanceof ApiRequestError && err.statusCode === 403) {
         if (lower.includes("mfa")) {
-          return {
+          return makeValue({
             status: "mfa_required",
             principal: null,
             displayName,
             errorMessage: message,
             isSigningIn: false,
-            signIn,
-            signOut,
-            retryVerification,
-          };
+          });
         }
         if (lower.includes("active") || lower.includes("disabled")) {
-          return {
+          return makeValue({
             status: "inactive_account",
             principal: null,
             displayName,
             errorMessage: message,
             isSigningIn: false,
-            signIn,
-            signOut,
-            retryVerification,
-          };
+          });
         }
-        return {
+        return makeValue({
           status: "forbidden_role",
           principal: null,
           displayName,
           errorMessage: message,
           isSigningIn: false,
-          signIn,
-          signOut,
-          retryVerification,
-        };
+        });
       }
 
-      return {
+      return makeValue({
         status: "error",
         principal: null,
         displayName,
         errorMessage: message,
         isSigningIn: false,
-        signIn,
-        signOut,
-        retryVerification,
-      };
+      });
     }
 
     const principal = identityQuery.data ?? null;
     if (!principal) {
-      return {
+      return makeValue({
         status: "error",
         principal: null,
         displayName,
         errorMessage: "Identity verification returned no principal.",
         isSigningIn: false,
-        signIn,
-        signOut,
-        retryVerification,
-      };
+      });
     }
 
     if ((principal.account_status ?? "Active") !== "Active") {
-      return {
+      return makeValue({
         status: "inactive_account",
         principal,
         displayName,
         errorMessage: "Your administrator account is not active.",
         isSigningIn: false,
-        signIn,
-        signOut,
-        retryVerification,
-      };
+      });
     }
 
-    if (!principal.roles.includes("Admin")) {
-      return {
+    const isHospitalAdmin = principal.roles.includes("HospitalAdmin");
+    const isSuperAdmin = principal.roles.includes("SuperAdmin");
+
+    if (!isHospitalAdmin && !isSuperAdmin) {
+      return makeValue({
         status: "forbidden_role",
         principal,
         displayName,
         errorMessage:
-          "Hospital Administrator role is required. Doctor and Patient accounts cannot access the Admin Portal.",
+          "HospitalAdmin or SuperAdmin role is required. Doctor, Patient, and unrecognized roles cannot access the Admin Portal.",
         isSigningIn: false,
-        signIn,
-        signOut,
-        retryVerification,
-      };
+      });
     }
 
     if (!principal.mfa_verified) {
-      return {
+      return makeValue({
         status: "mfa_required",
         principal,
         displayName,
         errorMessage: "Multi-factor authentication (MFA) verification is required by the backend.",
         isSigningIn: false,
-        signIn,
-        signOut,
-        retryVerification,
-      };
+      });
     }
 
-    return {
-      status: "authorized",
-      principal,
-      displayName,
-      errorMessage: authActionError,
-      isSigningIn: false,
-      signIn,
-      signOut,
-      retryVerification,
-    };
+    return makeValue(
+      {
+        status: "authorized",
+        principal,
+        displayName,
+        errorMessage: authActionError,
+        isSigningIn: false,
+      },
+      { isHospitalAdmin, isSuperAdmin },
+    );
   }, [
     activeAccount,
     authActionError,
@@ -278,7 +281,35 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     signOut,
   ]);
 
-  return <AdminAuthContext.Provider value={value}>{children}</AdminAuthContext.Provider>;
+  const handleActiveHospitalChange = useCallback((hospitalId: number | null) => {
+    activeHospitalIdRef.current = hospitalId;
+  }, []);
+
+  const handleHospitalSwitch = useCallback(
+    (nextHospitalId: number | null, prevHospitalId: number | null) => {
+      activeHospitalIdRef.current = nextHospitalId;
+      void queryClient.cancelQueries({ queryKey: ["admin-dashboard"] });
+      void queryClient.cancelQueries({ queryKey: ["hospital-configuration"] });
+      if (prevHospitalId !== null) {
+        queryClient.removeQueries({ queryKey: ["admin-dashboard", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["hospital-configuration", prevHospitalId] });
+      }
+    },
+    [queryClient],
+  );
+
+  return (
+    <AdminAuthContext.Provider value={value}>
+      <TenantProvider
+        principal={value.status === "authorized" ? value.principal : null}
+        allowedRoles={ADMIN_TENANT_ROLES}
+        onActiveHospitalChange={handleActiveHospitalChange}
+        onHospitalSwitch={handleHospitalSwitch}
+      >
+        {children}
+      </TenantProvider>
+    </AdminAuthContext.Provider>
+  );
 }
 
 export function useAdminAuth(): AdminAuthContextValue {

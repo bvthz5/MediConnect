@@ -3,7 +3,7 @@
  * and FastAPI /api/v1/ schemas.
  */
 
-export type RoleName = "Admin" | "Doctor" | "Patient";
+export type RoleName = "SuperAdmin" | "HospitalAdmin" | "Doctor" | "Patient";
 
 export type IdentityProvider = "EntraID" | "EntraExternalID";
 
@@ -72,6 +72,17 @@ export interface ApiHealthResponse {
 
 export type AccountStatus = "Active" | "Disabled" | "Pending";
 
+export type HospitalStatus = "Active" | "Inactive" | "Suspended" | "Pending";
+
+export interface HospitalMembershipSummary {
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  hospital_status: HospitalStatus;
+  role: RoleName;
+  is_active: boolean;
+}
+
 export interface CurrentPrincipal {
   user_id?: number;
   subject_id: string;
@@ -83,6 +94,7 @@ export interface CurrentPrincipal {
   mfa_verified: boolean;
   patient_id?: number | null;
   doctor_id?: number | null;
+  hospital_memberships?: HospitalMembershipSummary[];
 }
 
 export interface PatientRegistrationRequest {

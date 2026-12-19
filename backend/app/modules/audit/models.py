@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, desc, text
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, Integer, desc, text
 from sqlalchemy.dialects.mssql import DATETIME2, NVARCHAR, UNIQUEIDENTIFIER
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -53,6 +53,12 @@ class PatientRecordAccessLog(Base):
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
     )
+    hospital_id: Mapped[int | None] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
 
     patient: Mapped["Patient"] = relationship(
         "Patient", back_populates="access_logs", passive_deletes=True
@@ -89,6 +95,12 @@ class AuditEvent(Base):
     )
     correlation_id: Mapped[uuid.UUID | None] = mapped_column(
         "CorrelationID", UNIQUEIDENTIFIER(as_uuid=True), nullable=True
+    )
+    hospital_id: Mapped[int | None] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
     )
 
     actor_user: Mapped["UserAccount | None"] = relationship(

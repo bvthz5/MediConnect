@@ -1,4 +1,4 @@
-"""Idempotent seeding of the three canonical MediConnect roles in dbo.Role."""
+"""Idempotent seeding of the four canonical MediConnect roles in dbo.Role."""
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,7 +9,8 @@ from app.modules.identity.models import Role
 from app.shared.constants.roles import RoleName
 
 CANONICAL_ROLE_DESCRIPTIONS: dict[RoleName, str] = {
-    RoleName.ADMIN: "Hospital Administrator portal role (Entra ID + MFA).",
+    RoleName.SUPER_ADMIN: "Platform-level SaaS super administrator (Entra ID + MFA).",
+    RoleName.HOSPITAL_ADMIN: "Hospital Administrator portal role (Entra ID + MFA).",
     RoleName.DOCTOR: "Licensed Physician portal role (Entra ID + MFA).",
     RoleName.PATIENT: "Patient self-service portal role (Entra External ID).",
 }

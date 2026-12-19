@@ -41,7 +41,7 @@ export function App({ msal = msalInstance }: AppProps) {
                 <Route
                   path="/"
                   element={
-                    <AdminRouteGuard>
+                    <AdminRouteGuard requireHospitalContext={false}>
                       <AdminOverviewPage />
                     </AdminRouteGuard>
                   }

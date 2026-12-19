@@ -1,4 +1,4 @@
-"""Central SQLAlchemy metadata registry importing all 27 models in dependency order.
+"""Central SQLAlchemy metadata registry importing all 32 models in dependency order.
 
 Importing this module ensures `Base.metadata` discovers every table, column,
 foreign key, unique constraint, check constraint, and index for Alembic and tests.
@@ -21,7 +21,16 @@ from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecializa
 from app.modules.documents.models import MedicalDocument
 
 # Wave 2: Hospital
-from app.modules.hospital.models import Department, HospitalConfiguration, Specialization
+from app.modules.hospital.models import (
+    Department,
+    Hospital,
+    HospitalConfiguration,
+    HospitalDoctor,
+    HospitalMembership,
+    HospitalPatient,
+    HospitalSpecialization,
+    Specialization,
+)
 from app.modules.identity.models import Role, UserAccount, UserRole
 
 # Wave 11: Notification
@@ -56,8 +65,13 @@ __all__ = [
     "DoctorLeave",
     "DoctorSpecialization",
     "DoctorWorkingHour",
+    "Hospital",
     "HospitalConfiguration",
+    "HospitalDoctor",
     "HospitalHoliday",
+    "HospitalMembership",
+    "HospitalPatient",
+    "HospitalSpecialization",
     "MedicalDocument",
     "Notification",
     "NotificationDelivery",

@@ -89,6 +89,12 @@ class Consultation(Base):
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
     )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
 
     # Relationships (zero cascade deletes)
     appointment: Mapped["Appointment"] = relationship(
@@ -142,6 +148,12 @@ class ConsultationNote(Base):
         DATETIME2(precision=3),
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )
 
     consultation: Mapped["Consultation"] = relationship(

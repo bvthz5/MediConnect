@@ -23,6 +23,18 @@ parameters:
   - name: appServiceName
     type: string
     default: "app-mc-api-dev"
+  - name: sqlServerFqdn
+    type: string
+    default: ""
+  - name: sqlDatabaseName
+    type: string
+    default: ""
+  - name: alembicMigrationApproved
+    type: boolean
+    default: false
+  - name: migrationIdentityConfigured
+    type: boolean
+    default: false
 
 stages:
   - stage: BuildAndTest
@@ -67,8 +79,43 @@ stages:
           runOnce:
             deploy:
               steps:
-                - script: echo "Phase 2/3 wires Entra Managed Identity Alembic upgrade head here."
-                  displayName: Database migration stage placeholder
+                - checkout: self
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: "3.12"
+                - script: |
+                    set -euo pipefail
+                    if [ "${{ parameters.alembicMigrationApproved }}" != "True" ] || [ "${{ parameters.migrationIdentityConfigured }}" != "True" ]; then
+                      echo "ERROR: Fail-closed migration gate blocked execution. Both alembicMigrationApproved and migrationIdentityConfigured must be explicitly true." >&2
+                      exit 1
+                    fi
+                    if [ -z "${{ parameters.sqlServerFqdn }}" ] || [ -z "${{ parameters.sqlDatabaseName }}" ]; then
+                      echo "ERROR: sqlServerFqdn and sqlDatabaseName must be provided for database migration." >&2
+                      exit 1
+                    fi
+                  displayName: Fail-closed migration approval & identity gate
+                - task: AzureCLI@2
+                  displayName: Run Alembic upgrade head via Entra identity
+                  condition: and(succeeded(), eq('${{ parameters.alembicMigrationApproved }}', 'true'), eq('${{ parameters.migrationIdentityConfigured }}', 'true'))
+                  inputs:
+                    azureSubscription: "${{ parameters.azureServiceConnection }}"
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      cd backend
+                      pip install uv
+                      uv sync --frozen
+                      export ENVIRONMENT="${{ parameters.targetEnvironment }}"
+                      export DB_AUTH_MODE="entra_default"
+                      export DB_HOST="${{ parameters.sqlServerFqdn }}"
+                      export DB_NAME="${{ parameters.sqlDatabaseName }}"
+                      export DB_ENCRYPT="true"
+                      export DB_TRUST_SERVER_CERTIFICATE="false"
+                      export DB_RLS_ENABLED="false"
+                      uv run alembic current
+                      uv run alembic upgrade head
+                      uv run alembic current
 
   - stage: DeployStagingAndSmokeTest
     displayName: "4-5. Deploy to Staging Slot & Playwright Smoke Tests"

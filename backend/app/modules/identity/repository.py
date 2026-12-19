@@ -4,19 +4,40 @@ import uuid
 from dataclasses import dataclass
 from typing import Protocol
 
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import app.database.models  # noqa: F401  # Register all 27 ORM mappers for cross-module relationships
+from app.core.config import get_settings
 from app.core.exceptions import AuthorizationError, ServiceUnavailableError
+from app.database.session import (
+    bind_global_patient_session_context,
+    clear_tenant_session_context,
+)
+from app.modules.audit.global_audit import record_global_audit_event
 from app.modules.audit.models import AuditEvent
 from app.modules.doctor.models import Doctor
+from app.modules.hospital.models import (
+    Hospital,
+    HospitalDoctor,
+    HospitalMembership,
+    HospitalPatient,
+)
 from app.modules.identity.models import Role, UserAccount, UserRole
-from app.modules.identity.schemas import PRIVACY_NOTICE_POLICY_VERSION, AuthenticatedPrincipal
+from app.modules.identity.schemas import (
+    PRIVACY_NOTICE_POLICY_VERSION,
+    AuthenticatedPrincipal,
+    HospitalMembershipRecord,
+)
 from app.modules.patient.models import Patient, PatientConsent
 from app.shared.constants.roles import RoleName
-from app.shared.constants.statuses import AccountStatus, IdentityProvider
+from app.shared.constants.statuses import (
+    AccountStatus,
+    DoctorStatus,
+    HospitalStatus,
+    IdentityProvider,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +73,15 @@ class IdentityRepositoryProtocol(Protocol):
 
     def get_doctor_id_for_user(self, *, user_id: int) -> int | None: ...
 
+    def get_hospital_memberships_for_user(
+        self,
+        *,
+        user_id: int,
+        roles: frozenset[RoleName],
+        patient_id: int | None,
+        doctor_id: int | None,
+    ) -> list[HospitalMembershipRecord]: ...
+
     def record_audit_event(
         self,
         *,
@@ -61,6 +91,7 @@ class IdentityRepositoryProtocol(Protocol):
         entity_id: str | None,
         event_summary: str,
         correlation_id: str | None = None,
+        hospital_id: int | None = None,
     ) -> None: ...
 
     def provision_patient_account(
@@ -136,6 +167,112 @@ class SqlIdentityRepository:
         stmt = select(Doctor.doctor_id).where(Doctor.user_id == user_id)
         return self._session.execute(stmt).scalar_one_or_none()
 
+    def get_hospital_memberships_for_user(
+        self,
+        *,
+        user_id: int,
+        roles: frozenset[RoleName],
+        patient_id: int | None,
+        doctor_id: int | None,
+    ) -> list[HospitalMembershipRecord]:
+        if RoleName.SUPER_ADMIN in roles:
+            return []
+
+        memberships: list[HospitalMembershipRecord] = []
+
+        if RoleName.HOSPITAL_ADMIN in roles:
+            admin_stmt = (
+                select(
+                    Hospital.hospital_id,
+                    Hospital.hospital_code,
+                    Hospital.hospital_name,
+                    Hospital.hospital_status,
+                )
+                .join(HospitalMembership, HospitalMembership.hospital_id == Hospital.hospital_id)
+                .join(Role, Role.role_id == HospitalMembership.role_id)
+                .where(
+                    HospitalMembership.user_id == user_id,
+                    HospitalMembership.is_active == true(),
+                    Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                    Hospital.hospital_status == HospitalStatus.ACTIVE.value,
+                )
+                .order_by(Hospital.hospital_id.asc())
+            )
+            for row in self._session.execute(admin_stmt).all():
+                memberships.append(
+                    HospitalMembershipRecord(
+                        hospital_id=int(row.hospital_id),
+                        hospital_code=str(row.hospital_code),
+                        hospital_name=str(row.hospital_name),
+                        hospital_status=HospitalStatus(row.hospital_status),
+                        role=RoleName.HOSPITAL_ADMIN,
+                        is_active=True,
+                    )
+                )
+
+        if RoleName.DOCTOR in roles and doctor_id is not None:
+            doctor_stmt = (
+                select(
+                    Hospital.hospital_id,
+                    Hospital.hospital_code,
+                    Hospital.hospital_name,
+                    Hospital.hospital_status,
+                )
+                .join(HospitalMembership, HospitalMembership.hospital_id == Hospital.hospital_id)
+                .join(Role, Role.role_id == HospitalMembership.role_id)
+                .join(HospitalDoctor, HospitalDoctor.hospital_id == Hospital.hospital_id)
+                .where(
+                    HospitalMembership.user_id == user_id,
+                    HospitalMembership.is_active == true(),
+                    Role.role_name == RoleName.DOCTOR.value,
+                    HospitalDoctor.doctor_id == doctor_id,
+                    HospitalDoctor.doctor_status == DoctorStatus.ACTIVE.value,
+                    Hospital.hospital_status == HospitalStatus.ACTIVE.value,
+                )
+                .order_by(Hospital.hospital_id.asc())
+            )
+            for row in self._session.execute(doctor_stmt).all():
+                memberships.append(
+                    HospitalMembershipRecord(
+                        hospital_id=int(row.hospital_id),
+                        hospital_code=str(row.hospital_code),
+                        hospital_name=str(row.hospital_name),
+                        hospital_status=HospitalStatus(row.hospital_status),
+                        role=RoleName.DOCTOR,
+                        is_active=True,
+                    )
+                )
+
+        if RoleName.PATIENT in roles and patient_id is not None:
+            patient_stmt = (
+                select(
+                    Hospital.hospital_id,
+                    Hospital.hospital_code,
+                    Hospital.hospital_name,
+                    Hospital.hospital_status,
+                )
+                .join(HospitalPatient, HospitalPatient.hospital_id == Hospital.hospital_id)
+                .where(
+                    HospitalPatient.patient_id == patient_id,
+                    HospitalPatient.is_active == true(),
+                    Hospital.hospital_status == HospitalStatus.ACTIVE.value,
+                )
+                .order_by(Hospital.hospital_id.asc())
+            )
+            for row in self._session.execute(patient_stmt).all():
+                memberships.append(
+                    HospitalMembershipRecord(
+                        hospital_id=int(row.hospital_id),
+                        hospital_code=str(row.hospital_code),
+                        hospital_name=str(row.hospital_name),
+                        hospital_status=HospitalStatus(row.hospital_status),
+                        role=RoleName.PATIENT,
+                        is_active=True,
+                    )
+                )
+
+        return memberships
+
     def record_audit_event(
         self,
         *,
@@ -145,8 +282,23 @@ class SqlIdentityRepository:
         entity_id: str | None,
         event_summary: str,
         correlation_id: str | None = None,
+        hospital_id: int | None = None,
     ) -> None:
+        if hospital_id is None:
+            record_global_audit_event(
+                self._session,
+                actor_user_id=actor_user_id,
+                event_type=event_type,
+                entity_name=entity_name,
+                entity_id=entity_id,
+                event_summary=event_summary,
+                correlation_id=correlation_id,
+            )
+            self._session.commit()
+            return
+
         event = AuditEvent(
+            hospital_id=hospital_id,
             actor_user_id=actor_user_id,
             event_type=event_type[:60],
             entity_name=entity_name[:128],
@@ -233,6 +385,22 @@ class SqlIdentityRepository:
             self._session.add(patient)
             self._session.flush()
 
+            rls_enabled = get_settings().db_rls_enabled
+            if rls_enabled:
+                registration_principal = AuthenticatedPrincipal(
+                    user_id=user.user_id,
+                    subject_id=external_subject_id,
+                    identity_provider=IdentityProvider(identity_provider),
+                    email=user.email,
+                    display_name=user.display_name,
+                    account_status=AccountStatus.ACTIVE,
+                    roles=frozenset({RoleName.PATIENT}),
+                    mfa_verified=False,
+                    patient_id=patient.patient_id,
+                    doctor_id=None,
+                )
+                bind_global_patient_session_context(self._session, registration_principal)
+
             self._session.add(
                 PatientConsent(
                     patient_id=patient.patient_id,
@@ -260,20 +428,25 @@ class SqlIdentityRepository:
                     )
                 )
 
-            self._session.add(
-                AuditEvent(
-                    actor_user_id=user.user_id,
-                    event_type="PatientSelfRegistered",
-                    entity_name="Patient",
-                    entity_id=str(patient.patient_id),
-                    event_summary=(
-                        f"Provisioned Patient account via {identity_provider} "
-                        f"(PrivacyNotice v{PRIVACY_NOTICE_POLICY_VERSION})."
-                    ),
-                    correlation_id=_parse_correlation_uuid(correlation_id),
-                )
+            if rls_enabled:
+                # Flush PatientConsent while patient self-context is active, then clear
+                # before PatientRegistered global audit (which disallows patient-self mode).
+                self._session.flush()
+                clear_tenant_session_context(self._session)
+
+            record_global_audit_event(
+                self._session,
+                actor_user_id=user.user_id,
+                event_type="PatientRegistered",
+                entity_name="Patient",
+                entity_id=str(patient.patient_id),
+                event_summary=(
+                    f"Provisioned Patient account via {identity_provider} "
+                    f"(PrivacyNotice v{PRIVACY_NOTICE_POLICY_VERSION})."
+                ),
+                correlation_id=_parse_correlation_uuid(correlation_id),
             )
-            self._session.commit()
+            self._session.flush()
         except IntegrityError:
             self._session.rollback()
             concurrent_existing = self.get_user_by_external_identity(
@@ -285,9 +458,6 @@ class SqlIdentityRepository:
                     principal=self._load_existing_patient_principal(account=concurrent_existing),
                     already_registered=True,
                 )
-            raise
-        except Exception:
-            self._session.rollback()
             raise
 
         principal = AuthenticatedPrincipal(

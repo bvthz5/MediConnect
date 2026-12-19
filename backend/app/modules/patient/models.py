@@ -6,7 +6,7 @@ Owns: Patient, PatientConsent (2 tables, 16 columns).
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, text
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Integer, text
 from sqlalchemy.dialects.mssql import BIT, DATE, DATETIME2, NVARCHAR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -112,6 +112,12 @@ class PatientConsent(Base):
         DATETIME2(precision=3),
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
+    )
+    hospital_id: Mapped[int | None] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
     )
 
     patient: Mapped["Patient"] = relationship(

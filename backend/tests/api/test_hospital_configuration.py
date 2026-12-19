@@ -18,7 +18,11 @@ from app.core.exceptions import ConflictError, DomainValidationError
 from app.core.security import TokenVerifier
 from app.integrations.entra.jwks import EntraJwksProvider
 from app.main import create_app
-from app.modules.hospital.dependencies import get_hospital_repository
+from app.modules.hospital.context import HospitalTenantRecord
+from app.modules.hospital.dependencies import (
+    get_hospital_repository,
+    get_hospital_tenant_repository,
+)
 from app.modules.hospital.registry import (
     CANONICAL_CONFIG_REGISTRY,
     KEY_ADDRESS_LINE2,
@@ -29,25 +33,29 @@ from app.modules.hospital.repository import HospitalConfigurationEntryRecord
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.repository import UserAccountRecord
 from app.shared.constants.roles import RoleName
-from app.shared.constants.statuses import AccountStatus, IdentityProvider
+from app.shared.constants.statuses import AccountStatus, HospitalStatus, IdentityProvider
 from tests.conftest import InMemoryIdentityRepository, build_default_synthetic_identity_repo
+from tests.unit.test_hospital_context import FakeHospitalTenantRepository
 
 
 @dataclass
 class InMemoryHospitalRepository:
-    """In-memory repository for deterministic Hospital Configuration API tests."""
+    """In-memory repository for deterministic tenant-scoped Hospital Configuration API tests."""
 
-    rows: dict[str, HospitalConfigurationEntryRecord] = field(default_factory=dict)
+    rows: dict[tuple[int, str], HospitalConfigurationEntryRecord] = field(default_factory=dict)
     audit_events: list[dict[str, object]] = field(default_factory=list)
     simulate_conflict: bool = False
     _next_id: int = 1
 
-    def get_canonical_entries(self) -> list[HospitalConfigurationEntryRecord]:
-        return [self.rows[k] for k in sorted(self.rows.keys())]
+    def get_canonical_entries(self, *, hospital_id: int) -> list[HospitalConfigurationEntryRecord]:
+        return [
+            self.rows[(hid, key)] for (hid, key) in sorted(self.rows.keys()) if hid == hospital_id
+        ]
 
     def upsert_canonical_entries(
         self,
         *,
+        hospital_id: int,
         entries: dict[str, str],
         optional_keys_to_delete: tuple[str, ...],
         actor_user_id: int | None,
@@ -61,32 +69,36 @@ class InMemoryHospitalRepository:
 
         now = datetime.now(UTC).replace(tzinfo=None)
         for key, value in entries.items():
-            existing = self.rows.get(key)
+            row_key = (hospital_id, key)
+            existing = self.rows.get(row_key)
             spec = CANONICAL_CONFIG_REGISTRY[key]
             if existing is not None:
-                self.rows[key] = HospitalConfigurationEntryRecord(
+                self.rows[row_key] = HospitalConfigurationEntryRecord(
                     config_id=existing.config_id,
                     config_key=key,
                     config_value=value,
                     description=spec.description,
                     updated_at=now,
+                    hospital_id=hospital_id,
                 )
             else:
                 cid = self._next_id
                 self._next_id += 1
-                self.rows[key] = HospitalConfigurationEntryRecord(
+                self.rows[row_key] = HospitalConfigurationEntryRecord(
                     config_id=cid,
                     config_key=key,
                     config_value=value,
                     description=spec.description,
                     updated_at=now,
+                    hospital_id=hospital_id,
                 )
 
         for key in optional_keys_to_delete:
-            self.rows.pop(key, None)
+            self.rows.pop((hospital_id, key), None)
 
         self.audit_events.append(
             {
+                "hospital_id": hospital_id,
                 "actor_user_id": actor_user_id,
                 "event_type": event_type,
                 "entity_name": "HospitalConfiguration",
@@ -94,16 +106,18 @@ class InMemoryHospitalRepository:
                 "correlation_id": correlation_id,
             }
         )
-        return self.get_canonical_entries()
+        return self.get_canonical_entries(hospital_id=hospital_id)
 
     def set_activation_status(
         self,
         *,
+        hospital_id: int,
         is_active: bool,
         actor_user_id: int | None,
         correlation_id: str | None = None,
     ) -> list[HospitalConfigurationEntryRecord]:
         return self.upsert_canonical_entries(
+            hospital_id=hospital_id,
             entries={"hospital.configuration.is_active": "true" if is_active else "false"},
             optional_keys_to_delete=(),
             actor_user_id=actor_user_id,
@@ -157,6 +171,19 @@ def hospital_client(
     application.dependency_overrides[get_settings] = lambda: test_settings
     application.dependency_overrides[get_identity_repository] = lambda: identity_repo
     application.dependency_overrides[get_hospital_repository] = lambda: hospital_repo
+    application.dependency_overrides[get_hospital_tenant_repository] = lambda: (
+        FakeHospitalTenantRepository(
+            hospitals={
+                1: HospitalTenantRecord(
+                    hospital_id=1,
+                    hospital_code="HOSP-A",
+                    hospital_name="Hospital A",
+                    hospital_status=HospitalStatus.ACTIVE,
+                )
+            },
+            memberships={(1, 3, RoleName.HOSPITAL_ADMIN)},
+        )
+    )
     with TestClient(application) as client:
         yield client
     application.dependency_overrides.clear()
@@ -176,7 +203,10 @@ def test_empty_configuration_and_lifecycle_create_update_activate_deactivate(
     hospital_client: TestClient,
     hospital_repo: InMemoryHospitalRepository,
 ) -> None:
-    headers = {"Authorization": "Bearer dev:admin:adm-001:mfa"}
+    headers = {
+        "Authorization": "Bearer dev:hospitaladmin:adm-001:mfa",
+        "X-Hospital-ID": "1",
+    }
 
     # 1. Empty state
     empty_resp = hospital_client.get("/api/v1/hospital/configuration", headers=headers)
@@ -259,7 +289,7 @@ def test_empty_configuration_and_lifecycle_create_update_activate_deactivate(
     assert upd_resp.json()["profile"]["name"] == "MediConnect Specialty Medical Center"
     assert upd_resp.json()["address"]["line2"] is None
     assert upd_resp.json()["is_active"] is True
-    assert KEY_ADDRESS_LINE2 not in hospital_repo.rows
+    assert (1, KEY_ADDRESS_LINE2) not in hospital_repo.rows
     assert hospital_repo.audit_events[-1]["event_type"] == "HospitalConfigurationUpdated"
 
     # 6. Deactivate configuration
@@ -273,7 +303,10 @@ def test_validation_rejects_invalid_email_phone_missing_and_unknown_fields(
     hospital_client: TestClient,
     hospital_repo: InMemoryHospitalRepository,
 ) -> None:
-    headers = {"Authorization": "Bearer dev:admin:adm-001:mfa"}
+    headers = {
+        "Authorization": "Bearer dev:hospitaladmin:adm-001:mfa",
+        "X-Hospital-ID": "1",
+    }
 
     # Invalid email
     bad_email = _valid_payload()
@@ -323,7 +356,10 @@ def test_concurrent_update_conflict_returns_409(
     hospital_client: TestClient,
     hospital_repo: InMemoryHospitalRepository,
 ) -> None:
-    headers = {"Authorization": "Bearer dev:admin:adm-001:mfa"}
+    headers = {
+        "Authorization": "Bearer dev:hospitaladmin:adm-001:mfa",
+        "X-Hospital-ID": "1",
+    }
     hospital_repo.simulate_conflict = True
     resp = hospital_client.put(
         "/api/v1/hospital/configuration",
@@ -345,7 +381,7 @@ def test_hospital_configuration_authorization_and_mfa_enforcement(
     assert (
         hospital_client.get(
             "/api/v1/hospital/configuration",
-            headers={"Authorization": "Bearer dev:admin:adm-001"},
+            headers={"Authorization": "Bearer dev:hospitaladmin:adm-001"},
         ).status_code
         == 403
     )
@@ -379,7 +415,7 @@ def test_hospital_configuration_authorization_and_mfa_enforcement(
         display_name="Inactive Admin",
         account_status=AccountStatus.DISABLED.value,
     )
-    repo.roles[77] = [RoleName.ADMIN]
+    repo.roles[77] = [RoleName.HOSPITAL_ADMIN]
     app = create_app(settings=test_settings)
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_identity_repository] = lambda: repo
@@ -388,7 +424,7 @@ def test_hospital_configuration_authorization_and_mfa_enforcement(
         assert (
             client.get(
                 "/api/v1/hospital/configuration",
-                headers={"Authorization": "Bearer dev:admin:adm-inactive:mfa"},
+                headers={"Authorization": "Bearer dev:hospitaladmin:adm-inactive:mfa"},
             ).status_code
             == 403
         )
@@ -462,7 +498,7 @@ def test_all_five_endpoints_enforce_auth_roles_mfa_and_expired_jwt(
         display_name="Disabled Admin",
         account_status=AccountStatus.DISABLED.value,
     )
-    repo.roles[88] = [RoleName.ADMIN]
+    repo.roles[88] = [RoleName.HOSPITAL_ADMIN]
 
     app = create_app(settings=test_settings)
     app.dependency_overrides[get_settings] = lambda: test_settings
@@ -474,7 +510,7 @@ def test_all_five_endpoints_enforce_auth_roles_mfa_and_expired_jwt(
         # Admin without MFA -> 403
         assert (
             _call_endpoint(
-                client, method, path, headers={"Authorization": "Bearer dev:admin:adm-001"}
+                client, method, path, headers={"Authorization": "Bearer dev:hospitaladmin:adm-001"}
             )
             == 403
         )
@@ -492,10 +528,23 @@ def test_all_five_endpoints_enforce_auth_roles_mfa_and_expired_jwt(
             )
             == 403
         )
-        # Inactive Admin -> 403
+        # SuperAdmin with MFA -> 403 (must not implicitly inherit HospitalAdmin permissions)
         assert (
             _call_endpoint(
-                client, method, path, headers={"Authorization": "Bearer dev:admin:adm-disabled:mfa"}
+                client,
+                method,
+                path,
+                headers={"Authorization": "Bearer dev:superadmin:sup-001:mfa"},
+            )
+            == 403
+        )
+        # Inactive HospitalAdmin -> 403
+        assert (
+            _call_endpoint(
+                client,
+                method,
+                path,
+                headers={"Authorization": "Bearer dev:hospitaladmin:adm-disabled:mfa"},
             )
             == 403
         )

@@ -145,7 +145,7 @@ def test_sqlserver_patient_profile_consent_and_audit_logs() -> None:
                 .all()
             )
             event_types = {a.event_type for a in audits}
-            assert {"PatientSelfRegistered", "PatientProfileUpdated", "PatientConsentUpdated"} <= (
+            assert {"PatientRegistered", "PatientProfileUpdated", "PatientConsentUpdated"} <= (
                 event_types
             )
     finally:

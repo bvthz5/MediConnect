@@ -31,6 +31,12 @@ steps:
     workingDirectory: frontend
     displayName: Install pnpm workspace dependencies
 
+  - script: |
+      pnpm audit --prod --audit-level=high
+      pnpm audit --audit-level=high
+    workingDirectory: frontend
+    displayName: Audit frontend runtime and dev dependencies (high/critical)
+
   - script: pnpm -r typecheck
     workingDirectory: frontend
     displayName: Run strict TypeScript typecheck

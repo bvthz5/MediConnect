@@ -14,6 +14,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.mssql import BIT, DATE, DATETIME2, NVARCHAR, ROWVERSION, TIME, TINYINT
@@ -50,6 +51,12 @@ class DoctorWorkingHour(Base):
     is_active: Mapped[bool] = mapped_column(
         "IsActive", BIT, nullable=False, server_default=text("1")
     )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
 
     doctor: Mapped["Doctor"] = relationship(
         "Doctor", back_populates="working_hours", passive_deletes=True
@@ -60,14 +67,27 @@ class HospitalHoliday(Base):
     """Hospital closing days on which no appointment slots are offered."""
 
     __tablename__ = "HospitalHoliday"
+    __table_args__ = (
+        UniqueConstraint(
+            "HospitalID",
+            "HolidayDate",
+            name="UQ_HospitalHoliday_HospitalID_HolidayDate",
+        ),
+    )
 
     holiday_id: Mapped[int] = mapped_column(
         "HolidayID", Integer, Identity(start=1, increment=1), primary_key=True
     )
-    holiday_date: Mapped[date] = mapped_column("HolidayDate", DATE, nullable=False, unique=True)
+    holiday_date: Mapped[date] = mapped_column("HolidayDate", DATE, nullable=False)
     holiday_name: Mapped[str] = mapped_column("HolidayName", NVARCHAR(120), nullable=False)
     is_active: Mapped[bool] = mapped_column(
         "IsActive", BIT, nullable=False, server_default=text("1")
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )
 
 
@@ -91,6 +111,12 @@ class DoctorLeave(Base):
     leave_reason: Mapped[str | None] = mapped_column("LeaveReason", NVARCHAR(200), nullable=True)
     is_active: Mapped[bool] = mapped_column(
         "IsActive", BIT, nullable=False, server_default=text("1")
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )
 
     doctor: Mapped["Doctor"] = relationship("Doctor", back_populates="leaves", passive_deletes=True)
@@ -144,6 +170,12 @@ class AppointmentSlot(Base):
         DATETIME2(precision=3),
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )
 
     doctor: Mapped["Doctor"] = relationship(

@@ -32,6 +32,9 @@ from app.shared.constants.statuses import AccountStatus, IdentityProvider
 from tests.conftest import InMemoryIdentityRepository, build_default_synthetic_identity_repo
 
 STAFF_TENANT_ID = "11111111-1111-1111-1111-111111111111"
+DOC_OID = "00000000-0000-0000-0000-000000000101"
+ADM_OID = "00000000-0000-0000-0000-000000000102"
+SUP_OID = "00000000-0000-0000-0000-000000000103"
 STAFF_ISSUER = f"https://login.microsoftonline.com/{STAFF_TENANT_ID}/v2.0"
 STAFF_AUDIENCE = "api://mediconnect-workforce"
 
@@ -158,7 +161,11 @@ def mock_jwks_state() -> MockEntraJwksState:
 
 @pytest.fixture()
 def entra_repo() -> InMemoryIdentityRepository:
-    return build_default_synthetic_identity_repo()
+    repo = build_default_synthetic_identity_repo()
+    for legacy_id, oid in (("doc-001", DOC_OID), ("adm-001", ADM_OID), ("sup-001", SUP_OID)):
+        rec = repo.users[(IdentityProvider.ENTRA_ID.value, legacy_id)]
+        repo.users[(IdentityProvider.ENTRA_ID.value, oid)] = rec
+    return repo
 
 
 @pytest.fixture()
@@ -205,7 +212,7 @@ def test_valid_patient_and_workforce_tokens_with_mfa(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["pwd", "mfa"],
     )
     doc_resp = entra_client.get(
@@ -222,7 +229,7 @@ def test_valid_patient_and_workforce_tokens_with_mfa(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="adm-001",
+        subject=ADM_OID,
         amr=["mfa"],
     )
     adm_resp = entra_client.get(
@@ -230,8 +237,38 @@ def test_valid_patient_and_workforce_tokens_with_mfa(
     )
     assert adm_resp.status_code == 200
     assert adm_resp.json()["identity_provider"] == "EntraID"
-    assert adm_resp.json()["roles"] == ["Admin"]
+    assert adm_resp.json()["roles"] == ["HospitalAdmin"]
     assert adm_resp.json()["mfa_verified"] is True
+
+    super_token = _sign_token(
+        mock_jwks_state.staff_key_1,
+        kid="staff-kid-1",
+        issuer=STAFF_ISSUER,
+        audience=STAFF_AUDIENCE,
+        subject=SUP_OID,
+        amr=["mfa"],
+    )
+    sup_resp = entra_client.get(
+        "/api/v1/identity/me", headers={"Authorization": f"Bearer {super_token}"}
+    )
+    assert sup_resp.status_code == 200
+    assert sup_resp.json()["identity_provider"] == "EntraID"
+    assert sup_resp.json()["roles"] == ["SuperAdmin"]
+    assert sup_resp.json()["mfa_verified"] is True
+
+    super_no_mfa = _sign_token(
+        mock_jwks_state.staff_key_1,
+        kid="staff-kid-1",
+        issuer=STAFF_ISSUER,
+        audience=STAFF_AUDIENCE,
+        subject=SUP_OID,
+        amr=["pwd"],
+    )
+    sup_no_mfa_resp = entra_client.get(
+        "/api/v1/identity/me", headers={"Authorization": f"Bearer {super_no_mfa}"}
+    )
+    assert sup_no_mfa_resp.status_code == 403
+    assert "MFA" in sup_no_mfa_resp.json()["message"]
 
 
 def test_jwt_validation_rejects_invalid_claims_and_signatures(
@@ -242,7 +279,7 @@ def test_jwt_validation_rejects_invalid_claims_and_signatures(
         kid="staff-kid-1",
         issuer="https://login.microsoftonline.com/99999999-9999-9999-9999-999999999999/v2.0",
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
     )
     wrong_aud = _sign_token(
@@ -250,7 +287,7 @@ def test_jwt_validation_rejects_invalid_claims_and_signatures(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience="api://wrong-audience",
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
     )
     bad_sig = _sign_token(
@@ -258,7 +295,7 @@ def test_jwt_validation_rejects_invalid_claims_and_signatures(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
     )
     expired = _sign_token(
@@ -266,7 +303,7 @@ def test_jwt_validation_rejects_invalid_claims_and_signatures(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
         exp_offset=-60,
     )
@@ -275,7 +312,7 @@ def test_jwt_validation_rejects_invalid_claims_and_signatures(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
         nbf_offset=300,
     )
@@ -284,7 +321,7 @@ def test_jwt_validation_rejects_invalid_claims_and_signatures(
         kid="unknown-kid",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
     )
     unsigned_token = jwt.encode(
@@ -323,7 +360,7 @@ def test_jwks_key_rotation_refreshes_on_new_kid(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
     )
     assert (
@@ -350,7 +387,7 @@ def test_jwks_key_rotation_refreshes_on_new_kid(
         kid="staff-kid-2",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
     )
     resp = entra_client.get(
@@ -386,7 +423,7 @@ def test_provider_confusion_and_cross_provider_collision_rejected(
         kid="patient-kid-1",
         issuer=PATIENT_ISSUER,
         audience=PATIENT_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
     )
     resp = entra_client.get(
         "/api/v1/identity/me", headers={"Authorization": f"Bearer {cross_provider}"}
@@ -441,10 +478,11 @@ def test_unknown_inactive_and_missing_role_accounts(
     )
 
     # Active account with NO DB roles (even if JWT claims roles=["Admin"]) -> 403
-    entra_repo.users[(IdentityProvider.ENTRA_ID.value, "no-role-user")] = UserAccountRecord(
+    no_role_oid = "00000000-0000-0000-0000-000000000091"
+    entra_repo.users[(IdentityProvider.ENTRA_ID.value, no_role_oid)] = UserAccountRecord(
         user_id=91,
         identity_provider=IdentityProvider.ENTRA_ID.value,
-        external_subject_id="no-role-user",
+        external_subject_id=no_role_oid,
         email="norole@mediconnect.local",
         display_name="No Role User",
         account_status=AccountStatus.ACTIVE.value,
@@ -454,7 +492,7 @@ def test_unknown_inactive_and_missing_role_accounts(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="no-role-user",
+        subject=no_role_oid,
         amr=["mfa"],
         roles=["Admin"],
     )
@@ -476,7 +514,7 @@ def test_doctor_and_admin_without_mfa_are_rejected_and_untrusted_headers_ignored
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["pwd"],
     )
     resp_doc = entra_client.get(
@@ -490,7 +528,7 @@ def test_doctor_and_admin_without_mfa_are_rejected_and_untrusted_headers_ignored
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="adm-001",
+        subject=ADM_OID,
         amr=None,
     )
     resp_adm = entra_client.get(
@@ -529,14 +567,24 @@ def test_resource_ownership_and_sdr19_admin_restrictions() -> None:
         mfa_verified=True,
         doctor_id=101,
     )
-    admin = AuthenticatedPrincipal(
+    hospital_admin = AuthenticatedPrincipal(
         user_id=3,
         subject_id="adm-001",
         identity_provider=IdentityProvider.ENTRA_ID,
         email="adm-001@mediconnect.local",
-        display_name="Synthetic Admin 001",
+        display_name="Synthetic Hospital Admin 001",
         account_status=AccountStatus.ACTIVE,
-        roles=frozenset({RoleName.ADMIN}),
+        roles=frozenset({RoleName.HOSPITAL_ADMIN}),
+        mfa_verified=True,
+    )
+    super_admin = AuthenticatedPrincipal(
+        user_id=4,
+        subject_id="sup-001",
+        identity_provider=IdentityProvider.ENTRA_ID,
+        email="sup-001@mediconnect.local",
+        display_name="Synthetic Super Admin 001",
+        account_status=AccountStatus.ACTIVE,
+        roles=frozenset({RoleName.SUPER_ADMIN}),
         mfa_verified=True,
     )
 
@@ -557,16 +605,20 @@ def test_resource_ownership_and_sdr19_admin_restrictions() -> None:
         doctor, "ConsultationNote", "read", owner_patient_id=201, has_care_relationship=True
     )
 
-    # Doctor cannot use Admin-only operations; Patient cannot access Staff operations
+    # Cross-role boundaries: HospitalAdmin, SuperAdmin, Doctor, Patient stay strictly distinct
     with pytest.raises(AuthorizationError):
-        service.enforce_principal_roles(doctor, {RoleName.ADMIN})
+        service.enforce_principal_roles(doctor, {RoleName.HOSPITAL_ADMIN})
     with pytest.raises(AuthorizationError):
-        service.enforce_principal_roles(patient, {RoleName.DOCTOR, RoleName.ADMIN})
+        service.enforce_principal_roles(patient, {RoleName.DOCTOR, RoleName.HOSPITAL_ADMIN})
+    with pytest.raises(AuthorizationError):
+        service.enforce_principal_roles(super_admin, {RoleName.HOSPITAL_ADMIN})
+    with pytest.raises(AuthorizationError):
+        service.enforce_principal_roles(hospital_admin, {RoleName.SUPER_ADMIN})
 
-    # SDR-19 Admin restrictions
-    service.ensure_resource_access(admin, "Appointment", "read")
+    # SDR-19 HospitalAdmin restrictions
+    service.ensure_resource_access(hospital_admin, "Appointment", "read")
     with pytest.raises(AuthorizationError):
-        service.ensure_resource_access(admin, "Appointment", "update")
+        service.ensure_resource_access(hospital_admin, "Appointment", "update")
     for forbidden_resource in (
         "AuditEvent",
         "PatientRecordAccessLog",
@@ -575,7 +627,31 @@ def test_resource_ownership_and_sdr19_admin_restrictions() -> None:
         "Prescription",
     ):
         with pytest.raises(AuthorizationError):
-            service.ensure_resource_access(admin, forbidden_resource, "read")  # type: ignore[arg-type]
+            service.ensure_resource_access(
+                hospital_admin,
+                forbidden_resource,  # type: ignore[arg-type]
+                "read",
+            )
+
+    # SuperAdmin denied direct access to all clinical/operational/audit resources by default
+    for denied_resource in (
+        "Appointment",
+        "AuditEvent",
+        "PatientRecordAccessLog",
+        "MedicalDocument",
+        "ConsultationNote",
+        "Prescription",
+        "PatientProfile",
+        "DoctorSchedule",
+    ):
+        with pytest.raises(AuthorizationError):
+            service.ensure_resource_access(
+                super_admin,
+                denied_resource,  # type: ignore[arg-type]
+                "read",
+            )
+    with pytest.raises(AuthorizationError):
+        service.ensure_resource_access(super_admin, "Appointment", "update")
 
 
 def test_sensitive_fields_are_scrubbed_from_logs() -> None:
@@ -608,7 +684,7 @@ def test_tenant_id_validation_rejects_missing_or_mismatched_tid(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         tid=PATIENT_TENANT_ID,
         amr=["mfa"],
     )
@@ -625,7 +701,7 @@ def test_tenant_id_validation_rejects_missing_or_mismatched_tid(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience=STAFF_AUDIENCE,
-        subject="doc-001",
+        subject=DOC_OID,
         tid=None,
         amr=["mfa"],
     )
@@ -687,7 +763,7 @@ def test_jwt_validation_logs_only_exception_class_name_without_token_leakage(
         kid="staff-kid-1",
         issuer=STAFF_ISSUER,
         audience="api://wrong-workforce-audience",
-        subject="doc-001",
+        subject=DOC_OID,
         amr=["mfa"],
     )
     with caplog.at_level("WARNING"):
@@ -748,7 +824,7 @@ def test_workforce_mfa_strict_enforcement_and_missing_subject_rejection(
     )
 
     # 1. Missing amr -> 403
-    missing_amr = _sign_workforce(subject="doc-001", amr=None)
+    missing_amr = _sign_workforce(subject=DOC_OID, amr=None)
     with caplog.at_level("WARNING"):
         r1 = entra_client.get(
             "/api/v1/identity/me", headers={"Authorization": f"Bearer {missing_amr}"}
@@ -758,26 +834,147 @@ def test_workforce_mfa_strict_enforcement_and_missing_subject_rejection(
     caplog.clear()
 
     # 2. amr=["pwd"] -> 403
-    pwd_only = _sign_workforce(subject="adm-001", amr=["pwd"])
+    pwd_only = _sign_workforce(subject=ADM_OID, amr=["pwd"])
     r2 = entra_client.get("/api/v1/identity/me", headers={"Authorization": f"Bearer {pwd_only}"})
     assert r2.status_code == 403
 
     # 3. Alternative assurance claim acrs=["c1"] without "mfa" in amr -> still 403
-    acrs_only = _sign_workforce(subject="doc-001", amr=["pwd"], acrs=["c1"])
+    acrs_only = _sign_workforce(subject=DOC_OID, amr=["pwd"], acrs=["c1"])
     r3 = entra_client.get("/api/v1/identity/me", headers={"Authorization": f"Bearer {acrs_only}"})
     assert r3.status_code == 403
 
     # 4. amr=["fido", "mfa"] -> 200 OK for Doctor and Admin
-    doc_fido_mfa = _sign_workforce(subject="doc-001", amr=["fido", "mfa"])
+    doc_fido_mfa = _sign_workforce(subject=DOC_OID, amr=["fido", "mfa"])
     r4 = entra_client.get(
         "/api/v1/identity/me", headers={"Authorization": f"Bearer {doc_fido_mfa}"}
     )
     assert r4.status_code == 200
     assert r4.json()["mfa_verified"] is True
 
-    adm_fido_mfa = _sign_workforce(subject="adm-001", amr=["fido", "mfa"])
+    adm_fido_mfa = _sign_workforce(subject=ADM_OID, amr=["fido", "mfa"])
     r5 = entra_client.get(
         "/api/v1/identity/me", headers={"Authorization": f"Bearer {adm_fido_mfa}"}
     )
     assert r5.status_code == 200
     assert r5.json()["mfa_verified"] is True
+
+    sup_fido_mfa = _sign_workforce(subject=SUP_OID, amr=["fido", "mfa"])
+    r6 = entra_client.get(
+        "/api/v1/identity/me", headers={"Authorization": f"Bearer {sup_fido_mfa}"}
+    )
+    assert r6.status_code == 200
+    assert r6.json()["roles"] == ["SuperAdmin"]
+    assert r6.json()["mfa_verified"] is True
+
+
+def test_four_canonical_roles_reject_legacy_admin_and_unknown_roles() -> None:
+    """Ensure exactly four canonical roles exist and legacy/unknown names fail closed."""
+    from unittest.mock import MagicMock
+
+    from app.core.security import _extract_roles
+    from app.modules.identity.repository import SqlIdentityRepository
+    from app.modules.identity.seed import CANONICAL_ROLE_DESCRIPTIONS
+
+    expected = {"SuperAdmin", "HospitalAdmin", "Doctor", "Patient"}
+    assert {role.value for role in RoleName} == expected
+    assert {role.value for role in CANONICAL_ROLE_DESCRIPTIONS} == expected
+
+    # Token claim helper ignores legacy "Admin" and unknown fifth roles
+    assert _extract_roles({"roles": ["Admin", "PlatformSupportAdmin"]}) == frozenset()
+    assert _extract_roles(
+        {"roles": ["Admin", "SuperAdmin", "HospitalAdmin", "UnknownRole"]}
+    ) == frozenset({RoleName.SUPER_ADMIN, RoleName.HOSPITAL_ADMIN})
+
+    # Repository fails closed when DB returns legacy "Admin" or unknown role names
+    fake_session = MagicMock()
+    fake_session.execute.return_value.scalars.return_value.all.return_value = [
+        "Admin",
+        "PlatformSupportAdmin",
+    ]
+    repo = SqlIdentityRepository(session=fake_session)
+    assert repo.get_active_roles_for_user(user_id=41) == []
+
+    fake_session.execute.return_value.scalars.return_value.all.return_value = [
+        "HospitalAdmin",
+        "Admin",
+    ]
+    assert repo.get_active_roles_for_user(user_id=41) == [RoleName.HOSPITAL_ADMIN]
+
+
+def test_workforce_jwt_requires_valid_uuid_oid_while_preserving_patient_sub(
+    entra_client: TestClient,
+    mock_jwks_state: MockEntraJwksState,
+) -> None:
+    """Workforce tokens must carry a valid UUID `oid`; patient tokens still allow `sub`."""
+    now = int(time.time())
+
+    def _encode_staff(extra: dict[str, Any]) -> str:
+        payload: dict[str, Any] = {
+            "iss": STAFF_ISSUER,
+            "aud": STAFF_AUDIENCE,
+            "tid": STAFF_TENANT_ID,
+            "sub": DOC_OID,
+            "amr": ["mfa"],
+            "iat": now,
+            "nbf": now - 10,
+            "exp": now + 300,
+            **extra,
+        }
+        return jwt.encode(
+            payload,
+            mock_jwks_state.staff_key_1,
+            algorithm="RS256",
+            headers={"kid": "staff-kid-1"},
+        )
+
+    # 1. Missing oid (sub-only), null oid, empty, whitespace, malformed -> 401
+    for bad_claims in (
+        {},
+        {"oid": None},
+        {"oid": ""},
+        {"oid": "   "},
+        {"oid": "doc-001"},
+        {"oid": "not-a-valid-guid"},
+    ):
+        tok = _encode_staff(bad_claims)
+        resp = entra_client.get("/api/v1/identity/me", headers={"Authorization": f"Bearer {tok}"})
+        assert resp.status_code == 401
+        assert tok not in resp.text
+
+    # 2. Valid uppercase workforce oid normalizes to lowercase UUID and maps to SuperAdmin
+    sup_tok = _encode_staff({"sub": "pairwise-sub", "oid": SUP_OID.upper()})
+    sup_resp = entra_client.get(
+        "/api/v1/identity/me", headers={"Authorization": f"Bearer {sup_tok}"}
+    )
+    assert sup_resp.status_code == 200
+    assert sup_resp.json()["roles"] == ["SuperAdmin"]
+    assert sup_resp.json()["mfa_verified"] is True
+
+    # 3. Patient External ID token with `sub` only (no `oid`) continues to succeed as Patient only
+    pat_tok = jwt.encode(
+        {
+            "iss": PATIENT_ISSUER,
+            "aud": PATIENT_AUDIENCE,
+            "tid": PATIENT_TENANT_ID,
+            "sub": "pat-001",
+            "roles": ["SuperAdmin"],  # untrusted claim ignored
+            "iat": now,
+            "nbf": now - 10,
+            "exp": now + 300,
+        },
+        mock_jwks_state.patient_key_1,
+        algorithm="RS256",
+        headers={"kid": "patient-kid-1"},
+    )
+    pat_resp = entra_client.get(
+        "/api/v1/identity/me", headers={"Authorization": f"Bearer {pat_tok}"}
+    )
+    assert pat_resp.status_code == 200
+    assert pat_resp.json()["roles"] == ["Patient"]
+    assert (
+        entra_client.get(
+            "/api/v1/reporting/admin-dashboard",
+            headers={"Authorization": f"Bearer {pat_tok}"},
+        ).status_code
+        == 403
+    )

@@ -7,6 +7,9 @@ param environment string
 @description('Unique suffix for globally unique Key Vault name.')
 param uniqueSuffix string
 
+@description('Log Analytics Workspace resource ID for Key Vault audit logs.')
+param logAnalyticsWorkspaceId string
+
 @description('Resource tags.')
 param tags object
 
@@ -29,6 +32,21 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
       defaultAction: 'Deny'
       bypass: 'AzureServices'
     }
+  }
+}
+
+resource keyVaultDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  name: 'diag-${keyVault.name}'
+  scope: keyVault
+  properties: {
+    workspaceId: logAnalyticsWorkspaceId
+    logs: [
+      { category: 'AuditEvent', enabled: true }
+      { category: 'AzurePolicyEvaluationDetails', enabled: true }
+    ]
+    metrics: [
+      { category: 'AllMetrics', enabled: true }
+    ]
   }
 }
 

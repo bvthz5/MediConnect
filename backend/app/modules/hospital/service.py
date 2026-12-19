@@ -2,7 +2,13 @@
 
 from pydantic import ValidationError as PydanticValidationError
 
-from app.core.exceptions import DomainValidationError, ErrorDetail, NotFoundError
+from app.core.exceptions import (
+    AuthorizationError,
+    DomainValidationError,
+    ErrorDetail,
+    NotFoundError,
+)
+from app.modules.hospital.context import HospitalContext, validate_hospital_id_value
 from app.modules.hospital.registry import (
     KEY_ADDRESS_CITY,
     KEY_ADDRESS_COUNTRY,
@@ -29,7 +35,16 @@ from app.modules.hospital.schemas import (
     HospitalContactPayload,
     HospitalProfilePayload,
 )
-from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.shared.constants.roles import RoleName
+
+
+def _require_hospital_admin_context(context: HospitalContext) -> HospitalContext:
+    if not isinstance(context, HospitalContext):
+        raise AuthorizationError("Trusted HospitalContext is required.")
+    validate_hospital_id_value(context.hospital_id)
+    if context.effective_role != RoleName.HOSPITAL_ADMIN:
+        raise AuthorizationError("HospitalAdmin role within active hospital context is required.")
+    return context
 
 
 def _build_response_from_entries(
@@ -101,20 +116,22 @@ class HospitalConfigurationService:
     def __init__(self, repository: HospitalRepositoryProtocol) -> None:
         self._repository = repository
 
-    def get_configuration(self) -> HospitalConfigurationResponse:
-        """Return current structured Hospital Configuration from dbo.HospitalConfiguration."""
-        entries = self._repository.get_canonical_entries()
+    def get_configuration(self, context: HospitalContext) -> HospitalConfigurationResponse:
+        """Return current structured Hospital Configuration scoped to context.hospital_id."""
+        scoped = _require_hospital_admin_context(context)
+        entries = self._repository.get_canonical_entries(hospital_id=scoped.hospital_id)
         return _build_response_from_entries(entries)
 
     def upsert_configuration(
         self,
-        principal: AuthenticatedPrincipal,
+        context: HospitalContext,
         payload: HospitalConfigurationUpsertRequest,
         *,
         correlation_id: str | None = None,
     ) -> HospitalConfigurationResponse:
         """Create or atomically update Hospital Configuration and log an AuditEvent."""
-        existing = self._repository.get_canonical_entries()
+        scoped = _require_hospital_admin_context(context)
+        existing = self._repository.get_canonical_entries(hospital_id=scoped.hospital_id)
         by_key = {entry.config_key: entry for entry in existing}
         was_configured = any(key != KEY_CONFIG_IS_ACTIVE for key in by_key)
 
@@ -148,9 +165,10 @@ class HospitalConfigurationService:
         )
 
         updated_entries = self._repository.upsert_canonical_entries(
+            hospital_id=scoped.hospital_id,
             entries=entries,
             optional_keys_to_delete=optional_deletes,
-            actor_user_id=principal.user_id,
+            actor_user_id=scoped.user_id,
             event_type=event_type,
             event_summary=event_summary,
             correlation_id=correlation_id,
@@ -171,12 +189,13 @@ class HospitalConfigurationService:
 
     def activate_configuration(
         self,
-        principal: AuthenticatedPrincipal,
+        context: HospitalContext,
         *,
         correlation_id: str | None = None,
     ) -> HospitalConfigurationResponse:
         """Activate Hospital Configuration only if all mandatory fields pass validation."""
-        current = self.get_configuration()
+        scoped = _require_hospital_admin_context(context)
+        current = self.get_configuration(scoped)
         if not current.is_configured:
             raise DomainValidationError(
                 "Cannot activate hospital configuration before it is created.",
@@ -202,26 +221,29 @@ class HospitalConfigurationService:
             )
 
         updated_entries = self._repository.set_activation_status(
+            hospital_id=scoped.hospital_id,
             is_active=True,
-            actor_user_id=principal.user_id,
+            actor_user_id=scoped.user_id,
             correlation_id=correlation_id,
         )
         return _build_response_from_entries(updated_entries)
 
     def deactivate_configuration(
         self,
-        principal: AuthenticatedPrincipal,
+        context: HospitalContext,
         *,
         correlation_id: str | None = None,
     ) -> HospitalConfigurationResponse:
         """Deactivate Hospital Configuration using the controlled Boolean key."""
-        current = self.get_configuration()
+        scoped = _require_hospital_admin_context(context)
+        current = self.get_configuration(scoped)
         if not current.is_configured:
             raise NotFoundError("Hospital configuration has not been created yet.")
 
         updated_entries = self._repository.set_activation_status(
+            hospital_id=scoped.hospital_id,
             is_active=False,
-            actor_user_id=principal.user_id,
+            actor_user_id=scoped.user_id,
             correlation_id=correlation_id,
         )
         return _build_response_from_entries(updated_entries)

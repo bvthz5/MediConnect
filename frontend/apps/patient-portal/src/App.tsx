@@ -1,14 +1,87 @@
-import type { IPublicClientApplication } from "@azure/msal-browser";
-import { MsalProvider } from "@azure/msal-react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { InteractionStatus, type IPublicClientApplication } from "@azure/msal-browser";
+import { MsalProvider, useIsAuthenticated, useMsal } from "@azure/msal-react";
+import { TenantProvider } from "@mediconnect/ui";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { msalInstance } from "./auth/msalConfig";
 import { PatientOverviewPage } from "./features/overview/PatientOverviewPage";
 import { PlannedFeaturePage } from "./features/planned/PlannedFeaturePage";
 import { PatientProfilePage } from "./features/profile/PatientProfilePage";
 import { PatientLayout } from "./layouts/PatientLayout";
+import {
+  patientApiClient,
+  registerPatientHospitalIdProvider,
+  registerPatientUnauthorizedHandler,
+} from "./lib/api";
 import { PatientRouteGuard } from "./routes/PatientRouteGuard";
+
+const PATIENT_TENANT_ROLES = ["Patient"] as const;
+
+function PatientTenantWrapper({ children }: { children: ReactNode }) {
+  const isAuthenticated = useIsAuthenticated();
+  const { instance, accounts, inProgress } = useMsal();
+  const queryClient = useQueryClient();
+  const activeHospitalIdRef = useRef<number | null>(null);
+
+  const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
+  const isMsalBusy = inProgress !== InteractionStatus.None;
+
+  useEffect(() => {
+    registerPatientHospitalIdProvider?.(() => activeHospitalIdRef.current);
+    registerPatientUnauthorizedHandler?.(() => {
+      activeHospitalIdRef.current = null;
+      // Preserve patient-identity-me error state for onboarding flow while clearing cached clinical/profile data.
+      queryClient.removeQueries({ queryKey: ["patient-profile"] });
+      queryClient.removeQueries({ queryKey: ["patient-consents"] });
+    });
+    return () => {
+      registerPatientHospitalIdProvider?.(null);
+      registerPatientUnauthorizedHandler?.(null);
+      activeHospitalIdRef.current = null;
+    };
+  }, [queryClient]);
+
+  const identityQuery = useQuery({
+    queryKey: [
+      "patient-identity-me",
+      activeAccount?.homeAccountId ?? activeAccount?.username ?? "none",
+    ],
+    queryFn: () => patientApiClient.getCurrentPrincipal(),
+    enabled: isAuthenticated && !isMsalBusy,
+    retry: false,
+  });
+
+  const handleActiveHospitalChange = useCallback((hospitalId: number | null) => {
+    activeHospitalIdRef.current = hospitalId;
+  }, []);
+
+  const handleHospitalSwitch = useCallback(
+    (nextHospitalId: number | null, prevHospitalId: number | null) => {
+      activeHospitalIdRef.current = nextHospitalId;
+      void queryClient.cancelQueries({ queryKey: ["patient-appointments"] });
+      void queryClient.cancelQueries({ queryKey: ["patient-prescriptions"] });
+      void queryClient.cancelQueries({ queryKey: ["patient-documents"] });
+      if (prevHospitalId !== null) {
+        queryClient.removeQueries({ queryKey: ["patient-appointments", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["patient-prescriptions", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["patient-documents", prevHospitalId] });
+      }
+    },
+    [queryClient],
+  );
+
+  return (
+    <TenantProvider
+      principal={identityQuery.data ?? null}
+      allowedRoles={PATIENT_TENANT_ROLES}
+      onActiveHospitalChange={handleActiveHospitalChange}
+      onHospitalSwitch={handleHospitalSwitch}
+    >
+      {children}
+    </TenantProvider>
+  );
+}
 
 function createQueryClient() {
   return new QueryClient({
@@ -31,7 +104,8 @@ export function App({ msal = msalInstance }: AppProps) {
   return (
     <MsalProvider instance={msal}>
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
+        <PatientTenantWrapper>
+          <BrowserRouter>
           <Routes>
             <Route element={<PatientLayout />}>
               <Route path="/" element={<PatientOverviewPage />} />
@@ -95,6 +169,7 @@ export function App({ msal = msalInstance }: AppProps) {
             </Route>
           </Routes>
         </BrowserRouter>
+        </PatientTenantWrapper>
       </QueryClientProvider>
     </MsalProvider>
   );

@@ -6,7 +6,16 @@ Owns: Appointment, WaitingListEntry (2 tables, 14 columns).
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, desc, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    desc,
+    text,
+)
 from sqlalchemy.dialects.mssql import DATE, DATETIME2, NVARCHAR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -81,6 +90,12 @@ class Appointment(Base):
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
     )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
 
     # Relationships (zero cascade deletes)
     patient: Mapped["Patient"] = relationship(
@@ -148,6 +163,12 @@ class WaitingListEntry(Base):
         DATETIME2(precision=3),
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
     )
 
     patient: Mapped["Patient"] = relationship(

@@ -44,6 +44,8 @@ vi.mock("@azure/msal-react", () => ({
 }));
 
 vi.mock("../../lib/api", () => ({
+  registerPatientHospitalIdProvider: vi.fn(),
+  registerPatientUnauthorizedHandler: vi.fn(),
   patientApiClient: apiMocks,
 }));
 

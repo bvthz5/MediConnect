@@ -9,8 +9,9 @@ Enforces strict safety invariants:
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import quote_plus
+from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EnvironmentName = Literal["local", "development", "test", "staging", "production"]
@@ -59,6 +60,7 @@ class Settings(BaseSettings):
     db_encrypt: bool = True
     db_trust_server_certificate: bool = False
     db_always_encrypted: bool = False
+    db_rls_enabled: bool = False
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_timeout: int = 30
@@ -87,6 +89,10 @@ class Settings(BaseSettings):
     jwks_cache_ttl_seconds: int = 3600
 
     # Azure Services (Managed Identity in cloud; Azurite locally)
+    azure_client_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("AZURE_CLIENT_ID", "MANAGED_IDENTITY_CLIENT_ID"),
+    )
     azure_storage_account_url: str = ""
     azure_queue_account_url: str = ""
     azure_documents_container: str = "medical-documents"
@@ -111,6 +117,12 @@ class Settings(BaseSettings):
                 "AUTH_MODE=dev_mock is strictly prohibited unless ENVIRONMENT is "
                 "'local'/'development' AND DEV_AUTH_ALLOW_INSECURE_LOCAL=true."
             )
+
+        if self.azure_client_id:
+            try:
+                UUID(self.azure_client_id)
+            except ValueError as exc:
+                raise ValueError("AZURE_CLIENT_ID must be a valid UUID.") from exc
 
         if self.environment in ("staging", "production"):
             if self.db_auth_mode == "sql_password":

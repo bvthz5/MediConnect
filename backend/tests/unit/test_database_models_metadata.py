@@ -1,10 +1,10 @@
-"""Comprehensive metadata validation for all 27 Database Design v2.0 SQLAlchemy models.
+"""Comprehensive metadata validation for all 32 Database Design v2.0 + M1 SQLAlchemy models.
 
 Verifies without executing DDL against SQL Server:
-- Exactly 27 tables and 177 columns matching TABLE_MODEL_MAPPING.md
-- Exactly 37 foreign keys with ON DELETE NO ACTION and ON UPDATE NO ACTION
-- Exactly 17 explicit unique constraints and 26 CHECK constraints
-- All 14 secondary, filtered, and covering indexes from INDEX_MAPPING.md
+- Exactly 32 tables and 226 columns matching TABLE_MODEL_MAPPING.md + M1 additive schema
+- Exactly 46 foreign keys with ON DELETE NO ACTION and ON UPDATE NO ACTION
+- Exactly 23 explicit unique constraints and 28 CHECK constraints
+- All 16 secondary, filtered, and covering indexes
 - Native SQL Server types, IDENTITY PKs, and AppointmentSlot.RowVersion ROWVERSION semantics
 - Zero ORM cascade deletes across all relationships
 """
@@ -28,7 +28,46 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
     ],
     "Role": ["RoleID", "RoleName", "Description"],
     "UserRole": ["UserRoleID", "UserID", "RoleID", "AssignedAt", "IsActive"],
-    "Department": ["DepartmentID", "DepartmentName", "Description", "IsActive"],
+    "Hospital": [
+        "HospitalID",
+        "HospitalCode",
+        "HospitalName",
+        "RegistrationNumber",
+        "HospitalStatus",
+        "CreatedAt",
+        "UpdatedAt",
+    ],
+    "HospitalMembership": [
+        "MembershipID",
+        "HospitalID",
+        "UserID",
+        "RoleID",
+        "IsActive",
+        "CreatedAt",
+    ],
+    "HospitalDoctor": [
+        "HospitalDoctorID",
+        "HospitalID",
+        "DoctorID",
+        "DoctorStatus",
+        "IsOnlineEnabled",
+        "JoinedAt",
+    ],
+    "HospitalPatient": [
+        "HospitalPatientID",
+        "HospitalID",
+        "PatientID",
+        "MedicalRecordNumber",
+        "IsActive",
+        "EnrolledAt",
+    ],
+    "HospitalSpecialization": [
+        "HospitalSpecializationID",
+        "HospitalID",
+        "SpecializationID",
+        "IsActive",
+    ],
+    "Department": ["DepartmentID", "DepartmentName", "Description", "IsActive", "HospitalID"],
     "Specialization": ["SpecializationID", "SpecializationName", "IsActive"],
     "HospitalConfiguration": [
         "ConfigID",
@@ -36,6 +75,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "ConfigValue",
         "Description",
         "UpdatedAt",
+        "HospitalID",
     ],
     "Doctor": [
         "DoctorID",
@@ -49,7 +89,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "ActivatedAt",
         "CreatedAt",
     ],
-    "DoctorDepartment": ["DoctorDepartmentID", "DoctorID", "DepartmentID"],
+    "DoctorDepartment": ["DoctorDepartmentID", "DoctorID", "DepartmentID", "HospitalID"],
     "DoctorSpecialization": ["DoctorSpecializationID", "DoctorID", "SpecializationID"],
     "Patient": [
         "PatientID",
@@ -70,6 +110,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "PolicyVersion",
         "IsGranted",
         "RecordedAt",
+        "HospitalID",
     ],
     "DoctorWorkingHour": [
         "WorkingHourID",
@@ -78,9 +119,18 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "StartTime",
         "EndTime",
         "IsActive",
+        "HospitalID",
     ],
-    "HospitalHoliday": ["HolidayID", "HolidayDate", "HolidayName", "IsActive"],
-    "DoctorLeave": ["LeaveID", "DoctorID", "StartDate", "EndDate", "LeaveReason", "IsActive"],
+    "HospitalHoliday": ["HolidayID", "HolidayDate", "HolidayName", "IsActive", "HospitalID"],
+    "DoctorLeave": [
+        "LeaveID",
+        "DoctorID",
+        "StartDate",
+        "EndDate",
+        "LeaveReason",
+        "IsActive",
+        "HospitalID",
+    ],
     "AppointmentSlot": [
         "SlotID",
         "DoctorID",
@@ -89,6 +139,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "SlotStatus",
         "RowVersion",
         "CreatedAt",
+        "HospitalID",
     ],
     "Appointment": [
         "AppointmentID",
@@ -99,6 +150,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "AppointmentStatus",
         "CreatedAt",
         "UpdatedAt",
+        "HospitalID",
     ],
     "WaitingListEntry": [
         "WaitingListID",
@@ -107,6 +159,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "PreferredDate",
         "EntryStatus",
         "CreatedAt",
+        "HospitalID",
     ],
     "Consultation": [
         "ConsultationID",
@@ -117,6 +170,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "CompletedAt",
         "ConsultationStatus",
         "CreatedAt",
+        "HospitalID",
     ],
     "ConsultationNote": [
         "NoteID",
@@ -125,6 +179,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "NoteText",
         "VersionNo",
         "CreatedAt",
+        "HospitalID",
     ],
     "Prescription": [
         "PrescriptionID",
@@ -136,6 +191,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "PrescriptionStatus",
         "SupersedesPrescriptionID",
         "PdfBlobKey",
+        "HospitalID",
     ],
     "PrescriptionItem": [
         "PrescriptionItemID",
@@ -146,6 +202,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "Duration",
         "Instructions",
         "DisplayOrder",
+        "HospitalID",
     ],
     "TelehealthSession": [
         "TelehealthSessionID",
@@ -156,6 +213,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "StartedAt",
         "EndedAt",
         "CreatedAt",
+        "HospitalID",
     ],
     "MedicalDocument": [
         "MedicalDocumentID",
@@ -168,6 +226,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "ContentType",
         "UploadedAt",
         "IsReleased",
+        "HospitalID",
     ],
     "Notification": [
         "NotificationID",
@@ -178,6 +237,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "ScheduledAt",
         "NotificationStatus",
         "CreatedAt",
+        "HospitalID",
     ],
     "NotificationDelivery": [
         "DeliveryID",
@@ -187,6 +247,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "AttemptedAt",
         "DeliveryStatus",
         "FailureCode",
+        "HospitalID",
     ],
     "PatientRecordAccessLog": [
         "AccessLogID",
@@ -198,6 +259,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "AccessAction",
         "SourceIPAddress",
         "AccessedAt",
+        "HospitalID",
     ],
     "AuditEvent": [
         "AuditEventID",
@@ -208,10 +270,13 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "EventSummary",
         "OccurredAt",
         "CorrelationID",
+        "HospitalID",
     ],
 }
 
 EXPECTED_INDEXES = {
+    "IX_HospitalMembership_UserID_IsActive",
+    "UX_HospitalPatient_HospitalID_MedicalRecordNumber",
     "UX_Appointment_ActiveSlot",
     "UX_AppointmentSlot_Doctor_StartAt",
     "IX_Doctor_Status",
@@ -229,6 +294,35 @@ EXPECTED_INDEXES = {
 }
 
 EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
+    ("HospitalMembership", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalMembership", "UserID", "UserAccount", "UserID"),
+    ("HospitalMembership", "RoleID", "Role", "RoleID"),
+    ("HospitalDoctor", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalDoctor", "DoctorID", "Doctor", "DoctorID"),
+    ("HospitalPatient", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalPatient", "PatientID", "Patient", "PatientID"),
+    ("HospitalSpecialization", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalSpecialization", "SpecializationID", "Specialization", "SpecializationID"),
+    ("Department", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalConfiguration", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalHoliday", "HospitalID", "Hospital", "HospitalID"),
+    ("DoctorWorkingHour", "HospitalID", "Hospital", "HospitalID"),
+    ("DoctorLeave", "HospitalID", "Hospital", "HospitalID"),
+    ("AppointmentSlot", "HospitalID", "Hospital", "HospitalID"),
+    ("WaitingListEntry", "HospitalID", "Hospital", "HospitalID"),
+    ("DoctorDepartment", "HospitalID", "Hospital", "HospitalID"),
+    ("Appointment", "HospitalID", "Hospital", "HospitalID"),
+    ("Consultation", "HospitalID", "Hospital", "HospitalID"),
+    ("TelehealthSession", "HospitalID", "Hospital", "HospitalID"),
+    ("Notification", "HospitalID", "Hospital", "HospitalID"),
+    ("ConsultationNote", "HospitalID", "Hospital", "HospitalID"),
+    ("Prescription", "HospitalID", "Hospital", "HospitalID"),
+    ("MedicalDocument", "HospitalID", "Hospital", "HospitalID"),
+    ("NotificationDelivery", "HospitalID", "Hospital", "HospitalID"),
+    ("PrescriptionItem", "HospitalID", "Hospital", "HospitalID"),
+    ("PatientConsent", "HospitalID", "Hospital", "HospitalID"),
+    ("PatientRecordAccessLog", "HospitalID", "Hospital", "HospitalID"),
+    ("AuditEvent", "HospitalID", "Hospital", "HospitalID"),
     ("DoctorDepartment", "DoctorID", "Doctor", "DoctorID"),
     ("DoctorDepartment", "DepartmentID", "Department", "DepartmentID"),
     ("DoctorSpecialization", "DoctorID", "Doctor", "DoctorID"),
@@ -269,23 +363,23 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
 }
 
 
-def test_registry_exports_all_27_models() -> None:
-    assert len(registry.__all__) == 27
+def test_registry_exports_all_32_models() -> None:
+    assert len(registry.__all__) == 32
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
-def test_exact_27_tables_and_177_columns() -> None:
+def test_exact_32_tables_and_226_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 27
+    assert len(tables) == 32
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 177
+    assert total_columns == 226
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
         assert actual_cols == expected_cols, f"Column mismatch on {table_name}"
 
 
-def test_exact_37_foreign_keys_all_no_action() -> None:
+def test_exact_66_foreign_keys_all_no_action() -> None:
     actual_fks: set[tuple[str, str, str, str]] = set()
     for table_name, table in Base.metadata.tables.items():
         for fk in table.foreign_keys:
@@ -299,11 +393,11 @@ def test_exact_37_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 37
+    assert len(actual_fks) == 66
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
-def test_exact_17_unique_constraints_and_26_check_constraints() -> None:
+def test_exact_23_unique_constraints_and_28_check_constraints() -> None:
     unique_constraints: list[str] = []
     check_constraints: list[str] = []
 
@@ -316,11 +410,11 @@ def test_exact_17_unique_constraints_and_26_check_constraints() -> None:
                 assert constraint.name is not None
                 check_constraints.append(str(constraint.name))
 
-    assert len(unique_constraints) == 17
-    assert len(check_constraints) == 26
+    assert len(unique_constraints) == 23
+    assert len(check_constraints) == 28
 
 
-def test_exact_14_secondary_filtered_and_covering_indexes() -> None:
+def test_exact_16_secondary_filtered_and_covering_indexes() -> None:
     dialect = mssql.dialect()
     actual_indexes: dict[str, object] = {}
     for table in Base.metadata.tables.values():
@@ -394,6 +488,11 @@ def test_no_orm_cascade_deletes_configured() -> None:
         registry.UserAccount,
         registry.Role,
         registry.UserRole,
+        registry.Hospital,
+        registry.HospitalMembership,
+        registry.HospitalDoctor,
+        registry.HospitalPatient,
+        registry.HospitalSpecialization,
         registry.Department,
         registry.Specialization,
         registry.HospitalConfiguration,

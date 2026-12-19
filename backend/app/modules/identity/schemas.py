@@ -5,9 +5,21 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.shared.constants.roles import RoleName
-from app.shared.constants.statuses import AccountStatus, IdentityProvider
+from app.shared.constants.statuses import AccountStatus, HospitalStatus, IdentityProvider
 
 PRIVACY_NOTICE_POLICY_VERSION = "1.0"
+
+
+@dataclass(frozen=True, slots=True)
+class HospitalMembershipRecord:
+    """Verified active hospital membership projection for an authenticated principal."""
+
+    hospital_id: int
+    hospital_code: str
+    hospital_name: str
+    hospital_status: HospitalStatus
+    role: RoleName
+    is_active: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,12 +36,24 @@ class AuthenticatedPrincipal:
     mfa_verified: bool
     patient_id: int | None = None
     doctor_id: int | None = None
+    hospital_memberships: tuple[HospitalMembershipRecord, ...] = ()
 
     def has_role(self, role: RoleName) -> bool:
         return role in self.roles
 
     def has_any_role(self, allowed_roles: set[RoleName] | frozenset[RoleName]) -> bool:
         return bool(self.roles & allowed_roles)
+
+
+class HospitalMembershipSummary(BaseModel):
+    """Authorized active hospital membership summary returned by /api/v1/identity/me."""
+
+    hospital_id: int
+    hospital_code: str
+    hospital_name: str
+    hospital_status: HospitalStatus
+    role: RoleName
+    is_active: bool
 
 
 class CurrentPrincipalResponse(BaseModel):
@@ -45,6 +69,7 @@ class CurrentPrincipalResponse(BaseModel):
     mfa_verified: bool
     patient_id: int | None = None
     doctor_id: int | None = None
+    hospital_memberships: list[HospitalMembershipSummary] = Field(default_factory=list)
 
 
 class PatientRegistrationRequest(BaseModel):

@@ -22,6 +22,7 @@ from app.core.logging import configure_logging, get_logger
 from app.database import models as _registered_models  # noqa: F401
 from app.database.connection import dispose_engine
 from app.database.health import check_database_health
+from app.shared.constants.headers import HOSPITAL_ID_HEADER
 from app.shared.middleware.correlation_id import CorrelationIdMiddleware
 from app.shared.middleware.security_headers import SecurityHeadersMiddleware
 from app.shared.utilities.datetime_utils import utc_now
@@ -83,7 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=cfg.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Correlation-ID"],
+        allow_headers=["Authorization", "Content-Type", "X-Correlation-ID", HOSPITAL_ID_HEADER],
         expose_headers=["X-Correlation-ID"],
     )
     application.add_middleware(SecurityHeadersMiddleware)

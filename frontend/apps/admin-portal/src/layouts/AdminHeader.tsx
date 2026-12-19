@@ -1,3 +1,4 @@
+import { HospitalSelector } from "@mediconnect/ui";
 import { useEffect, useRef, useState } from "react";
 import { AdminIcon } from "../components/AdminIcon";
 import { getInitials } from "../lib/initials";
@@ -6,6 +7,7 @@ export interface AdminHeaderProps {
   pageTitle: string;
   pageDescription?: string;
   displayName: string | null;
+  roles: readonly string[];
   mfaVerified: boolean;
   onOpenMobileMenu: () => void;
   onSignOut: () => void;
@@ -15,13 +17,15 @@ export function AdminHeader({
   pageTitle,
   pageDescription,
   displayName,
+  roles,
   mfaVerified,
   onOpenMobileMenu,
   onSignOut,
 }: AdminHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
-  const name = displayName ?? "Hospital Admin";
+  const name = displayName ?? "Administrator";
+  const roleLabel = roles.length > 0 ? roles.join(", ") : "Unassigned";
 
   useEffect(() => {
     if (!menuOpen) {
@@ -75,6 +79,7 @@ export function AdminHeader({
             }
           }}
         >
+          <HospitalSelector className="hidden sm:inline-flex" />
           {mfaVerified && (
             <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 sm:inline-flex">
               <AdminIcon name="shieldCheck" className="h-3.5 w-3.5" />
@@ -113,7 +118,9 @@ export function AdminHeader({
             >
               <div className="border-b border-[#EEF2F7] px-3 pb-3 pt-2">
                 <p className="truncate text-xs font-semibold text-[#14213D]">{name}</p>
-                <p className="mt-0.5 text-[11px] text-[#64748B]">Role: Admin · Workforce Entra ID</p>
+                <p className="mt-0.5 text-[11px] text-[#64748B]">
+                  Role: {roleLabel} · Workforce Entra ID
+                </p>
                 {mfaVerified && (
                   <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
                     <AdminIcon name="shieldCheck" className="h-3 w-3" />

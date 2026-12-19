@@ -1,4 +1,4 @@
-import { useIsAuthenticated } from "@azure/msal-react";
+import { useIsAuthenticated, useMsal } from "@azure/msal-react";
 import { ApiRequestError } from "@mediconnect/api-client";
 import { StatePanel, StatusBadge, SurfaceCard } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,7 +7,13 @@ import { patientApiClient } from "../../lib/api";
 
 export function PatientOverviewPage() {
   const isAuthenticated = useIsAuthenticated();
+  const { instance, accounts } = useMsal();
   const queryClient = useQueryClient();
+  const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
+  const identityQueryKey = [
+    "patient-identity-me",
+    activeAccount?.homeAccountId ?? activeAccount?.username ?? "none",
+  ] as const;
 
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -23,7 +29,7 @@ export function PatientOverviewPage() {
   });
 
   const principalQuery = useQuery({
-    queryKey: ["identity-me"],
+    queryKey: identityQueryKey,
     queryFn: () => patientApiClient.getCurrentPrincipal(),
     enabled: isAuthenticated,
     retry: false,
@@ -40,7 +46,7 @@ export function PatientOverviewPage() {
       }),
     onSuccess: () => {
       setFormError(null);
-      void queryClient.invalidateQueries({ queryKey: ["identity-me"] });
+      void queryClient.invalidateQueries({ queryKey: identityQueryKey });
     },
     onError: (err) => {
       setFormError(

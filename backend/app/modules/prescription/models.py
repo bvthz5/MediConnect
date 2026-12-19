@@ -82,6 +82,12 @@ class Prescription(Base):
         nullable=True,
     )
     pdf_blob_key: Mapped[str | None] = mapped_column("PdfBlobKey", NVARCHAR(512), nullable=True)
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
 
     # Relationships (zero cascade deletes)
     consultation: Mapped["Consultation"] = relationship(
@@ -130,6 +136,12 @@ class PrescriptionItem(Base):
     duration: Mapped[str | None] = mapped_column("Duration", NVARCHAR(100), nullable=True)
     instructions: Mapped[str | None] = mapped_column("Instructions", NVARCHAR(500), nullable=True)
     display_order: Mapped[int] = mapped_column("DisplayOrder", Integer, nullable=False)
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
 
     prescription: Mapped["Prescription"] = relationship(
         "Prescription", back_populates="items", passive_deletes=True

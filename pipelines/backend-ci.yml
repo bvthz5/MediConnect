@@ -30,7 +30,7 @@ steps:
     displayName: Install uv
 
   - script: |
-      uv sync --extra dev
+      uv sync --frozen --extra dev
       uv run ruff check app tests migrations
       uv run ruff format --check app tests migrations
       uv run mypy app
@@ -38,12 +38,20 @@ steps:
     workingDirectory: backend
     displayName: Lint, typecheck, and test FastAPI backend
 
+  - script: uv run --with pip-audit pip-audit --desc
+    workingDirectory: backend
+    displayName: Run Python dependency vulnerability scan (pip-audit)
+
   - script: |
-      uv sync --extra dev
+      uv sync --frozen --extra dev
       uv run ruff check .
       uv run pytest --junitxml=test-results/functions-pytest.xml
     workingDirectory: functions
     displayName: Lint and test Azure Functions workers
+
+  - script: uv run --with pip-audit pip-audit --desc
+    workingDirectory: functions
+    displayName: Run Functions dependency vulnerability scan (pip-audit)
 
   - task: PublishTestResults@2
     condition: always()

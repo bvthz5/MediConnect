@@ -5,7 +5,7 @@ import type {
   HospitalConfigurationResponse,
   HospitalConfigurationUpsertRequest,
 } from "@mediconnect/shared-types";
-import { StatePanel, StatusBadge } from "@mediconnect/ui";
+import { StatePanel, StatusBadge, useTenantContext } from "@mediconnect/ui";
 import {
   hospitalConfigurationFormSchema,
   type HospitalConfigurationFormValues,
@@ -13,6 +13,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useForm, type Path } from "react-hook-form";
+import { useAdminAuth } from "../../auth/AdminAuthContext";
 import { adminApiClient } from "../../lib/api";
 import {
   ConfigurationStatusCard,
@@ -139,6 +140,13 @@ function ConfigurationSkeleton() {
 
 export function HospitalConfigurationPage() {
   const queryClient = useQueryClient();
+  const { principal } = useAdminAuth();
+  const { selectedHospitalId } = useTenantContext();
+  const configQueryKey = [
+    "hospital-configuration",
+    selectedHospitalId,
+    principal?.subject_id ?? "none",
+  ] as const;
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -148,8 +156,9 @@ export function HospitalConfigurationPage() {
   const [confirmAction, setConfirmAction] = useState<"activate" | "deactivate" | null>(null);
 
   const configQuery = useQuery({
-    queryKey: ["hospital-configuration"],
+    queryKey: configQueryKey,
     queryFn: () => adminApiClient.getHospitalConfiguration(),
+    enabled: selectedHospitalId !== null,
     retry: false,
   });
 
@@ -185,7 +194,7 @@ export function HospitalConfigurationPage() {
     mutationFn: (payload: HospitalConfigurationUpsertRequest) =>
       adminApiClient.upsertHospitalConfiguration(payload),
     onSuccess: (updated) => {
-      queryClient.setQueryData(["hospital-configuration"], updated);
+      queryClient.setQueryData(configQueryKey, updated);
       reset(toFormValues(updated));
       setSaveError(null);
       setStatusError(null);
@@ -243,7 +252,7 @@ export function HospitalConfigurationPage() {
   const activateMutation = useMutation({
     mutationFn: () => adminApiClient.activateHospitalConfiguration(),
     onSuccess: (updated) => {
-      queryClient.setQueryData(["hospital-configuration"], updated);
+      queryClient.setQueryData(configQueryKey, updated);
       setStatusError(null);
       setSaveError(null);
       setConfirmAction(null);
@@ -261,7 +270,7 @@ export function HospitalConfigurationPage() {
   const deactivateMutation = useMutation({
     mutationFn: () => adminApiClient.deactivateHospitalConfiguration(),
     onSuccess: (updated) => {
-      queryClient.setQueryData(["hospital-configuration"], updated);
+      queryClient.setQueryData(configQueryKey, updated);
       setStatusError(null);
       setSaveError(null);
       setConfirmAction(null);

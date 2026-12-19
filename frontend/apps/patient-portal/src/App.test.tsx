@@ -23,6 +23,7 @@ const apiMocks = vi.hoisted(() => ({
   }),
   getCurrentPrincipal: vi.fn(),
   registerPatient: vi.fn(),
+  hospitalIdProvider: null as (() => number | null) | null,
 }));
 
 vi.mock("@azure/msal-react", () => ({
@@ -40,6 +41,10 @@ vi.mock("@azure/msal-react", () => ({
 }));
 
 vi.mock("./lib/api", () => ({
+  registerPatientHospitalIdProvider: (provider: (() => number | null) | null) => {
+    apiMocks.hospitalIdProvider = provider;
+  },
+  registerPatientUnauthorizedHandler: vi.fn(),
   patientApiClient: apiMocks,
 }));
 
@@ -80,8 +85,8 @@ describe("Patient Portal App", () => {
     msalAuthState.accounts = [{ name: "Synthetic Patient", username: "pat-001@mediconnect.local" }];
     rerender(<App />);
 
-    expect(screen.getByRole("button", { name: "Sign Out" })).toBeInTheDocument();
-    expect(screen.getByText("Appointments & Waiting List")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Sign Out" })).toBeInTheDocument();
+    expect(await screen.findByText("Appointments & Waiting List")).toBeInTheDocument();
   });
 
   it("shows onboarding form on 401 unprovisioned response and provisions patient on submit", async () => {
@@ -143,5 +148,83 @@ describe("Patient Portal App", () => {
     });
 
     expect(await screen.findByText(/Patient Identity Provisioned \(Asha Nair\)/i)).toBeInTheDocument();
+  });
+
+  it("rejects non-Patient roles and inactive Patient accounts in PatientRouteGuard", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [{ name: "Staff User", username: "staff@hospital.local" }];
+    window.history.pushState({}, "", "/appointments");
+
+    apiMocks.getCurrentPrincipal.mockResolvedValueOnce({
+      subject_id: "doc-001",
+      identity_provider: "EntraID",
+      roles: ["Doctor"],
+      email: "doc@hospital.local",
+      display_name: "Dr. Staff",
+      account_status: "Active",
+      mfa_verified: true,
+    });
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("Patient Access Required")).toBeInTheDocument();
+    unmount();
+
+    apiMocks.getCurrentPrincipal.mockResolvedValueOnce({
+      subject_id: "pat-disabled",
+      identity_provider: "EntraExternalID",
+      roles: ["Patient"],
+      email: "pat@mediconnect.local",
+      display_name: "Disabled Patient",
+      account_status: "Disabled",
+      mfa_verified: false,
+      patient_id: 99,
+    });
+    render(<App />);
+    expect(await screen.findByText("Patient Account Inactive")).toBeInTheDocument();
+  });
+
+  it("switches patient hospital context cleanly without blocking global self-service overview", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [{ name: "Multi Patient", username: "multi-pat@mediconnect.local" }];
+    window.history.pushState({}, "", "/");
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      user_id: 25,
+      patient_id: 300,
+      subject_id: "pat-multi",
+      identity_provider: "EntraExternalID",
+      roles: ["Patient"],
+      email: "multi-pat@mediconnect.local",
+      display_name: "Multi Patient",
+      account_status: "Active",
+      mfa_verified: false,
+      hospital_memberships: [
+        {
+          hospital_id: 1,
+          hospital_code: "HOSP_A",
+          hospital_name: "Hospital A",
+          hospital_status: "Active",
+          role: "Patient",
+          is_active: true,
+        },
+        {
+          hospital_id: 2,
+          hospital_code: "HOSP_B",
+          hospital_name: "Hospital B",
+          hospital_status: "Active",
+          role: "Patient",
+          is_active: true,
+        },
+      ],
+    });
+
+    render(<App />);
+    expect(await screen.findByText(/Patient Identity Provisioned \(Multi Patient\)/i)).toBeInTheDocument();
+    const selector = await screen.findByLabelText("Active Hospital");
+    expect(apiMocks.hospitalIdProvider?.()).toBeNull();
+
+    fireEvent.change(selector, { target: { value: "1" } });
+    await waitFor(() => expect(apiMocks.hospitalIdProvider?.()).toBe(1));
+
+    fireEvent.change(selector, { target: { value: "2" } });
+    await waitFor(() => expect(apiMocks.hospitalIdProvider?.()).toBe(2));
   });
 });

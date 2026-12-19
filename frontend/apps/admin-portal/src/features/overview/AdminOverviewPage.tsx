@@ -1,6 +1,6 @@
 import { ApiRequestError } from "@mediconnect/api-client";
 import type { AdminDashboardResponse } from "@mediconnect/shared-types";
-import { StatePanel } from "@mediconnect/ui";
+import { StatePanel, useTenantContext } from "@mediconnect/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { AdminIconName } from "../../components/AdminIcon";
 import { useAdminAuth } from "../../auth/AdminAuthContext";
@@ -75,11 +75,13 @@ function buildKpiCards(data: AdminDashboardResponse): KpiCardConfig[] {
 }
 
 export function AdminOverviewPage() {
-  const { principal, displayName } = useAdminAuth();
+  const { principal, displayName, isHospitalAdmin, isSuperAdmin } = useAdminAuth();
+  const { selectedHospitalId } = useTenantContext();
 
   const dashboardQuery = useQuery({
-    queryKey: ["admin-dashboard"],
+    queryKey: ["admin-dashboard", selectedHospitalId, principal?.subject_id ?? "none"],
     queryFn: () => adminApiClient.getAdminDashboard(),
+    enabled: isHospitalAdmin && selectedHospitalId !== null,
     retry: false,
   });
 
@@ -135,6 +137,19 @@ export function AdminOverviewPage() {
       delayMs={360}
     />
   );
+
+  if (isSuperAdmin && !isHospitalAdmin) {
+    return (
+      <div className="space-y-6">
+        <StatePanel
+          variant="empty"
+          title="Platform SuperAdmin Workspace (Pre-M2)"
+          description="Your SuperAdmin identity and MFA are verified by FastAPI. Hospital operational dashboards require a HospitalAdmin role, and SuperAdmin does not hold direct clinical-record access. Platform hospital management features will activate after M2."
+        />
+        {connectivity}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

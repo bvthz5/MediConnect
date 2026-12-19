@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 import app.database.models  # noqa: F401
 from app.core.exceptions import ConflictError
 from app.modules.audit.models import AuditEvent
+from app.modules.hospital.context import validate_hospital_id_value
 from app.modules.hospital.models import HospitalConfiguration
 from app.modules.hospital.registry import (
     ALLOWED_CONFIG_KEYS,
@@ -31,16 +32,20 @@ class HospitalConfigurationEntryRecord:
     config_value: str
     description: str | None
     updated_at: datetime
+    hospital_id: int | None = None
 
 
 class HospitalRepositoryProtocol(Protocol):
     """Port for transactional dbo.HospitalConfiguration persistence with AuditEvent logging."""
 
-    def get_canonical_entries(self) -> list[HospitalConfigurationEntryRecord]: ...
+    def get_canonical_entries(
+        self, *, hospital_id: int
+    ) -> list[HospitalConfigurationEntryRecord]: ...
 
     def upsert_canonical_entries(
         self,
         *,
+        hospital_id: int,
         entries: dict[str, str],
         optional_keys_to_delete: tuple[str, ...],
         actor_user_id: int | None,
@@ -52,6 +57,7 @@ class HospitalRepositoryProtocol(Protocol):
     def set_activation_status(
         self,
         *,
+        hospital_id: int,
         is_active: bool,
         actor_user_id: int | None,
         correlation_id: str | None = None,
@@ -74,6 +80,7 @@ def _to_record(row: HospitalConfiguration) -> HospitalConfigurationEntryRecord:
         config_value=row.config_value,
         description=row.description,
         updated_at=row.updated_at,
+        hospital_id=row.hospital_id,
     )
 
 
@@ -83,11 +90,15 @@ class SqlHospitalRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def get_canonical_entries(self) -> list[HospitalConfigurationEntryRecord]:
+    def get_canonical_entries(self, *, hospital_id: int) -> list[HospitalConfigurationEntryRecord]:
+        scoped_hospital_id = validate_hospital_id_value(hospital_id)
         rows = (
             self._session.execute(
                 select(HospitalConfiguration)
-                .where(HospitalConfiguration.config_key.in_(ALLOWED_CONFIG_KEYS))
+                .where(
+                    HospitalConfiguration.hospital_id == scoped_hospital_id,
+                    HospitalConfiguration.config_key.in_(ALLOWED_CONFIG_KEYS),
+                )
                 .order_by(HospitalConfiguration.config_key.asc())
             )
             .scalars()
@@ -98,6 +109,7 @@ class SqlHospitalRepository:
     def upsert_canonical_entries(
         self,
         *,
+        hospital_id: int,
         entries: dict[str, str],
         optional_keys_to_delete: tuple[str, ...],
         actor_user_id: int | None,
@@ -105,6 +117,7 @@ class SqlHospitalRepository:
         event_summary: str,
         correlation_id: str | None = None,
     ) -> list[HospitalConfigurationEntryRecord]:
+        scoped_hospital_id = validate_hospital_id_value(hospital_id)
         validate_canonical_key_set(list(entries.keys()) + list(optional_keys_to_delete))
         now = utc_now().replace(tzinfo=None)
         corr_uuid = _parse_correlation_uuid(correlation_id)
@@ -113,7 +126,10 @@ class SqlHospitalRepository:
             existing_rows = (
                 self._session.execute(
                     select(HospitalConfiguration)
-                    .where(HospitalConfiguration.config_key.in_(ALLOWED_CONFIG_KEYS))
+                    .where(
+                        HospitalConfiguration.hospital_id == scoped_hospital_id,
+                        HospitalConfiguration.config_key.in_(ALLOWED_CONFIG_KEYS),
+                    )
                     .with_for_update()
                 )
                 .scalars()
@@ -135,6 +151,7 @@ class SqlHospitalRepository:
                             config_value=value,
                             description=spec.description,
                             updated_at=now,
+                            hospital_id=scoped_hospital_id,
                         )
                     )
 
@@ -142,7 +159,8 @@ class SqlHospitalRepository:
                 if opt_key in by_key:
                     self._session.execute(
                         delete(HospitalConfiguration).where(
-                            HospitalConfiguration.config_key == opt_key
+                            HospitalConfiguration.hospital_id == scoped_hospital_id,
+                            HospitalConfiguration.config_key == opt_key,
                         )
                     )
 
@@ -154,6 +172,7 @@ class SqlHospitalRepository:
                     entity_id="hospital.configuration",
                     event_summary=event_summary[:500],
                     correlation_id=corr_uuid,
+                    hospital_id=scoped_hospital_id,
                 )
             )
             self._session.commit()
@@ -166,15 +185,17 @@ class SqlHospitalRepository:
             self._session.rollback()
             raise
 
-        return self.get_canonical_entries()
+        return self.get_canonical_entries(hospital_id=scoped_hospital_id)
 
     def set_activation_status(
         self,
         *,
+        hospital_id: int,
         is_active: bool,
         actor_user_id: int | None,
         correlation_id: str | None = None,
     ) -> list[HospitalConfigurationEntryRecord]:
+        scoped_hospital_id = validate_hospital_id_value(hospital_id)
         event_type = (
             "HospitalConfigurationActivated" if is_active else "HospitalConfigurationDeactivated"
         )
@@ -184,6 +205,7 @@ class SqlHospitalRepository:
             else "Administrator deactivated hospital configuration."
         )
         return self.upsert_canonical_entries(
+            hospital_id=scoped_hospital_id,
             entries={KEY_CONFIG_IS_ACTIVE: "true" if is_active else "false"},
             optional_keys_to_delete=(),
             actor_user_id=actor_user_id,

@@ -67,5 +67,6 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-01-01' = {
 output vnetId string = vnet.id
 output vnetName string = vnet.name
 output appGwSubnetId string = vnet.properties.subnets[0].id
+output appGwSubnetAddressPrefix string = appGwSubnetPrefix
 output appIntegrationSubnetId string = vnet.properties.subnets[1].id
 output privateEndpointsSubnetId string = vnet.properties.subnets[2].id

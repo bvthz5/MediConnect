@@ -1,5 +1,8 @@
 """Service layer for Patient Profile & Consent Management."""
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING, TypeVar
+
 from app.core.exceptions import AuthorizationError
 from app.modules.identity.schemas import AuthenticatedPrincipal
 from app.modules.patient.repository import (
@@ -16,6 +19,11 @@ from app.modules.patient.schemas import (
 )
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import IdentityProvider
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+_T = TypeVar("_T")
 
 
 def _require_owned_patient_id(principal: AuthenticatedPrincipal) -> int:
@@ -72,8 +80,27 @@ def _to_profile_response(rec: PatientProfileRecord) -> PatientProfileResponse:
 class PatientService:
     """Enforces patient ownership, append-only consent semantics, and audit logging."""
 
-    def __init__(self, repository: PatientRepositoryProtocol) -> None:
+    def __init__(
+        self,
+        repository: PatientRepositoryProtocol,
+        session: "Session | None" = None,
+        *,
+        manage_transactions: bool = True,
+    ) -> None:
         self._repository = repository
+        self._session = session
+        self._manage_transactions = manage_transactions
+
+    def _run_in_transaction(self, fn: Callable[[], _T]) -> _T:
+        try:
+            result = fn()
+        except Exception:
+            if self._manage_transactions and self._session is not None:
+                self._session.rollback()
+            raise
+        if self._manage_transactions and self._session is not None:
+            self._session.commit()
+        return result
 
     def get_my_profile(
         self,
@@ -82,11 +109,13 @@ class PatientService:
         source_ip: str,
     ) -> PatientProfileResponse:
         patient_id = _require_owned_patient_id(principal)
-        record = self._repository.get_profile_and_log_view(
-            patient_id=patient_id,
-            actor_user_id=principal.user_id,
-            actor_role=RoleName.PATIENT.value,
-            source_ip=source_ip,
+        record = self._run_in_transaction(
+            lambda: self._repository.get_profile_and_log_view(
+                patient_id=patient_id,
+                actor_user_id=principal.user_id,
+                actor_role=RoleName.PATIENT.value,
+                source_ip=source_ip,
+            )
         )
         return _to_profile_response(record)
 
@@ -103,13 +132,15 @@ class PatientService:
         for field_name in payload.model_fields_set:
             fields_to_update[field_name] = getattr(payload, field_name)
 
-        record = self._repository.update_profile_and_log(
-            patient_id=patient_id,
-            actor_user_id=principal.user_id,
-            actor_role=RoleName.PATIENT.value,
-            source_ip=source_ip,
-            correlation_id=correlation_id,
-            fields_to_update=fields_to_update,
+        record = self._run_in_transaction(
+            lambda: self._repository.update_profile_and_log(
+                patient_id=patient_id,
+                actor_user_id=principal.user_id,
+                actor_role=RoleName.PATIENT.value,
+                source_ip=source_ip,
+                correlation_id=correlation_id,
+                fields_to_update=fields_to_update,
+            )
         )
         return _to_profile_response(record)
 
@@ -120,11 +151,13 @@ class PatientService:
         source_ip: str,
     ) -> PatientConsentsResponse:
         patient_id = _require_owned_patient_id(principal)
-        records = self._repository.get_consents_and_log_view(
-            patient_id=patient_id,
-            actor_user_id=principal.user_id,
-            actor_role=RoleName.PATIENT.value,
-            source_ip=source_ip,
+        records = self._run_in_transaction(
+            lambda: self._repository.get_consents_and_log_view(
+                patient_id=patient_id,
+                actor_user_id=principal.user_id,
+                actor_role=RoleName.PATIENT.value,
+                source_ip=source_ip,
+            )
         )
         return _build_consents_response(patient_id=patient_id, records=records)
 
@@ -143,13 +176,15 @@ class PatientService:
         if payload.email_reminders_consent is not None:
             updates.append(("EmailReminders", payload.email_reminders_consent))
 
-        records = self._repository.append_consents_and_log(
-            patient_id=patient_id,
-            actor_user_id=principal.user_id,
-            actor_role=RoleName.PATIENT.value,
-            source_ip=source_ip,
-            correlation_id=correlation_id,
-            policy_version=payload.policy_version,
-            consent_updates=updates,
+        records = self._run_in_transaction(
+            lambda: self._repository.append_consents_and_log(
+                patient_id=patient_id,
+                actor_user_id=principal.user_id,
+                actor_role=RoleName.PATIENT.value,
+                source_ip=source_ip,
+                correlation_id=correlation_id,
+                policy_version=payload.policy_version,
+                consent_updates=updates,
+            )
         )
         return _build_consents_response(patient_id=patient_id, records=records)

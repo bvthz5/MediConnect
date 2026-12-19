@@ -95,7 +95,10 @@ class Role(Base):
 
     __tablename__ = "Role"
     __table_args__ = (
-        CheckConstraint("RoleName IN (N'Admin', N'Doctor', N'Patient')", name="RoleName"),
+        CheckConstraint(
+            "RoleName IN (N'SuperAdmin', N'HospitalAdmin', N'Doctor', N'Patient')",
+            name="RoleName",
+        ),
     )
 
     role_id: Mapped[int] = mapped_column(

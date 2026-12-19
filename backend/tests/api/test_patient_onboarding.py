@@ -89,7 +89,7 @@ def test_patient_registration_rejects_unauthenticated_and_staff_tokens(
 
     admin_resp = client.post(
         "/api/v1/identity/register/patient",
-        headers={"Authorization": "Bearer dev:admin:adm-001:mfa"},
+        headers={"Authorization": "Bearer dev:hospitaladmin:adm-001:mfa"},
         json=payload,
     )
     assert admin_resp.status_code == 403

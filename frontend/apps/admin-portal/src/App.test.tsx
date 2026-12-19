@@ -34,6 +34,7 @@ const apiMocks = vi.hoisted(() => ({
     last_updated_at: null,
   }),
   unauthorizedCallback: null as (() => void) | null,
+  hospitalIdProvider: null as (() => number | null) | null,
 }));
 
 vi.mock("@azure/msal-react", () => ({
@@ -54,6 +55,9 @@ vi.mock("./lib/api", () => ({
   registerAdminUnauthorizedHandler: (handler: (() => void) | null) => {
     apiMocks.unauthorizedCallback = handler;
   },
+  registerAdminHospitalIdProvider: (provider: (() => number | null) | null) => {
+    apiMocks.hospitalIdProvider = provider;
+  },
   adminApiClient: {
     getApiHealth: apiMocks.getApiHealth,
     getCurrentPrincipal: apiMocks.getCurrentPrincipal,
@@ -71,11 +75,21 @@ function mockAuthorizedAdmin() {
     user_id: 2,
     subject_id: "adm-001",
     identity_provider: "EntraID",
-    roles: ["Admin"],
+    roles: ["HospitalAdmin"],
     email: "admin@hospital.local",
     display_name: "MediConnect Admin",
     account_status: "Active",
     mfa_verified: true,
+    hospital_memberships: [
+      {
+        hospital_id: 1,
+        hospital_code: "MEDICONNECT_TEST",
+        hospital_name: "MediConnect Test Hospital",
+        hospital_status: "Active",
+        role: "HospitalAdmin",
+        is_active: true,
+      },
+    ],
   });
   apiMocks.getAdminDashboard.mockResolvedValue({
     generated_at_utc: "2026-12-16T12:00:00Z",
@@ -330,8 +344,46 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
       account_status: "Active",
       mfa_verified: false,
     });
+    const { unmount: unmountPat } = render(<App />);
+    expect(await screen.findByText("Administrator Access Required")).toBeInTheDocument();
+    unmountPat();
+
+    // Legacy "Admin" role must fail closed
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      subject_id: "adm-legacy",
+      identity_provider: "EntraID",
+      roles: ["Admin" as never],
+      email: "legacy@hospital.local",
+      display_name: "Legacy Admin",
+      account_status: "Active",
+      mfa_verified: true,
+    });
     render(<App />);
     expect(await screen.findByText("Administrator Access Required")).toBeInTheDocument();
+  });
+
+  it("authorizes MFA-verified SuperAdmin with distinct pre-M2 boundary without calling HospitalAdmin dashboard", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [
+      { homeAccountId: "sup-1", name: "Platform Super Admin", username: "super@mediconnect.local" },
+    ];
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      user_id: 4,
+      subject_id: "sup-001",
+      identity_provider: "EntraID",
+      roles: ["SuperAdmin"],
+      email: "super@mediconnect.local",
+      display_name: "Platform Super Admin",
+      account_status: "Active",
+      mfa_verified: true,
+    });
+
+    window.history.pushState({}, "", "/");
+    render(<App />);
+    expect(
+      await screen.findByText("Platform SuperAdmin Workspace (Pre-M2)"),
+    ).toBeInTheDocument();
+    expect(apiMocks.getAdminDashboard).not.toHaveBeenCalled();
   });
 
   it("rejects inactive accounts and missing MFA assurance", async () => {
@@ -516,6 +568,122 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
 
     fireEvent.pointerLeave(main);
     expect(main.style.getPropertyValue("--mc-spot-opacity")).toBe("0");
+  });
+
+  it("denies SuperAdmin access to hospital-scoped /configuration route", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [
+      { homeAccountId: "sup-1", name: "Super Admin", username: "super@mediconnect.local" },
+    ];
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      user_id: 1,
+      subject_id: "sup-001",
+      identity_provider: "EntraID",
+      roles: ["SuperAdmin"],
+      email: "super@mediconnect.local",
+      display_name: "Super Admin",
+      account_status: "Active",
+      mfa_verified: true,
+    });
+    window.history.pushState({}, "", "/configuration");
+
+    render(<App />);
+    expect(await screen.findByText("Hospital Administrator Access Required")).toBeInTheDocument();
+  });
+
+  it("prompts for explicit selection and isolates cache when HospitalAdmin switches between two hospitals", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [
+      { homeAccountId: "adm-multi", name: "Multi Admin", username: "multi@hospital.local" },
+    ];
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      user_id: 2,
+      subject_id: "adm-multi-001",
+      identity_provider: "EntraID",
+      roles: ["HospitalAdmin"],
+      email: "multi@hospital.local",
+      display_name: "Multi Admin",
+      account_status: "Active",
+      mfa_verified: true,
+      hospital_memberships: [
+        {
+          hospital_id: 1,
+          hospital_code: "HOSP_A",
+          hospital_name: "Hospital A",
+          hospital_status: "Active",
+          role: "HospitalAdmin",
+          is_active: true,
+        },
+        {
+          hospital_id: 2,
+          hospital_code: "HOSP_B",
+          hospital_name: "Hospital B",
+          hospital_status: "Active",
+          role: "HospitalAdmin",
+          is_active: true,
+        },
+      ],
+    });
+    apiMocks.getAdminDashboard.mockImplementation(async () => {
+      const hid = apiMocks.hospitalIdProvider?.();
+      return {
+        generated_at_utc: "2026-12-19T12:00:00Z",
+        kpis: {
+          total_doctors: hid === 2 ? 99 : 11,
+          active_doctors: hid === 2 ? 88 : 10,
+          total_departments: hid === 2 ? 8 : 3,
+          total_specializations: 4,
+          upcoming_appointments: 5,
+          todays_appointments: 2,
+        },
+        doctors_by_department: [],
+        appointment_trends: [],
+        operational_overview: {
+          pending_doctors: 1,
+          active_departments: 3,
+          active_specializations: 4,
+          total_slots: 12,
+          available_slots: 10,
+          reserved_slots: 2,
+          blocked_slots: 0,
+          waiting_list_entries: 0,
+        },
+      };
+    });
+
+    render(<App />);
+    const selector = await screen.findByLabelText("Active Hospital");
+    expect(apiMocks.hospitalIdProvider?.()).toBeNull();
+
+    fireEvent.change(selector, { target: { value: "1" } });
+    await waitFor(() => expect(apiMocks.hospitalIdProvider?.()).toBe(1));
+    expect(await screen.findByText("11")).toBeInTheDocument();
+
+    fireEvent.change(selector, { target: { value: "2" } });
+    await waitFor(() => expect(apiMocks.hospitalIdProvider?.()).toBe(2));
+    expect(await screen.findByText("99")).toBeInTheDocument();
+  });
+
+  it("denies hospital-scoped route when HospitalAdmin has no active hospital memberships", async () => {
+    msalAuthState.isAuthenticated = true;
+    msalAuthState.accounts = [
+      { homeAccountId: "adm-none", name: "No Hosp Admin", username: "none@hospital.local" },
+    ];
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      user_id: 3,
+      subject_id: "adm-none-001",
+      identity_provider: "EntraID",
+      roles: ["HospitalAdmin"],
+      email: "none@hospital.local",
+      display_name: "No Hosp Admin",
+      account_status: "Active",
+      mfa_verified: true,
+      hospital_memberships: [],
+    });
+    window.history.pushState({}, "", "/configuration");
+
+    render(<App />);
+    expect(await screen.findByText("No Active Hospital Membership")).toBeInTheDocument();
   });
 });
 

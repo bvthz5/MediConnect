@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 import app.database.models  # noqa: F401
 from app.core.exceptions import NotFoundError
-from app.modules.audit.models import AuditEvent, PatientRecordAccessLog
+from app.modules.audit.global_audit import record_global_audit_event
+from app.modules.audit.models import PatientRecordAccessLog
 from app.modules.patient.models import Patient, PatientConsent
 from app.shared.utilities.datetime_utils import utc_now
 
@@ -146,23 +147,19 @@ class SqlPatientRepository:
         actor_role: str,
         source_ip: str,
     ) -> PatientProfileRecord:
-        try:
-            patient = self._get_active_patient(patient_id=patient_id)
-            self._session.add(
-                PatientRecordAccessLog(
-                    patient_id=patient.patient_id,
-                    actor_user_id=actor_user_id,
-                    actor_role=actor_role[:40],
-                    resource_type="PatientProfile",
-                    resource_id=str(patient.patient_id),
-                    access_action="View",
-                    source_ip_address=source_ip[:45] or "unknown",
-                )
+        patient = self._get_active_patient(patient_id=patient_id)
+        self._session.add(
+            PatientRecordAccessLog(
+                patient_id=patient.patient_id,
+                actor_user_id=actor_user_id,
+                actor_role=actor_role[:40],
+                resource_type="PatientProfile",
+                resource_id=str(patient.patient_id),
+                access_action="View",
+                source_ip_address=source_ip[:45] or "unknown",
             )
-            self._session.commit()
-        except Exception:
-            self._session.rollback()
-            raise
+        )
+        self._session.flush()
         return _to_profile_record(patient)
 
     def update_profile_and_log(
@@ -175,39 +172,34 @@ class SqlPatientRepository:
         correlation_id: str | None,
         fields_to_update: dict[str, object],
     ) -> PatientProfileRecord:
-        try:
-            patient = self._get_active_patient(patient_id=patient_id)
-            for field_name, value in fields_to_update.items():
-                setattr(patient, field_name, value)
-            patient.updated_at = utc_now()
+        patient = self._get_active_patient(patient_id=patient_id)
+        for field_name, value in fields_to_update.items():
+            setattr(patient, field_name, value)
+        patient.updated_at = utc_now()
 
-            self._session.add(
-                PatientRecordAccessLog(
-                    patient_id=patient.patient_id,
-                    actor_user_id=actor_user_id,
-                    actor_role=actor_role[:40],
-                    resource_type="PatientProfile",
-                    resource_id=str(patient.patient_id),
-                    access_action="Update",
-                    source_ip_address=source_ip[:45] or "unknown",
-                )
+        self._session.add(
+            PatientRecordAccessLog(
+                patient_id=patient.patient_id,
+                actor_user_id=actor_user_id,
+                actor_role=actor_role[:40],
+                resource_type="PatientProfile",
+                resource_id=str(patient.patient_id),
+                access_action="Update",
+                source_ip_address=source_ip[:45] or "unknown",
             )
-            updated_field_names = ", ".join(sorted(fields_to_update.keys()))
-            self._session.add(
-                AuditEvent(
-                    actor_user_id=actor_user_id,
-                    event_type="PatientProfileUpdated",
-                    entity_name="Patient",
-                    entity_id=str(patient.patient_id),
-                    event_summary=f"Patient updated profile fields: {updated_field_names}.",
-                    correlation_id=_parse_correlation_uuid(correlation_id),
-                )
-            )
-            self._session.commit()
-            self._session.refresh(patient)
-        except Exception:
-            self._session.rollback()
-            raise
+        )
+        updated_field_names = ", ".join(sorted(fields_to_update.keys()))
+        record_global_audit_event(
+            self._session,
+            actor_user_id=actor_user_id,
+            event_type="PatientProfileUpdated",
+            entity_name="Patient",
+            entity_id=str(patient.patient_id),
+            event_summary=f"Patient updated profile fields: {updated_field_names}.",
+            correlation_id=_parse_correlation_uuid(correlation_id),
+        )
+        self._session.flush()
+        self._session.refresh(patient)
         return _to_profile_record(patient)
 
     def get_consents_and_log_view(
@@ -218,32 +210,31 @@ class SqlPatientRepository:
         actor_role: str,
         source_ip: str,
     ) -> list[PatientConsentRecord]:
-        try:
-            patient = self._get_active_patient(patient_id=patient_id)
-            rows = (
-                self._session.execute(
-                    select(PatientConsent)
-                    .where(PatientConsent.patient_id == patient.patient_id)
-                    .order_by(PatientConsent.consent_id.desc())
+        patient = self._get_active_patient(patient_id=patient_id)
+        rows = (
+            self._session.execute(
+                select(PatientConsent)
+                .where(
+                    PatientConsent.patient_id == patient.patient_id,
+                    PatientConsent.hospital_id.is_(None),
                 )
-                .scalars()
-                .all()
+                .order_by(PatientConsent.consent_id.desc())
             )
-            self._session.add(
-                PatientRecordAccessLog(
-                    patient_id=patient.patient_id,
-                    actor_user_id=actor_user_id,
-                    actor_role=actor_role[:40],
-                    resource_type="PatientConsent",
-                    resource_id=str(patient.patient_id),
-                    access_action="View",
-                    source_ip_address=source_ip[:45] or "unknown",
-                )
+            .scalars()
+            .all()
+        )
+        self._session.add(
+            PatientRecordAccessLog(
+                patient_id=patient.patient_id,
+                actor_user_id=actor_user_id,
+                actor_role=actor_role[:40],
+                resource_type="PatientConsent",
+                resource_id=str(patient.patient_id),
+                access_action="View",
+                source_ip_address=source_ip[:45] or "unknown",
             )
-            self._session.commit()
-        except Exception:
-            self._session.rollback()
-            raise
+        )
+        self._session.flush()
         return [_to_consent_record(r) for r in rows]
 
     def append_consents_and_log(
@@ -257,54 +248,50 @@ class SqlPatientRepository:
         policy_version: str,
         consent_updates: list[tuple[str, bool]],
     ) -> list[PatientConsentRecord]:
-        try:
-            patient = self._get_active_patient(patient_id=patient_id)
-            for consent_type, is_granted in consent_updates:
-                self._session.add(
-                    PatientConsent(
-                        patient_id=patient.patient_id,
-                        consent_type=consent_type,
-                        policy_version=policy_version[:30],
-                        is_granted=is_granted,
-                    )
-                )
-
+        patient = self._get_active_patient(patient_id=patient_id)
+        for consent_type, is_granted in consent_updates:
             self._session.add(
-                PatientRecordAccessLog(
+                PatientConsent(
                     patient_id=patient.patient_id,
-                    actor_user_id=actor_user_id,
-                    actor_role=actor_role[:40],
-                    resource_type="PatientConsent",
-                    resource_id=str(patient.patient_id),
-                    access_action="Update",
-                    source_ip_address=source_ip[:45] or "unknown",
+                    consent_type=consent_type,
+                    policy_version=policy_version[:30],
+                    is_granted=is_granted,
                 )
             )
-            summary_items = ", ".join(f"{ctype}={granted}" for ctype, granted in consent_updates)
-            self._session.add(
-                AuditEvent(
-                    actor_user_id=actor_user_id,
-                    event_type="PatientConsentUpdated",
-                    entity_name="PatientConsent",
-                    entity_id=str(patient.patient_id),
-                    event_summary=(
-                        f"Appended consent decision(s) ({summary_items}) v{policy_version}."
-                    ),
-                    correlation_id=_parse_correlation_uuid(correlation_id),
-                )
-            )
-            self._session.commit()
 
-            rows = (
-                self._session.execute(
-                    select(PatientConsent)
-                    .where(PatientConsent.patient_id == patient.patient_id)
-                    .order_by(PatientConsent.consent_id.desc())
-                )
-                .scalars()
-                .all()
+        self._session.add(
+            PatientRecordAccessLog(
+                patient_id=patient.patient_id,
+                actor_user_id=actor_user_id,
+                actor_role=actor_role[:40],
+                resource_type="PatientConsent",
+                resource_id=str(patient.patient_id),
+                access_action="Update",
+                source_ip_address=source_ip[:45] or "unknown",
             )
-        except Exception:
-            self._session.rollback()
-            raise
+        )
+        summary_items = ", ".join(f"{ctype}={granted}" for ctype, granted in consent_updates)
+        record_global_audit_event(
+            self._session,
+            actor_user_id=actor_user_id,
+            event_type="PatientConsentUpdated",
+            entity_name="PatientConsent",
+            entity_id=str(patient.patient_id),
+            event_summary=(f"Appended consent decision(s) ({summary_items}) v{policy_version}."),
+            correlation_id=_parse_correlation_uuid(correlation_id),
+        )
+        self._session.flush()
+
+        rows = (
+            self._session.execute(
+                select(PatientConsent)
+                .where(
+                    PatientConsent.patient_id == patient.patient_id,
+                    PatientConsent.hospital_id.is_(None),
+                )
+                .order_by(PatientConsent.consent_id.desc())
+            )
+            .scalars()
+            .all()
+        )
         return [_to_consent_record(r) for r in rows]

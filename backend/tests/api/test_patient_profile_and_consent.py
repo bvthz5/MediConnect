@@ -317,7 +317,11 @@ def test_patient_profile_validation_and_role_restrictions(
 
     # Unauthenticated -> 401; Doctor & Admin -> 403
     assert client.get("/api/v1/patients/me").status_code == 401
-    for staff_token in ("dev:doctor:doc-001:mfa", "dev:admin:adm-001:mfa"):
+    for staff_token in (
+        "dev:doctor:doc-001:mfa",
+        "dev:hospitaladmin:adm-001:mfa",
+        "dev:superadmin:sup-001:mfa",
+    ):
         staff_headers = {"Authorization": f"Bearer {staff_token}"}
         assert client.get("/api/v1/patients/me", headers=staff_headers).status_code == 403
         assert (

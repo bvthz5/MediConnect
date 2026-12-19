@@ -143,6 +143,12 @@ class DoctorDepartment(Base):
         ForeignKey("Department.DepartmentID", ondelete="NO ACTION", onupdate="NO ACTION"),
         nullable=False,
     )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
 
     doctor: Mapped["Doctor"] = relationship(
         "Doctor", back_populates="department_links", passive_deletes=True

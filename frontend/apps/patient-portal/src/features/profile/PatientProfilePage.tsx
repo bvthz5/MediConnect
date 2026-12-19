@@ -1,4 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
+import { useMsal } from "@azure/msal-react";
 import { StatePanel, StatusBadge, SurfaceCard } from "@mediconnect/ui";
 import { patientProfileFormSchema, type PatientProfileFormValues } from "@mediconnect/validation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -32,6 +33,11 @@ function ConsentLabel({ consentType }: { consentType: string }) {
 
 export function PatientProfilePage() {
   const queryClient = useQueryClient();
+  const { instance, accounts } = useMsal();
+  const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
+  const subjectScope = activeAccount?.homeAccountId ?? activeAccount?.username ?? "none";
+  const profileQueryKey = ["patient-profile", subjectScope] as const;
+  const consentsQueryKey = ["patient-consents", subjectScope] as const;
 
   const [profileFeedback, setProfileFeedback] = useState<{
     type: "success" | "error";
@@ -47,13 +53,13 @@ export function PatientProfilePage() {
   const [confirmingConsent, setConfirmingConsent] = useState(false);
 
   const profileQuery = useQuery({
-    queryKey: ["patient-profile"],
+    queryKey: profileQueryKey,
     queryFn: () => patientApiClient.getMyPatientProfile(),
     retry: false,
   });
 
   const consentsQuery = useQuery({
-    queryKey: ["patient-consents"],
+    queryKey: consentsQueryKey,
     queryFn: () => patientApiClient.getMyPatientConsents(),
     retry: false,
   });
@@ -101,7 +107,7 @@ export function PatientProfilePage() {
         phone: values.phone.trim() === "" ? null : values.phone.trim(),
       }),
     onSuccess: (updated) => {
-      queryClient.setQueryData(["patient-profile"], updated);
+      queryClient.setQueryData(profileQueryKey, updated);
       setProfileFeedback({
         type: "success",
         message: "Your patient profile has been updated.",
@@ -122,7 +128,7 @@ export function PatientProfilePage() {
         email_reminders_consent: emailDraft,
       }),
     onSuccess: (updated) => {
-      queryClient.setQueryData(["patient-consents"], updated);
+      queryClient.setQueryData(consentsQueryKey, updated);
       setConfirmingConsent(false);
       setConsentFeedback({
         type: "success",

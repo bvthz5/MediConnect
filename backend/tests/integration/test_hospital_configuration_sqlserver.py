@@ -49,7 +49,7 @@ def test_sqlserver_hospital_configuration_lifecycle_and_audit_events() -> None:
         with factory() as session:
             seed_canonical_roles(session)
             admin_role = session.execute(
-                select(Role).where(Role.role_name == RoleName.ADMIN.value)
+                select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
             ).scalar_one()
 
             # Snapshot any pre-existing rows so we restore cleanly on exit
@@ -91,7 +91,7 @@ def test_sqlserver_hospital_configuration_lifecycle_and_audit_events() -> None:
             )
             session.commit()
 
-        headers = {"Authorization": f"Bearer dev:admin:{admin_sub}:mfa"}
+        headers = {"Authorization": f"Bearer dev:hospitaladmin:{admin_sub}:mfa"}
         with TestClient(app) as client:
             # 0. Empty state + activate rejected + validate writes nothing
             empty_get = client.get("/api/v1/hospital/configuration", headers=headers)

@@ -76,6 +76,12 @@ class Notification(Base):
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
     )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
 
     recipient_user: Mapped["UserAccount"] = relationship(
         "UserAccount", back_populates="notifications", passive_deletes=True
@@ -122,6 +128,12 @@ class NotificationDelivery(Base):
     )
     delivery_status: Mapped[str] = mapped_column("DeliveryStatus", NVARCHAR(20), nullable=False)
     failure_code: Mapped[str | None] = mapped_column("FailureCode", NVARCHAR(80), nullable=True)
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
 
     notification: Mapped["Notification"] = relationship(
         "Notification", back_populates="deliveries", passive_deletes=True

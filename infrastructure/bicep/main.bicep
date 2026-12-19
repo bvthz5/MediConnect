@@ -11,6 +11,8 @@ param location string = resourceGroup().location
 param swaLocation string = 'eastasia'
 
 @description('Entra ID Object ID of the SQL Admin security group (Entra-only SQL auth).')
+@minLength(36)
+@maxLength(36)
 param entraSqlAdminObjectId string
 
 @description('Entra ID Display Name of the SQL Admin security group.')
@@ -27,6 +29,45 @@ param sqlPitrDays int = 14
 
 @description('Enable Application Gateway WAF v2 deployment.')
 param deployAppGateway bool = true
+
+@description('Key Vault Secret ID (versionless URI) containing the TLS PFX certificate for Application Gateway.')
+@secure()
+param tlsCertificateKeyVaultSecretId string = ''
+
+@description('Custom domain host name for the Application Gateway HTTPS listener.')
+param customDomainHostName string = ''
+
+@description('WAF rate-limit threshold per minute for identity endpoints.')
+@minValue(10)
+@maxValue(1000)
+param identityRateLimitPerMin int = 60
+
+@description('Optional list of SecOps Action Group email receivers: [{ name, emailAddress }].')
+param securityEmailReceivers array = []
+
+@description('Workforce Entra ID tenant ID.')
+param entraStaffTenantId string = ''
+
+@description('Workforce Entra ID API client ID.')
+param entraStaffClientId string = ''
+
+@description('Workforce Entra ID API audience.')
+param entraStaffAudience string = 'api://mediconnect-api'
+
+@description('Patient Entra External ID tenant ID.')
+param entraPatientTenantId string = ''
+
+@description('Patient Entra External ID client ID.')
+param entraPatientClientId string = ''
+
+@description('Patient Entra External ID CIAM subdomain.')
+param entraPatientSubdomain string = ''
+
+@description('Patient Entra External ID API audience.')
+param entraPatientAudience string = 'api://mediconnect-api'
+
+@description('JSON array string of allowed CORS origins for the API.')
+param corsOriginsJson string = ''
 
 var uniqueSuffix = take(uniqueString(resourceGroup().id, environment), 6)
 
@@ -73,6 +114,7 @@ module monitoring './modules/monitoring.bicep' = {
     location: location
     environment: environment
     retentionInDays: environment == 'prod' ? 90 : 30
+    securityEmailReceivers: securityEmailReceivers
     tags: commonTags
   }
 }
@@ -83,6 +125,7 @@ module keyVault './modules/key-vault.bicep' = {
     location: location
     environment: environment
     uniqueSuffix: uniqueSuffix
+    logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
     tags: commonTags
   }
 }
@@ -118,6 +161,7 @@ module sql './modules/sql-database.bicep' = {
     entraSqlAdminLoginName: entraSqlAdminLoginName
     databaseSkuName: sqlDatabaseSku
     pitrRetentionDays: sqlPitrDays
+    logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
     tags: commonTags
   }
 }
@@ -131,6 +175,16 @@ module appService './modules/app-service.bicep' = {
     planSkuName: appServicePlanSku
     appIntegrationSubnetId: network.outputs.appIntegrationSubnetId
     workloadIdentityId: workloadIdentity.outputs.identityId
+    workloadIdentityClientId: workloadIdentity.outputs.clientId
+    trustedProxyCidrs: network.outputs.appGwSubnetAddressPrefix
+    entraStaffTenantId: entraStaffTenantId
+    entraStaffClientId: entraStaffClientId
+    entraStaffAudience: entraStaffAudience
+    entraPatientTenantId: entraPatientTenantId
+    entraPatientClientId: entraPatientClientId
+    entraPatientSubdomain: entraPatientSubdomain
+    entraPatientAudience: entraPatientAudience
+    corsOriginsJson: corsOriginsJson
     appInsightsConnectionString: monitoring.outputs.appInsightsConnectionString
     keyVaultUri: keyVault.outputs.keyVaultUri
     sqlServerFqdn: sql.outputs.sqlServerFqdn
@@ -170,6 +224,11 @@ module appGateway './modules/app-gateway-waf.bicep' = if (deployAppGateway) {
     environment: environment
     appGwSubnetId: network.outputs.appGwSubnetId
     backendAppHostname: appService.outputs.defaultHostname
+    appGwIdentityId: workloadIdentity.outputs.identityId
+    tlsCertificateKeyVaultSecretId: tlsCertificateKeyVaultSecretId
+    customDomainHostName: customDomainHostName
+    logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
+    identityRateLimitPerMin: identityRateLimitPerMin
     tags: commonTags
   }
 }

@@ -14,6 +14,13 @@ class AccountStatus(StrEnum):
     PENDING = "Pending"
 
 
+class HospitalStatus(StrEnum):
+    PENDING = "Pending"
+    ACTIVE = "Active"
+    SUSPENDED = "Suspended"
+    INACTIVE = "Inactive"
+
+
 class DoctorStatus(StrEnum):
     PENDING = "Pending"
     ACTIVE = "Active"

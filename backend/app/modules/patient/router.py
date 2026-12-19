@@ -5,9 +5,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from app.core.dependencies import get_correlation_id
-from app.modules.identity.dependencies import require_principal_roles
 from app.modules.identity.schemas import AuthenticatedPrincipal
-from app.modules.patient.dependencies import get_patient_service, get_source_ip
+from app.modules.patient.dependencies import (
+    get_patient_service,
+    get_source_ip,
+    require_patient_self_principal,
+)
 from app.modules.patient.schemas import (
     PatientConsentsResponse,
     PatientConsentUpdateRequest,
@@ -15,7 +18,6 @@ from app.modules.patient.schemas import (
     PatientProfileUpdateRequest,
 )
 from app.modules.patient.service import PatientService
-from app.shared.constants.roles import RoleName
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
 
@@ -28,7 +30,7 @@ router = APIRouter(prefix="/patients", tags=["Patients"])
 async def read_my_patient_profile(
     principal: Annotated[
         AuthenticatedPrincipal,
-        Depends(require_principal_roles(RoleName.PATIENT, require_mfa=False)),
+        Depends(require_patient_self_principal),
     ],
     service: Annotated[PatientService, Depends(get_patient_service)],
     source_ip: Annotated[str, Depends(get_source_ip)],
@@ -46,7 +48,7 @@ async def update_my_patient_profile(
     payload: PatientProfileUpdateRequest,
     principal: Annotated[
         AuthenticatedPrincipal,
-        Depends(require_principal_roles(RoleName.PATIENT, require_mfa=False)),
+        Depends(require_patient_self_principal),
     ],
     service: Annotated[PatientService, Depends(get_patient_service)],
     source_ip: Annotated[str, Depends(get_source_ip)],
@@ -69,7 +71,7 @@ async def update_my_patient_profile(
 async def read_my_patient_consents(
     principal: Annotated[
         AuthenticatedPrincipal,
-        Depends(require_principal_roles(RoleName.PATIENT, require_mfa=False)),
+        Depends(require_patient_self_principal),
     ],
     service: Annotated[PatientService, Depends(get_patient_service)],
     source_ip: Annotated[str, Depends(get_source_ip)],
@@ -87,7 +89,7 @@ async def update_my_patient_consents(
     payload: PatientConsentUpdateRequest,
     principal: Annotated[
         AuthenticatedPrincipal,
-        Depends(require_principal_roles(RoleName.PATIENT, require_mfa=False)),
+        Depends(require_patient_self_principal),
     ],
     service: Annotated[PatientService, Depends(get_patient_service)],
     source_ip: Annotated[str, Depends(get_source_ip)],

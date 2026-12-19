@@ -61,7 +61,7 @@ export function SystemConnectivity({
           <span className="block truncate">{displayName ?? "Hospital Admin"}</span>
         </Row>
         <Row label="Identity provider">{providerLabel(identityProvider)}</Row>
-        <Row label="Verified role">{roles.length > 0 ? roles.join(", ") : "Admin"}</Row>
+        <Row label="Verified role">{roles.length > 0 ? roles.join(", ") : "None"}</Row>
         <Row label="Multi-factor auth">
           <StatusBadge tone={mfaVerified ? "success" : "danger"}>
             {mfaVerified ? "Verified by server" : "Not verified"}

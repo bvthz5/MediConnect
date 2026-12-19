@@ -1,13 +1,82 @@
-import type { IPublicClientApplication } from "@azure/msal-browser";
-import { MsalProvider } from "@azure/msal-react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { InteractionStatus, type IPublicClientApplication } from "@azure/msal-browser";
+import { MsalProvider, useIsAuthenticated, useMsal } from "@azure/msal-react";
+import { TenantProvider } from "@mediconnect/ui";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { msalInstance } from "./auth/msalConfig";
 import { DoctorOverviewPage } from "./features/overview/DoctorOverviewPage";
 import { PlannedDoctorModulePage } from "./features/planned/PlannedDoctorModulePage";
 import { DoctorLayout } from "./layouts/DoctorLayout";
+import {
+  doctorApiClient,
+  registerDoctorHospitalIdProvider,
+  registerDoctorUnauthorizedHandler,
+} from "./lib/api";
 import { DoctorRouteGuard } from "./routes/DoctorRouteGuard";
+
+const DOCTOR_TENANT_ROLES = ["Doctor"] as const;
+
+function DoctorTenantWrapper({ children }: { children: ReactNode }) {
+  const isAuthenticated = useIsAuthenticated();
+  const { instance, accounts, inProgress } = useMsal();
+  const queryClient = useQueryClient();
+  const activeHospitalIdRef = useRef<number | null>(null);
+
+  const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
+  const isMsalBusy = inProgress !== InteractionStatus.None;
+
+  useEffect(() => {
+    registerDoctorHospitalIdProvider?.(() => activeHospitalIdRef.current);
+    registerDoctorUnauthorizedHandler?.(() => {
+      activeHospitalIdRef.current = null;
+      queryClient.clear();
+    });
+    return () => {
+      registerDoctorHospitalIdProvider?.(null);
+      registerDoctorUnauthorizedHandler?.(null);
+      activeHospitalIdRef.current = null;
+    };
+  }, [queryClient]);
+
+  const identityQuery = useQuery({
+    queryKey: [
+      "doctor-identity-me",
+      activeAccount?.homeAccountId ?? activeAccount?.username ?? "none",
+    ],
+    queryFn: () => doctorApiClient.getCurrentPrincipal(),
+    enabled: isAuthenticated && !isMsalBusy,
+    retry: false,
+  });
+
+  const handleActiveHospitalChange = useCallback((hospitalId: number | null) => {
+    activeHospitalIdRef.current = hospitalId;
+  }, []);
+
+  const handleHospitalSwitch = useCallback(
+    (nextHospitalId: number | null, prevHospitalId: number | null) => {
+      activeHospitalIdRef.current = nextHospitalId;
+      void queryClient.cancelQueries({ queryKey: ["doctor-schedule"] });
+      void queryClient.cancelQueries({ queryKey: ["doctor-patients"] });
+      if (prevHospitalId !== null) {
+        queryClient.removeQueries({ queryKey: ["doctor-schedule", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["doctor-patients", prevHospitalId] });
+      }
+    },
+    [queryClient],
+  );
+
+  return (
+    <TenantProvider
+      principal={identityQuery.data ?? null}
+      allowedRoles={DOCTOR_TENANT_ROLES}
+      onActiveHospitalChange={handleActiveHospitalChange}
+      onHospitalSwitch={handleHospitalSwitch}
+    >
+      {children}
+    </TenantProvider>
+  );
+}
 
 function createQueryClient() {
   return new QueryClient({
@@ -30,10 +99,18 @@ export function App({ msal = msalInstance }: AppProps) {
   return (
     <MsalProvider instance={msal}>
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <Routes>
-            <Route element={<DoctorLayout />}>
-              <Route path="/" element={<DoctorOverviewPage />} />
+        <DoctorTenantWrapper>
+          <BrowserRouter>
+            <Routes>
+              <Route element={<DoctorLayout />}>
+                <Route
+                  path="/"
+                  element={
+                    <DoctorRouteGuard requireHospitalContext={false}>
+                      <DoctorOverviewPage />
+                    </DoctorRouteGuard>
+                  }
+                />
               <Route
                 path="/schedule"
                 element={
@@ -110,6 +187,7 @@ export function App({ msal = msalInstance }: AppProps) {
             </Route>
           </Routes>
         </BrowserRouter>
+        </DoctorTenantWrapper>
       </QueryClientProvider>
     </MsalProvider>
   );

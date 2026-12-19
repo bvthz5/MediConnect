@@ -5,15 +5,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from app.core.dependencies import get_correlation_id
-from app.modules.hospital.dependencies import get_hospital_configuration_service
+from app.modules.hospital.context import HospitalContext
+from app.modules.hospital.dependencies import (
+    get_hospital_configuration_service,
+    require_hospital_admin_context,
+)
 from app.modules.hospital.schemas import (
     HospitalConfigurationResponse,
     HospitalConfigurationUpsertRequest,
     HospitalConfigurationValidationResponse,
 )
 from app.modules.hospital.service import HospitalConfigurationService
-from app.modules.identity.dependencies import require_admin_mfa
-from app.modules.identity.schemas import AuthenticatedPrincipal
 
 router = APIRouter(prefix="/hospital", tags=["Hospital Master Data"])
 
@@ -24,11 +26,11 @@ router = APIRouter(prefix="/hospital", tags=["Hospital Master Data"])
     summary="Retrieve current structured Hospital Configuration",
 )
 def get_hospital_configuration(
-    _principal: Annotated[AuthenticatedPrincipal, Depends(require_admin_mfa)],
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
     service: Annotated[HospitalConfigurationService, Depends(get_hospital_configuration_service)],
 ) -> HospitalConfigurationResponse:
     """Return current Hospital Configuration for MFA-verified Hospital Administrators."""
-    return service.get_configuration()
+    return service.get_configuration(context)
 
 
 @router.put(
@@ -38,12 +40,12 @@ def get_hospital_configuration(
 )
 def upsert_hospital_configuration(
     payload: HospitalConfigurationUpsertRequest,
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_admin_mfa)],
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
     service: Annotated[HospitalConfigurationService, Depends(get_hospital_configuration_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> HospitalConfigurationResponse:
     """Create or update all Hospital Configuration fields atomically with AuditEvent logging."""
-    return service.upsert_configuration(principal, payload, correlation_id=correlation_id)
+    return service.upsert_configuration(context, payload, correlation_id=correlation_id)
 
 
 @router.post(
@@ -53,7 +55,7 @@ def upsert_hospital_configuration(
 )
 def validate_hospital_configuration(
     payload: HospitalConfigurationUpsertRequest,
-    _principal: Annotated[AuthenticatedPrincipal, Depends(require_admin_mfa)],
+    _context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
     service: Annotated[HospitalConfigurationService, Depends(get_hospital_configuration_service)],
 ) -> HospitalConfigurationValidationResponse:
     """Validate proposed Hospital Configuration payload without database writes."""
@@ -66,12 +68,12 @@ def validate_hospital_configuration(
     summary="Activate Hospital Configuration",
 )
 def activate_hospital_configuration(
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_admin_mfa)],
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
     service: Annotated[HospitalConfigurationService, Depends(get_hospital_configuration_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> HospitalConfigurationResponse:
     """Activate Hospital Configuration when all mandatory fields pass validation."""
-    return service.activate_configuration(principal, correlation_id=correlation_id)
+    return service.activate_configuration(context, correlation_id=correlation_id)
 
 
 @router.post(
@@ -80,9 +82,9 @@ def activate_hospital_configuration(
     summary="Deactivate Hospital Configuration",
 )
 def deactivate_hospital_configuration(
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_admin_mfa)],
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
     service: Annotated[HospitalConfigurationService, Depends(get_hospital_configuration_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> HospitalConfigurationResponse:
     """Deactivate Hospital Configuration using the controlled Boolean configuration key."""
-    return service.deactivate_configuration(principal, correlation_id=correlation_id)
+    return service.deactivate_configuration(context, correlation_id=correlation_id)

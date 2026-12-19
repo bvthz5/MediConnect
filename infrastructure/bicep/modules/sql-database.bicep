@@ -8,6 +8,8 @@ param environment string
 param uniqueSuffix string
 
 @description('Entra ID Object ID of the SQL Admin security group (no SQL logins allowed).')
+@minLength(36)
+@maxLength(36)
 param entraSqlAdminObjectId string
 
 @description('Entra ID Display Name of the SQL Admin security group.')
@@ -20,6 +22,9 @@ param databaseSkuName string = 'GP_S_Gen5_1'
 @minValue(7)
 @maxValue(35)
 param pitrRetentionDays int = 14
+
+@description('Log Analytics Workspace resource ID for SQL audit and diagnostic logs.')
+param logAnalyticsWorkspaceId string
 
 @description('Resource tags.')
 param tags object
@@ -78,6 +83,22 @@ resource longTermRetention 'Microsoft.Sql/servers/databases/backupLongTermRetent
   name: 'default'
   properties: {
     weeklyRetention: 'P52W'
+  }
+}
+
+resource sqlDbDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  name: 'diag-${sqlDatabase.name}-${environment}'
+  scope: sqlDatabase
+  properties: {
+    workspaceId: logAnalyticsWorkspaceId
+    logs: [
+      { category: 'SQLSecurityAuditEvents', enabled: true }
+      { category: 'Errors', enabled: true }
+      { category: 'Deadlocks', enabled: true }
+    ]
+    metrics: [
+      { category: 'AllMetrics', enabled: true }
+    ]
   }
 }
 

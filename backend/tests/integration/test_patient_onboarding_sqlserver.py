@@ -56,7 +56,7 @@ def test_sqlserver_patient_onboarding_idempotency_concurrency_and_me() -> None:
     with factory() as session:
         seed_canonical_roles(session)
         roles = set(session.execute(select(Role.role_name)).scalars().all())
-        assert {"Admin", "Doctor", "Patient"}.issubset(roles)
+        assert {"SuperAdmin", "HospitalAdmin", "Doctor", "Patient"}.issubset(roles)
 
     try:
         # Concurrent provisioning from two independent SQL Server sessions
@@ -117,7 +117,7 @@ def test_sqlserver_patient_onboarding_idempotency_concurrency_and_me() -> None:
                 .scalars()
                 .all()
             )
-            assert any(a.event_type == "PatientSelfRegistered" for a in audits)
+            assert any(a.event_type == "PatientRegistered" for a in audits)
 
         # Verify GET /api/v1/identity/me returns 200 OK against live SQL Server
         base_settings = get_settings()
