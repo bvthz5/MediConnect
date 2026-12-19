@@ -27,14 +27,12 @@ export const ADMIN_NAV_GROUPS: readonly AdminNavGroup[] = [
         label: "Departments",
         to: "/departments",
         icon: "building",
-        badge: "Phase 4",
         description: "Hospital departments and their availability.",
       },
       {
         label: "Specializations",
         to: "/specializations",
         icon: "layers",
-        badge: "Phase 4",
         description: "Clinical specialization catalog used for doctor discovery.",
       },
       {

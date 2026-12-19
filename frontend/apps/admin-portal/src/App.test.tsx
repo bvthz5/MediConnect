@@ -219,11 +219,10 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     expect(screen.getByText("Hospital Setup")).toBeInTheDocument();
     expect(screen.getByText("Operations")).toBeInTheDocument();
 
-    // Navigate via sidebar to Departments placeholder page
+    // Navigate via sidebar to Departments page
     const deptLink = screen.getByRole("link", { name: /Departments/i });
     fireEvent.click(deptLink);
-    expect(await screen.findByText("Planned Capabilities")).toBeInTheDocument();
-    expect(screen.getByText("Module Scheduled for Phase 4")).toBeInTheDocument();
+    expect(await screen.findByText("Hospital Departments")).toBeInTheDocument();
   });
 
   it("renders loading skeletons, empty database state, and error retry state on dashboard", async () => {
@@ -521,8 +520,8 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     expect(await screen.findByText("Hospital Overview")).toBeInTheDocument();
 
     const plannedRoutes = [
-      { label: "Departments", expectedText: "Module Scheduled for Phase 4" },
-      { label: "Specializations", expectedText: "Module Scheduled for Phase 4" },
+      { label: "Departments", expectedText: "Hospital Departments" },
+      { label: "Specializations", expectedText: "Clinical Specializations" },
       { label: "Doctors", expectedText: "Module Scheduled for Phase 4" },
       { label: "Schedules", expectedText: "Module Scheduled for Phase 4" },
       { label: "Configuration", expectedText: "No Hospital Configuration Saved Yet" },

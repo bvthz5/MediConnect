@@ -1,5 +1,7 @@
 """Pydantic contracts for hospital-scoped department and specialization management."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -64,6 +66,16 @@ class DepartmentResponse(BaseModel):
     is_active: bool
 
 
+class DepartmentListResponse(BaseModel):
+    items: list[DepartmentResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    active_count: int
+    inactive_count: int
+
+
 class SpecializationCreateRequest(BaseModel):
     """Attach a specialization to the current hospital, creating catalogue entry if needed."""
 
@@ -79,5 +91,21 @@ class SpecializationCreateRequest(BaseModel):
 
 class SpecializationResponse(BaseModel):
     specialization_id: int
+    hospital_id: int
     specialization_name: str
     is_active: bool
+
+
+class SpecializationListResponse(BaseModel):
+    items: list[SpecializationResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    active_count: int
+    inactive_count: int
+
+
+DepartmentSortField = Literal["department_name", "is_active", "department_id"]
+SpecializationSortField = Literal["specialization_name", "is_active", "specialization_id"]
+SortDirection = Literal["asc", "desc"]

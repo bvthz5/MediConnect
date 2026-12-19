@@ -241,3 +241,52 @@ export interface HospitalConfigurationValidationResponse {
   is_complete: boolean;
   errors: ErrorDetail[];
 }
+
+export interface DepartmentResponse {
+  department_id: number;
+  hospital_id: number;
+  department_name: string;
+  description: string | null;
+  is_active: boolean;
+}
+
+export interface DepartmentListResponse {
+  items: DepartmentResponse[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export interface DepartmentCreateRequest {
+  department_name: string;
+  description?: string | null;
+}
+
+export interface DepartmentUpdateRequest {
+  department_name?: string;
+  description?: string | null;
+}
+
+export interface SpecializationResponse {
+  specialization_id: number;
+  hospital_id: number;
+  specialization_name: string;
+  is_active: boolean;
+}
+
+export interface SpecializationListResponse {
+  items: SpecializationResponse[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export interface SpecializationCreateRequest {
+  specialization_name: string;
+}

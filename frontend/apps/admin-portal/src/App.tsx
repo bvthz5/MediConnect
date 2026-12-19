@@ -7,6 +7,8 @@ import { AdminAuthProvider } from "./auth/AdminAuthContext";
 import { msalInstance } from "./auth/msalConfig";
 import { AdminLoginPage } from "./features/auth/AdminLoginPage";
 import { HospitalConfigurationPage } from "./features/configuration/HospitalConfigurationPage";
+import { DepartmentsPage } from "./features/master-data/DepartmentsPage";
+import { SpecializationsPage } from "./features/master-data/SpecializationsPage";
 import { AdminOverviewPage } from "./features/overview/AdminOverviewPage";
 import { PlannedAdminModulePage } from "./features/planned/PlannedAdminModulePage";
 import { AdminLayout } from "./layouts/AdminLayout";
@@ -50,16 +52,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/departments"
                   element={
                     <AdminRouteGuard>
-                      <PlannedAdminModulePage
-                        title="Departments"
-                        phase="Phase 4"
-                        summary="Create, edit, activate, and deactivate hospital departments without destructive deletes."
-                        plannedCapabilities={[
-                          "View and search active/inactive hospital departments",
-                          "Create and update department names and descriptions",
-                          "Soft-deactivate departments while preserving appointment history",
-                        ]}
-                      />
+                      <DepartmentsPage />
                     </AdminRouteGuard>
                   }
                 />
@@ -67,15 +60,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/specializations"
                   element={
                     <AdminRouteGuard>
-                      <PlannedAdminModulePage
-                        title="Specializations"
-                        phase="Phase 4"
-                        summary="Maintain the controlled list of clinical specializations used for doctor discovery."
-                        plannedCapabilities={[
-                          "Manage standardized clinical specialization catalog",
-                          "Toggle specialization availability without breaking historical records",
-                        ]}
-                      />
+                      <SpecializationsPage />
                     </AdminRouteGuard>
                   }
                 />

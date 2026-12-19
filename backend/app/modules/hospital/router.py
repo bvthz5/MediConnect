@@ -10,6 +10,7 @@ from app.modules.hospital.dependencies import (
     get_hospital_configuration_service,
     require_hospital_admin_context,
 )
+from app.modules.hospital.master_data_router import router as master_data_router
 from app.modules.hospital.schemas import (
     HospitalConfigurationResponse,
     HospitalConfigurationUpsertRequest,
@@ -88,3 +89,6 @@ def deactivate_hospital_configuration(
 ) -> HospitalConfigurationResponse:
     """Deactivate Hospital Configuration using the controlled Boolean configuration key."""
     return service.deactivate_configuration(context, correlation_id=correlation_id)
+
+
+router.include_router(master_data_router)

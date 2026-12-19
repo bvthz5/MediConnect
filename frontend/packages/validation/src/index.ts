@@ -118,3 +118,31 @@ export const hospitalConfigurationFormSchema = z.object({
 });
 
 export type HospitalConfigurationFormValues = z.infer<typeof hospitalConfigurationFormSchema>;
+
+/** Hospital-scoped Department create/edit form schema. */
+export const departmentFormSchema = z.object({
+  department_name: z
+    .string()
+    .trim()
+    .min(2, "Department name must be at least 2 characters.")
+    .max(100, "Department name must be 100 characters or fewer."),
+  description: z
+    .string()
+    .trim()
+    .max(300, "Description must be 300 characters or fewer.")
+    .optional()
+    .or(z.literal("")),
+});
+
+export type DepartmentFormValues = z.infer<typeof departmentFormSchema>;
+
+/** Hospital-scoped Specialization add form schema. */
+export const specializationFormSchema = z.object({
+  specialization_name: z
+    .string()
+    .trim()
+    .min(2, "Specialization name must be at least 2 characters.")
+    .max(100, "Specialization name must be 100 characters or fewer."),
+});
+
+export type SpecializationFormValues = z.infer<typeof specializationFormSchema>;

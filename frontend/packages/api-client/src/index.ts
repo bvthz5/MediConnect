@@ -3,6 +3,10 @@ import type {
   AdminDashboardResponse,
   ApiHealthResponse,
   CurrentPrincipal,
+  DepartmentCreateRequest,
+  DepartmentListResponse,
+  DepartmentResponse,
+  DepartmentUpdateRequest,
   ErrorDetail,
   ErrorEnvelope,
   HospitalConfigurationResponse,
@@ -14,6 +18,9 @@ import type {
   PatientProfileUpdateRequest,
   PatientRegistrationRequest,
   PatientRegistrationResponse,
+  SpecializationCreateRequest,
+  SpecializationListResponse,
+  SpecializationResponse,
 } from "@mediconnect/shared-types";
 
 export interface ApiClientConfig {
@@ -136,6 +143,20 @@ export interface MediConnectApiClient {
   ) => Promise<HospitalConfigurationValidationResponse>;
   activateHospitalConfiguration: () => Promise<HospitalConfigurationResponse>;
   deactivateHospitalConfiguration: () => Promise<HospitalConfigurationResponse>;
+  listDepartments: (params?: Record<string, string>) => Promise<DepartmentListResponse>;
+  getDepartment: (departmentId: number) => Promise<DepartmentResponse>;
+  createDepartment: (payload: DepartmentCreateRequest) => Promise<DepartmentResponse>;
+  updateDepartment: (
+    departmentId: number,
+    payload: DepartmentUpdateRequest,
+  ) => Promise<DepartmentResponse>;
+  activateDepartment: (departmentId: number) => Promise<DepartmentResponse>;
+  deactivateDepartment: (departmentId: number) => Promise<DepartmentResponse>;
+  listSpecializations: (params?: Record<string, string>) => Promise<SpecializationListResponse>;
+  getSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
+  addSpecialization: (payload: SpecializationCreateRequest) => Promise<SpecializationResponse>;
+  activateSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
+  deactivateSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
 }
 
 /**
@@ -282,6 +303,80 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     async deactivateHospitalConfiguration(): Promise<HospitalConfigurationResponse> {
       const response = await http.post<HospitalConfigurationResponse>(
         "/api/v1/hospital/configuration/deactivate",
+      );
+      return response.data;
+    },
+    async listDepartments(params?: Record<string, string>): Promise<DepartmentListResponse> {
+      const response = await http.get<DepartmentListResponse>("/api/v1/hospital/departments", {
+        params,
+      });
+      return response.data;
+    },
+    async getDepartment(departmentId: number): Promise<DepartmentResponse> {
+      const response = await http.get<DepartmentResponse>(
+        `/api/v1/hospital/departments/${departmentId}`,
+      );
+      return response.data;
+    },
+    async createDepartment(payload: DepartmentCreateRequest): Promise<DepartmentResponse> {
+      const response = await http.post<DepartmentResponse>("/api/v1/hospital/departments", payload);
+      return response.data;
+    },
+    async updateDepartment(
+      departmentId: number,
+      payload: DepartmentUpdateRequest,
+    ): Promise<DepartmentResponse> {
+      const response = await http.patch<DepartmentResponse>(
+        `/api/v1/hospital/departments/${departmentId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async activateDepartment(departmentId: number): Promise<DepartmentResponse> {
+      const response = await http.post<DepartmentResponse>(
+        `/api/v1/hospital/departments/${departmentId}/activate`,
+      );
+      return response.data;
+    },
+    async deactivateDepartment(departmentId: number): Promise<DepartmentResponse> {
+      const response = await http.post<DepartmentResponse>(
+        `/api/v1/hospital/departments/${departmentId}/deactivate`,
+      );
+      return response.data;
+    },
+    async listSpecializations(
+      params?: Record<string, string>,
+    ): Promise<SpecializationListResponse> {
+      const response = await http.get<SpecializationListResponse>(
+        "/api/v1/hospital/specializations",
+        { params },
+      );
+      return response.data;
+    },
+    async getSpecialization(specializationId: number): Promise<SpecializationResponse> {
+      const response = await http.get<SpecializationResponse>(
+        `/api/v1/hospital/specializations/${specializationId}`,
+      );
+      return response.data;
+    },
+    async addSpecialization(
+      payload: SpecializationCreateRequest,
+    ): Promise<SpecializationResponse> {
+      const response = await http.post<SpecializationResponse>(
+        "/api/v1/hospital/specializations",
+        payload,
+      );
+      return response.data;
+    },
+    async activateSpecialization(specializationId: number): Promise<SpecializationResponse> {
+      const response = await http.post<SpecializationResponse>(
+        `/api/v1/hospital/specializations/${specializationId}/activate`,
+      );
+      return response.data;
+    },
+    async deactivateSpecialization(specializationId: number): Promise<SpecializationResponse> {
+      const response = await http.post<SpecializationResponse>(
+        `/api/v1/hospital/specializations/${specializationId}/deactivate`,
       );
       return response.data;
     },
