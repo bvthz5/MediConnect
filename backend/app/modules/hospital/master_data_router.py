@@ -18,7 +18,7 @@ from app.modules.hospital.master_data_schemas import (
     SpecializationResponse,
 )
 
-router = APIRouter(prefix="/hospital", tags=["Hospital Master Data"])
+router = APIRouter(tags=["Hospital Master Data"])
 
 
 def get_master_data_service(
