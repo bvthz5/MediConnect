@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import app.database.models  # noqa: F401
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError
 from app.modules.audit.models import AuditEvent
 from app.modules.hospital.context import HospitalContext, validate_hospital_id_value
 from app.modules.hospital.models import Department, HospitalSpecialization, Specialization
@@ -34,10 +34,10 @@ def _correlation_uuid(value: str | None) -> uuid.UUID | None:
 
 def _require_admin(context: HospitalContext) -> int:
     if not isinstance(context, HospitalContext):
-        raise PermissionError("Trusted hospital context is required.")
+        raise AuthorizationError("Trusted hospital context is required.")
     validate_hospital_id_value(context.hospital_id)
     if context.effective_role != RoleName.HOSPITAL_ADMIN:
-        raise PermissionError("HospitalAdmin role is required.")
+        raise AuthorizationError("HospitalAdmin role is required.")
     return context.hospital_id
 
 
@@ -215,8 +215,9 @@ class HospitalMasterDataService:
             is_active=True,
         )
         self.repository.session.add(row)
+        self.repository.session.flush()
         self.repository._audit(
-            hospital_id, context.user_id, "DepartmentCreated", "Department", "pending",
+            hospital_id, context.user_id, "DepartmentCreated", "Department", str(row.department_id),
             f"Created department '{payload.department_name}'.", correlation_id
         )
         try:
