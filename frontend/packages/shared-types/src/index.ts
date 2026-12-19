@@ -294,10 +294,12 @@ export interface SpecializationCreateRequest {
 export interface PlatformDashboardResponse {
   total_hospitals: number;
   active_hospitals: number;
+  pending_hospitals: number;
   inactive_hospitals: number;
   total_users: number;
   active_users: number;
   hospital_admin_count: number;
+  active_hospital_memberships: number;
   global_specializations_count: number;
   recent_audit_events_count: number;
 }
@@ -367,8 +369,28 @@ export interface PlatformHospitalAdminMembershipItem {
   email: string;
   display_name: string;
   account_status: string;
+  invitation_status: "PendingInvitation" | "Active" | "Suspended";
+  identity_linked: boolean;
   is_active: boolean;
   created_at: string;
+}
+
+export interface PlatformHospitalAdminInviteRequest {
+  hospital_id: number;
+  full_name: string;
+  work_email: string;
+  external_subject_id?: string | null;
+}
+
+export interface PlatformHospitalAdminInviteResponse {
+  membership: PlatformHospitalAdminMembershipItem;
+  invitation_status: "PendingInvitation" | "Active";
+  email_delivery_status: "not_configured";
+  email_delivery_note: string;
+}
+
+export interface PlatformLinkAdminIdentityRequest {
+  external_subject_id: string;
 }
 
 export interface PlatformHospitalAdminListResponse {

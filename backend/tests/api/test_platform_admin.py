@@ -44,7 +44,7 @@ def platform_world(
             CREATE TABLE UserAccount (
                 UserID INTEGER PRIMARY KEY AUTOINCREMENT,
                 ExternalSubjectID TEXT NOT NULL,
-                IdentityProvider TEXT NOT NULL DEFAULT 'MicrosoftEntraID',
+                IdentityProvider TEXT NOT NULL DEFAULT 'EntraID',
                 Email TEXT NOT NULL,
                 DisplayName TEXT NOT NULL,
                 AccountStatus TEXT NOT NULL DEFAULT 'Active',

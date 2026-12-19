@@ -67,8 +67,14 @@ class HospitalMasterDataRepository:
         counts_row = self.session.execute(
             select(
                 func.count(Department.department_id),
-                func.coalesce(func.sum(case((Department.is_active.is_(True), 1), else_=0)), 0),
-                func.coalesce(func.sum(case((Department.is_active.is_(False), 1), else_=0)), 0),
+                func.coalesce(
+                    func.sum(case((Department.is_active == True, 1), else_=0)),  # noqa: E712
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(case((Department.is_active == False, 1), else_=0)),  # noqa: E712
+                    0,
+                ),
             ).where(Department.hospital_id == hospital_id)
         ).one()
         active_count = int(counts_row[1] or 0)
@@ -148,10 +154,16 @@ class HospitalMasterDataRepository:
             select(
                 func.count(HospitalSpecialization.hospital_specialization_id),
                 func.coalesce(
-                    func.sum(case((HospitalSpecialization.is_active.is_(True), 1), else_=0)), 0
+                    func.sum(
+                        case((HospitalSpecialization.is_active == True, 1), else_=0)  # noqa: E712
+                    ),
+                    0,
                 ),
                 func.coalesce(
-                    func.sum(case((HospitalSpecialization.is_active.is_(False), 1), else_=0)), 0
+                    func.sum(
+                        case((HospitalSpecialization.is_active == False, 1), else_=0)  # noqa: E712
+                    ),
+                    0,
                 ),
             ).where(HospitalSpecialization.hospital_id == hospital_id)
         ).one()

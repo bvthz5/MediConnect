@@ -66,10 +66,12 @@ vi.mock("./lib/api", () => ({
     getPlatformDashboard: vi.fn().mockResolvedValue({
       total_hospitals: 2,
       active_hospitals: 2,
+      pending_hospitals: 0,
       inactive_hospitals: 0,
       total_users: 5,
       active_users: 5,
       hospital_admin_count: 2,
+      active_hospital_memberships: 2,
       global_specializations_count: 4,
       recent_audit_events_count: 10,
     }),

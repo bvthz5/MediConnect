@@ -13,6 +13,8 @@ from app.modules.platform.schemas import (
     AuditLogListResponse,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
+    PlatformHospitalAdminInviteRequest,
+    PlatformHospitalAdminInviteResponse,
     PlatformHospitalAdminListResponse,
     PlatformHospitalAdminMembershipItem,
     PlatformHospitalCreateRequest,
@@ -20,6 +22,7 @@ from app.modules.platform.schemas import (
     PlatformHospitalListResponse,
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
+    PlatformLinkAdminIdentityRequest,
     PlatformSpecializationCreateRequest,
     PlatformSpecializationItem,
     PlatformSpecializationListResponse,
@@ -151,6 +154,47 @@ def assign_platform_hospital_admin(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> PlatformHospitalAdminMembershipItem:
     return service.assign_hospital_admin(principal, payload, correlation_id)
+
+
+@router.post(
+    "/hospital-admins/invitations",
+    response_model=PlatformHospitalAdminInviteResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def invite_platform_hospital_admin(
+    payload: PlatformHospitalAdminInviteRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformHospitalAdminInviteResponse:
+    return service.invite_hospital_admin(principal, payload, correlation_id)
+
+
+@router.post(
+    "/hospital-admins/memberships/{membership_id}/link-identity",
+    response_model=PlatformHospitalAdminMembershipItem,
+)
+def link_platform_hospital_admin_identity(
+    membership_id: int,
+    payload: PlatformLinkAdminIdentityRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformHospitalAdminMembershipItem:
+    return service.link_hospital_admin_identity(principal, membership_id, payload, correlation_id)
+
+
+@router.post(
+    "/hospital-admins/memberships/{membership_id}/resend-invitation",
+    response_model=PlatformHospitalAdminInviteResponse,
+)
+def resend_platform_hospital_admin_invitation(
+    membership_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformHospitalAdminInviteResponse:
+    return service.resend_hospital_admin_invitation(principal, membership_id, correlation_id)
 
 
 @router.post(

@@ -21,6 +21,8 @@ import type {
   PatientRegistrationResponse,
   PlatformAssignHospitalAdminRequest,
   PlatformDashboardResponse,
+  PlatformHospitalAdminInviteRequest,
+  PlatformHospitalAdminInviteResponse,
   PlatformHospitalAdminListResponse,
   PlatformHospitalAdminMembershipItem,
   PlatformHospitalCreateRequest,
@@ -28,6 +30,7 @@ import type {
   PlatformHospitalListResponse,
   PlatformHospitalSummary,
   PlatformHospitalUpdateRequest,
+  PlatformLinkAdminIdentityRequest,
   PlatformSpecializationCreateRequest,
   PlatformSpecializationItem,
   PlatformSpecializationListResponse,
@@ -192,6 +195,16 @@ export interface MediConnectApiClient {
   assignPlatformHospitalAdmin: (
     payload: PlatformAssignHospitalAdminRequest,
   ) => Promise<PlatformHospitalAdminMembershipItem>;
+  invitePlatformHospitalAdmin: (
+    payload: PlatformHospitalAdminInviteRequest,
+  ) => Promise<PlatformHospitalAdminInviteResponse>;
+  linkPlatformHospitalAdminIdentity: (
+    membershipId: number,
+    payload: PlatformLinkAdminIdentityRequest,
+  ) => Promise<PlatformHospitalAdminMembershipItem>;
+  resendPlatformHospitalAdminInvitation: (
+    membershipId: number,
+  ) => Promise<PlatformHospitalAdminInviteResponse>;
   activatePlatformHospitalAdminMembership: (
     membershipId: number,
   ) => Promise<PlatformHospitalAdminMembershipItem>;
@@ -508,6 +521,33 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.post<PlatformHospitalAdminMembershipItem>(
         "/api/v1/platform/hospital-admins/memberships",
         payload,
+      );
+      return response.data;
+    },
+    async invitePlatformHospitalAdmin(
+      payload: PlatformHospitalAdminInviteRequest,
+    ): Promise<PlatformHospitalAdminInviteResponse> {
+      const response = await http.post<PlatformHospitalAdminInviteResponse>(
+        "/api/v1/platform/hospital-admins/invitations",
+        payload,
+      );
+      return response.data;
+    },
+    async linkPlatformHospitalAdminIdentity(
+      membershipId: number,
+      payload: PlatformLinkAdminIdentityRequest,
+    ): Promise<PlatformHospitalAdminMembershipItem> {
+      const response = await http.post<PlatformHospitalAdminMembershipItem>(
+        `/api/v1/platform/hospital-admins/memberships/${membershipId}/link-identity`,
+        payload,
+      );
+      return response.data;
+    },
+    async resendPlatformHospitalAdminInvitation(
+      membershipId: number,
+    ): Promise<PlatformHospitalAdminInviteResponse> {
+      const response = await http.post<PlatformHospitalAdminInviteResponse>(
+        `/api/v1/platform/hospital-admins/memberships/${membershipId}/resend-invitation`,
       );
       return response.data;
     },

@@ -3,6 +3,8 @@ import type {
   AuditLogListResponse,
   PlatformAssignHospitalAdminRequest,
   PlatformDashboardResponse,
+  PlatformHospitalAdminInviteRequest,
+  PlatformHospitalAdminInviteResponse,
   PlatformHospitalAdminListResponse,
   PlatformHospitalAdminMembershipItem,
   PlatformHospitalCreateRequest,
@@ -10,6 +12,7 @@ import type {
   PlatformHospitalListResponse,
   PlatformHospitalSummary,
   PlatformHospitalUpdateRequest,
+  PlatformLinkAdminIdentityRequest,
   PlatformSpecializationCreateRequest,
   PlatformSpecializationItem,
   PlatformSpecializationListResponse,
@@ -100,6 +103,25 @@ export function assignPlatformHospitalAdmin(
   payload: PlatformAssignHospitalAdminRequest,
 ): Promise<PlatformHospitalAdminMembershipItem> {
   return adminApiClient.assignPlatformHospitalAdmin(payload);
+}
+
+export function invitePlatformHospitalAdmin(
+  payload: PlatformHospitalAdminInviteRequest,
+): Promise<PlatformHospitalAdminInviteResponse> {
+  return adminApiClient.invitePlatformHospitalAdmin(payload);
+}
+
+export function linkPlatformHospitalAdminIdentity(
+  membershipId: number,
+  payload: PlatformLinkAdminIdentityRequest,
+): Promise<PlatformHospitalAdminMembershipItem> {
+  return adminApiClient.linkPlatformHospitalAdminIdentity(membershipId, payload);
+}
+
+export function resendPlatformHospitalAdminInvitation(
+  membershipId: number,
+): Promise<PlatformHospitalAdminInviteResponse> {
+  return adminApiClient.resendPlatformHospitalAdminInvitation(membershipId);
 }
 
 export function setPlatformHospitalAdminActive(

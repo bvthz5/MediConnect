@@ -34,6 +34,8 @@ from app.modules.platform.schemas import (
     AuditLogListResponse,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
+    PlatformHospitalAdminInviteRequest,
+    PlatformHospitalAdminInviteResponse,
     PlatformHospitalAdminListResponse,
     PlatformHospitalAdminMembershipItem,
     PlatformHospitalCreateRequest,
@@ -41,6 +43,7 @@ from app.modules.platform.schemas import (
     PlatformHospitalListResponse,
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
+    PlatformLinkAdminIdentityRequest,
     PlatformSpecializationCreateRequest,
     PlatformSpecializationItem,
     PlatformSpecializationListResponse,
@@ -49,6 +52,20 @@ from app.modules.platform.schemas import (
     PlatformUserSummary,
 )
 from app.shared.constants.roles import RoleName
+from app.shared.constants.statuses import AccountStatus, IdentityProvider
+
+PENDING_INVITE_PREFIX = "pending-invite:"
+
+
+def _derive_membership_status(
+    user: UserAccount, membership: HospitalMembership
+) -> tuple[str, bool]:
+    linked = not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+    if not linked or user.account_status == AccountStatus.PENDING.value:
+        return "PendingInvitation", linked
+    if membership.is_active and user.account_status == AccountStatus.ACTIVE.value:
+        return "Active", linked
+    return "Suspended", linked
 
 
 def _require_super_admin(principal: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
@@ -84,6 +101,9 @@ class PlatformRepository:
                     func.sum(case((Hospital.hospital_status == "Active", 1), else_=0)), 0
                 ),
                 func.coalesce(
+                    func.sum(case((Hospital.hospital_status == "Pending", 1), else_=0)), 0
+                ),
+                func.coalesce(
                     func.sum(case((Hospital.hospital_status != "Active", 1), else_=0)), 0
                 ),
             )
@@ -101,7 +121,18 @@ class PlatformRepository:
                 select(func.count(func.distinct(UserRole.user_id)))
                 .join(Role, Role.role_id == UserRole.role_id)
                 .where(
-                    Role.role_name == RoleName.HOSPITAL_ADMIN.value, UserRole.is_active.is_(True)
+                    Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                    UserRole.is_active == True,  # noqa: E712
+                )
+            ).scalar_one()
+        )
+        active_memberships_count = int(
+            self.session.execute(
+                select(func.count(HospitalMembership.membership_id))
+                .join(Role, Role.role_id == HospitalMembership.role_id)
+                .where(
+                    Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                    HospitalMembership.is_active == True,  # noqa: E712
                 )
             ).scalar_one()
         )
@@ -114,10 +145,12 @@ class PlatformRepository:
         return PlatformDashboardResponse(
             total_hospitals=int(h_row[0] or 0),
             active_hospitals=int(h_row[1] or 0),
-            inactive_hospitals=int(h_row[2] or 0),
+            pending_hospitals=int(h_row[2] or 0),
+            inactive_hospitals=int(h_row[3] or 0),
             total_users=int(u_row[0] or 0),
             active_users=int(u_row[1] or 0),
             hospital_admin_count=admin_count,
+            active_hospital_memberships=active_memberships_count,
             global_specializations_count=spec_count,
             recent_audit_events_count=audit_count,
         )
@@ -173,7 +206,7 @@ class PlatformRepository:
                 .join(Role, Role.role_id == HospitalMembership.role_id)
                 .where(
                     HospitalMembership.hospital_id == hospital_id,
-                    HospitalMembership.is_active.is_(True),
+                    HospitalMembership.is_active == True,  # noqa: E712
                     Role.role_name == RoleName.HOSPITAL_ADMIN.value,
                 )
             ).scalar_one()
@@ -214,7 +247,7 @@ class PlatformRepository:
             role_subq = (
                 select(UserRole.user_id)
                 .join(Role, Role.role_id == UserRole.role_id)
-                .where(Role.role_name == role, UserRole.is_active.is_(True))
+                .where(Role.role_name == role, UserRole.is_active == True)  # noqa: E712
             )
             filters.append(UserAccount.user_id.in_(role_subq))
 
@@ -239,7 +272,7 @@ class PlatformRepository:
         role_rows = self.session.execute(
             select(UserRole.user_id, Role.role_name)
             .join(Role, Role.role_id == UserRole.role_id)
-            .where(UserRole.user_id.in_(user_ids), UserRole.is_active.is_(True))
+            .where(UserRole.user_id.in_(user_ids), UserRole.is_active == True)  # noqa: E712
         ).all()
         role_map: dict[int, list[str]] = {uid: [] for uid in user_ids}
         for uid, role_name in role_rows:
@@ -289,21 +322,25 @@ class PlatformRepository:
             .limit(page_size)
         ).all()
 
-        items = [
-            PlatformHospitalAdminMembershipItem(
-                membership_id=m.membership_id,
-                hospital_id=h.hospital_id,
-                hospital_code=h.hospital_code,
-                hospital_name=h.hospital_name,
-                user_id=u.user_id,
-                email=u.email or "",
-                display_name=u.display_name,
-                account_status=u.account_status,
-                is_active=bool(m.is_active),
-                created_at=m.created_at,
+        items: list[PlatformHospitalAdminMembershipItem] = []
+        for m, h, u in rows:
+            inv_status, linked = _derive_membership_status(u, m)
+            items.append(
+                PlatformHospitalAdminMembershipItem(
+                    membership_id=m.membership_id,
+                    hospital_id=h.hospital_id,
+                    hospital_code=h.hospital_code,
+                    hospital_name=h.hospital_name,
+                    user_id=u.user_id,
+                    email=u.email or "",
+                    display_name=u.display_name,
+                    account_status=u.account_status,
+                    invitation_status=inv_status,  # type: ignore[arg-type]
+                    identity_linked=linked,
+                    is_active=bool(m.is_active),
+                    created_at=m.created_at,
+                )
             )
-            for m, h, u in rows
-        ]
         return items, total
 
     def list_global_specializations(
@@ -649,9 +686,9 @@ class PlatformService:
         ).scalar_one_or_none()
         if user is None:
             raise NotFoundError(f"UserAccount {payload.user_id} was not found.")
-        if user.identity_provider != "MicrosoftEntraID":
+        if user.identity_provider != IdentityProvider.ENTRA_ID.value:
             raise DomainValidationError(
-                "HospitalAdmin memberships require a MicrosoftEntraID workforce account."
+                "HospitalAdmin memberships require an EntraID workforce account."
             )
 
         role = self.repository.session.execute(
@@ -709,6 +746,7 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(membership)
+        inv_status, linked = _derive_membership_status(user, membership)
         return PlatformHospitalAdminMembershipItem(
             membership_id=membership.membership_id,
             hospital_id=hospital.hospital_id,
@@ -718,8 +756,251 @@ class PlatformService:
             email=user.email or "",
             display_name=user.display_name,
             account_status=user.account_status,
+            invitation_status=inv_status,  # type: ignore[arg-type]
+            identity_linked=linked,
             is_active=bool(membership.is_active),
             created_at=membership.created_at,
+        )
+
+    def invite_hospital_admin(
+        self,
+        principal: AuthenticatedPrincipal,
+        payload: PlatformHospitalAdminInviteRequest,
+        correlation_id: str | None,
+    ) -> PlatformHospitalAdminInviteResponse:
+        _require_super_admin(principal)
+        hospital = self.repository.get_hospital(payload.hospital_id)
+        role = self.repository.session.execute(
+            select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
+        ).scalar_one_or_none()
+        if role is None:
+            raise NotFoundError("HospitalAdmin role record was not found.")
+
+        existing_user = self.repository.session.execute(
+            select(UserAccount).where(
+                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                func.lower(UserAccount.email) == payload.work_email,
+            )
+        ).scalar_one_or_none()
+
+        if existing_user is None:
+            oid = (
+                payload.external_subject_id.strip()
+                if payload.external_subject_id
+                else f"{PENDING_INVITE_PREFIX}{uuid.uuid4()}"
+            )
+            linked = not oid.startswith(PENDING_INVITE_PREFIX)
+            user = UserAccount(
+                identity_provider=IdentityProvider.ENTRA_ID.value,
+                external_subject_id=oid,
+                email=payload.work_email,
+                display_name=payload.full_name,
+                account_status=(
+                    AccountStatus.ACTIVE.value if linked else AccountStatus.PENDING.value
+                ),
+            )
+            self.repository.session.add(user)
+            self.repository.session.flush()
+        else:
+            user = existing_user
+            linked = not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+            if payload.external_subject_id and not linked:
+                user.external_subject_id = payload.external_subject_id.strip()
+                user.account_status = AccountStatus.ACTIVE.value
+                linked = True
+
+        existing_user_role = self.repository.session.execute(
+            select(UserRole).where(
+                UserRole.user_id == user.user_id, UserRole.role_id == role.role_id
+            )
+        ).scalar_one_or_none()
+        if existing_user_role is None:
+            self.repository.session.add(
+                UserRole(
+                    user_id=user.user_id,
+                    role_id=role.role_id,
+                    is_active=True,
+                )
+            )
+        elif not existing_user_role.is_active:
+            existing_user_role.is_active = True
+
+        existing_membership = self.repository.session.execute(
+            select(HospitalMembership).where(
+                HospitalMembership.hospital_id == hospital.hospital_id,
+                HospitalMembership.user_id == user.user_id,
+                HospitalMembership.role_id == role.role_id,
+            )
+        ).scalar_one_or_none()
+        if existing_membership is not None:
+            raise ConflictError(
+                "A HospitalAdmin membership or invitation already exists for this user "
+                "and hospital."
+            )
+
+        membership_active = bool(linked and user.account_status == AccountStatus.ACTIVE.value)
+        membership = HospitalMembership(
+            hospital_id=hospital.hospital_id,
+            user_id=user.user_id,
+            role_id=role.role_id,
+            is_active=membership_active,
+        )
+        self.repository.session.add(membership)
+        self.repository.session.flush()
+
+        inv_status, _ = _derive_membership_status(user, membership)
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="HospitalAdminInvited" if not linked else "HospitalAdminMembershipAssigned",
+            entity_name="HospitalMembership",
+            entity_id=str(membership.membership_id),
+            summary=(
+                f"Invited HospitalAdmin '{payload.work_email}' for '{hospital.hospital_code}' "
+                f"(status={inv_status}, invited_by={principal.user_id})."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=hospital.hospital_id,
+        )
+        self.repository.commit()
+        self.repository.session.refresh(membership)
+        return PlatformHospitalAdminInviteResponse(
+            membership=PlatformHospitalAdminMembershipItem(
+                membership_id=membership.membership_id,
+                hospital_id=hospital.hospital_id,
+                hospital_code=hospital.hospital_code,
+                hospital_name=hospital.hospital_name,
+                user_id=user.user_id,
+                email=user.email or "",
+                display_name=user.display_name,
+                account_status=user.account_status,
+                invitation_status=inv_status,  # type: ignore[arg-type]
+                identity_linked=linked,
+                is_active=bool(membership.is_active),
+                created_at=membership.created_at,
+            ),
+            invitation_status="Active" if membership_active else "PendingInvitation",
+            email_delivery_status="not_configured",
+            email_delivery_note=(
+                "Invitation recorded in database. Automated email delivery is not configured in "
+                "this environment; share the Microsoft Entra ID sign-in link and link the verified "
+                "Entra Object ID before activating hospital access."
+            ),
+        )
+
+    def link_hospital_admin_identity(
+        self,
+        principal: AuthenticatedPrincipal,
+        membership_id: int,
+        payload: PlatformLinkAdminIdentityRequest,
+        correlation_id: str | None,
+    ) -> PlatformHospitalAdminMembershipItem:
+        _require_super_admin(principal)
+        row = self.repository.session.execute(
+            select(HospitalMembership, Hospital, UserAccount, Role)
+            .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+            .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(
+                HospitalMembership.membership_id == membership_id,
+                Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+            )
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
+        membership, hospital, user, _role = row
+        dup = self.repository.session.execute(
+            select(UserAccount.user_id).where(
+                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                UserAccount.external_subject_id == payload.external_subject_id,
+                UserAccount.user_id != user.user_id,
+            )
+        ).scalar_one_or_none()
+        if dup is not None:
+            raise ConflictError("This Entra Object ID is already linked to another user account.")
+        user.external_subject_id = payload.external_subject_id
+        user.account_status = AccountStatus.ACTIVE.value
+        membership.is_active = True
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="HospitalAdminIdentityLinked",
+            entity_name="HospitalMembership",
+            entity_id=str(membership_id),
+            summary=(
+                f"Linked verified Entra OID '{payload.external_subject_id}' and activated "
+                f"HospitalAdmin '{user.email}' for '{hospital.hospital_code}'."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=hospital.hospital_id,
+        )
+        self.repository.commit()
+        self.repository.session.refresh(membership)
+        return PlatformHospitalAdminMembershipItem(
+            membership_id=membership.membership_id,
+            hospital_id=hospital.hospital_id,
+            hospital_code=hospital.hospital_code,
+            hospital_name=hospital.hospital_name,
+            user_id=user.user_id,
+            email=user.email or "",
+            display_name=user.display_name,
+            account_status=user.account_status,
+            invitation_status="Active",
+            identity_linked=True,
+            is_active=True,
+            created_at=membership.created_at,
+        )
+
+    def resend_hospital_admin_invitation(
+        self,
+        principal: AuthenticatedPrincipal,
+        membership_id: int,
+        correlation_id: str | None,
+    ) -> PlatformHospitalAdminInviteResponse:
+        _require_super_admin(principal)
+        row = self.repository.session.execute(
+            select(HospitalMembership, Hospital, UserAccount, Role)
+            .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+            .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(
+                HospitalMembership.membership_id == membership_id,
+                Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+            )
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
+        membership, hospital, user, _role = row
+        inv_status, linked = _derive_membership_status(user, membership)
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="HospitalAdminInvitationResent",
+            entity_name="HospitalMembership",
+            entity_id=str(membership_id),
+            summary=f"Recorded invitation resend for '{user.email}' at '{hospital.hospital_code}'.",
+            correlation_id=correlation_id,
+            hospital_id=hospital.hospital_id,
+        )
+        self.repository.commit()
+        return PlatformHospitalAdminInviteResponse(
+            membership=PlatformHospitalAdminMembershipItem(
+                membership_id=membership.membership_id,
+                hospital_id=hospital.hospital_id,
+                hospital_code=hospital.hospital_code,
+                hospital_name=hospital.hospital_name,
+                user_id=user.user_id,
+                email=user.email or "",
+                display_name=user.display_name,
+                account_status=user.account_status,
+                invitation_status=inv_status,  # type: ignore[arg-type]
+                identity_linked=linked,
+                is_active=bool(membership.is_active),
+                created_at=membership.created_at,
+            ),
+            invitation_status="Active" if membership.is_active else "PendingInvitation",
+            email_delivery_status="not_configured",
+            email_delivery_note=(
+                "Invitation resend audited. Automated email delivery is not configured in this "
+                "environment."
+            ),
         )
 
     def set_hospital_admin_membership_active(
@@ -743,6 +1024,10 @@ class PlatformService:
         if row is None:
             raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
         membership, hospital, user, _role = row
+        if is_active and user.external_subject_id.startswith(PENDING_INVITE_PREFIX):
+            raise DomainValidationError(
+                "Cannot activate membership before a verified Entra Object ID is linked."
+            )
         membership.is_active = is_active
         self.repository.add_audit(
             actor_user_id=principal.user_id,
@@ -762,6 +1047,7 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(membership)
+        inv_status, linked = _derive_membership_status(user, membership)
         return PlatformHospitalAdminMembershipItem(
             membership_id=membership.membership_id,
             hospital_id=hospital.hospital_id,
@@ -771,6 +1057,8 @@ class PlatformService:
             email=user.email or "",
             display_name=user.display_name,
             account_status=user.account_status,
+            invitation_status=inv_status,  # type: ignore[arg-type]
+            identity_linked=linked,
             is_active=bool(membership.is_active),
             created_at=membership.created_at,
         )

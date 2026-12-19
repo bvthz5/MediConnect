@@ -12,10 +12,12 @@ const apiMocks = vi.hoisted(() => ({
   getPlatformDashboard: vi.fn().mockResolvedValue({
     total_hospitals: 2,
     active_hospitals: 2,
-    inactive_hospitals: 0,
+    pending_hospitals: 1,
+    inactive_hospitals: 1,
     total_users: 10,
     active_users: 9,
     hospital_admin_count: 3,
+    active_hospital_memberships: 3,
     global_specializations_count: 6,
     recent_audit_events_count: 25,
   }),

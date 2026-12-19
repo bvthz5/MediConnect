@@ -54,28 +54,42 @@ export function PlatformDashboardPage() {
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-medium uppercase text-slate-500">Registered Hospitals</p>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <p className="text-xs font-medium uppercase text-slate-500">Total Hospitals</p>
           <p className="mt-1 text-2xl font-semibold text-slate-900">{d.total_hospitals}</p>
           <p className="mt-1 text-xs text-emerald-700">{d.active_hospitals} active</p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <p className="text-xs font-medium uppercase text-slate-500">Pending Onboarding</p>
+          <p className="mt-1 text-2xl font-semibold text-amber-700">{d.pending_hospitals}</p>
+          <p className="mt-1 text-xs text-slate-600">{d.inactive_hospitals} non-active total</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <p className="text-xs font-medium uppercase text-slate-500">Total Administrators</p>
+          <p className="mt-1 text-2xl font-semibold text-indigo-700">{d.hospital_admin_count}</p>
+          <p className="mt-1 text-xs text-slate-600">
+            {d.active_hospital_memberships} active hospital memberships
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <p className="text-xs font-medium uppercase text-slate-500">Platform Users</p>
           <p className="mt-1 text-2xl font-semibold text-slate-900">{d.total_users}</p>
           <p className="mt-1 text-xs text-slate-600">{d.active_users} active accounts</p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-medium uppercase text-slate-500">Hospital Admins</p>
-          <p className="mt-1 text-2xl font-semibold text-indigo-700">{d.hospital_admin_count}</p>
-          <p className="mt-1 text-xs text-slate-600">Active role holders</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <p className="text-xs font-medium uppercase text-slate-500">Global Specializations</p>
           <p className="mt-1 text-2xl font-semibold text-slate-900">
             {d.global_specializations_count}
           </p>
-          <p className="mt-1 text-xs text-slate-600">{d.recent_audit_events_count} audit events</p>
+          <p className="mt-1 text-xs text-slate-600">Shared clinical catalog</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <p className="text-xs font-medium uppercase text-slate-500">Recent Audit Activity</p>
+          <p className="mt-1 text-2xl font-semibold text-slate-900">
+            {d.recent_audit_events_count}
+          </p>
+          <p className="mt-1 text-xs text-slate-600">Platform &amp; hospital audit events</p>
         </div>
       </div>
 

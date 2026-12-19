@@ -18,10 +18,12 @@ def _clean_text(value: str, label: str) -> str:
 class PlatformDashboardResponse(BaseModel):
     total_hospitals: int
     active_hospitals: int
+    pending_hospitals: int
     inactive_hospitals: int
     total_users: int
     active_users: int
     hospital_admin_count: int
+    active_hospital_memberships: int
     global_specializations_count: int
     recent_audit_events_count: int
 
@@ -117,8 +119,50 @@ class PlatformHospitalAdminMembershipItem(BaseModel):
     email: str
     display_name: str
     account_status: str
+    invitation_status: Literal["PendingInvitation", "Active", "Suspended"]
+    identity_linked: bool
     is_active: bool
     created_at: datetime
+
+
+class PlatformHospitalAdminInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hospital_id: int = Field(ge=1)
+    full_name: str = Field(min_length=2, max_length=150)
+    work_email: str = Field(min_length=5, max_length=254)
+    external_subject_id: str | None = Field(default=None, max_length=200)
+
+    @field_validator("full_name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        return _clean_text(value, "Full name")
+
+    @field_validator("work_email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@", 1)[-1]:
+            raise ValueError("Enter a valid work email address.")
+        return cleaned
+
+
+class PlatformHospitalAdminInviteResponse(BaseModel):
+    membership: PlatformHospitalAdminMembershipItem
+    invitation_status: Literal["PendingInvitation", "Active"]
+    email_delivery_status: Literal["not_configured"]
+    email_delivery_note: str
+
+
+class PlatformLinkAdminIdentityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    external_subject_id: str = Field(min_length=6, max_length=200)
+
+    @field_validator("external_subject_id")
+    @classmethod
+    def normalize_oid(cls, value: str) -> str:
+        return _clean_text(value, "Entra Object ID")
 
 
 class PlatformHospitalAdminListResponse(BaseModel):
