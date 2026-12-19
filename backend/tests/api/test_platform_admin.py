@@ -110,6 +110,56 @@ def platform_world(
             )
             """,
             """
+            CREATE TABLE Doctor (
+                DoctorID INTEGER PRIMARY KEY AUTOINCREMENT,
+                UserID INTEGER NOT NULL UNIQUE,
+                MedicalLicenseNumber TEXT NOT NULL UNIQUE,
+                ConsultationFee NUMERIC(10, 2) NOT NULL DEFAULT 50.00,
+                YearsOfExperience INTEGER NOT NULL DEFAULT 5,
+                Bio TEXT NULL,
+                DoctorStatus TEXT NOT NULL DEFAULT 'Active',
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE HospitalDoctor (
+                HospitalDoctorID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                DoctorID INTEGER NOT NULL,
+                DoctorStatus TEXT NOT NULL DEFAULT 'Active',
+                ConsultationFee NUMERIC(10, 2) NOT NULL DEFAULT 50.00,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (HospitalID, DoctorID)
+            )
+            """,
+            """
+            CREATE TABLE Patient (
+                PatientID INTEGER PRIMARY KEY AUTOINCREMENT,
+                UserID INTEGER NOT NULL UNIQUE,
+                DateOfBirth TEXT NULL,
+                Gender TEXT NULL,
+                PhoneNumber TEXT NULL,
+                EmergencyContactName TEXT NULL,
+                EmergencyContactPhone TEXT NULL,
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE HospitalConfiguration (
+                ConfigID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                ConfigKey TEXT NOT NULL,
+                ConfigValue TEXT NOT NULL,
+                UpdatedByUserID INTEGER NULL,
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (HospitalID, ConfigKey)
+            )
+            """,
+            """
             CREATE TABLE AuditEvent (
                 AuditEventID INTEGER PRIMARY KEY AUTOINCREMENT,
                 ActorUserID INTEGER NULL,
@@ -352,3 +402,118 @@ def test_role_separation_and_hospital_scoped_audit_logs(
         ).status_code
         == 403
     )
+
+    # Non-SuperAdmin roles cannot access expanded governance endpoints
+    for key in ("admin_a", "doctor_a", "patient_a"):
+        for path in (
+            "/api/v1/platform/roles",
+            "/api/v1/platform/reports",
+            "/api/v1/platform/settings",
+            "/api/v1/platform/notifications",
+            "/api/v1/platform/system-health",
+            "/api/v1/platform/users/10",
+        ):
+            assert world.client.get(path, headers=headers(key, HOSPITAL_A)).status_code == 403
+        assert (
+            world.client.post(
+                f"/api/v1/platform/hospitals/{HOSPITAL_A}/suspend",
+                headers=headers(key, HOSPITAL_A),
+            ).status_code
+            == 403
+        )
+
+
+def test_superadmin_governance_roles_reports_settings_health_and_lifecycle(
+    platform_world: tuple[TwoHospitalWorld, sessionmaker[Session]],
+) -> None:
+    world, session_factory = platform_world
+    hdr_super = headers("superadmin")
+
+    with session_factory() as db:
+        db.connection().exec_driver_sql(
+            "INSERT INTO HospitalConfiguration (HospitalID, ConfigKey, ConfigValue) "
+            "VALUES (1, 'TimeZone', 'Asia/Kolkata')"
+        )
+        db.connection().exec_driver_sql(
+            "INSERT INTO Doctor (DoctorID, UserID, MedicalLicenseNumber, DoctorStatus) "
+            "VALUES (1, 10, 'LIC-1001', 'Active')"
+        )
+        db.connection().exec_driver_sql(
+            "INSERT INTO HospitalDoctor (HospitalID, DoctorID, DoctorStatus) "
+            "VALUES (1, 1, 'Active')"
+        )
+        db.connection().exec_driver_sql("INSERT INTO Patient (PatientID, UserID) VALUES (1, 11)")
+        db.commit()
+
+    # Dashboard includes expanded KPIs & analytics
+    dash = world.client.get("/api/v1/platform/dashboard?days=14", headers=hdr_super)
+    assert dash.status_code == 200
+    dash_json = dash.json()
+    assert dash_json["total_doctors"] == 1
+    assert dash_json["total_patients"] == 1
+    assert len(dash_json["hospital_growth"]) == 14
+    assert len(dash_json["user_registrations"]) == 14
+    assert len(dash_json["hospital_status_distribution"]) == 4
+
+    # Hospital detail includes doctor_count, configuration_summary, audit_history
+    detail = world.client.get("/api/v1/platform/hospitals/1", headers=hdr_super)
+    assert detail.status_code == 200
+    detail_json = detail.json()
+    assert detail_json["doctor_count"] == 1
+    assert detail_json["configuration_summary"]["TimeZone"] == "Asia/Kolkata"
+
+    # Suspend hospital
+    susp = world.client.post("/api/v1/platform/hospitals/2/suspend", headers=hdr_super)
+    assert susp.status_code == 200
+    assert susp.json()["hospital_status"] == "Suspended"
+
+    # User detail & status lifecycle (and self-deactivation prevention)
+    user_detail = world.client.get("/api/v1/platform/users/10", headers=hdr_super)
+    assert user_detail.status_code == 200
+    assert user_detail.json()["user_id"] == 10
+
+    deact = world.client.post("/api/v1/platform/users/10/deactivate", headers=hdr_super)
+    assert deact.status_code == 200
+    assert deact.json()["account_status"] == "Disabled"
+
+    react = world.client.post("/api/v1/platform/users/10/activate", headers=hdr_super)
+    assert react.status_code == 200
+    assert react.json()["account_status"] == "Active"
+
+    # Assign then revoke HospitalAdmin membership
+    assign = world.client.post(
+        "/api/v1/platform/hospital-admins/memberships",
+        headers=hdr_super,
+        json={"hospital_id": 1, "user_id": 10},
+    )
+    assert assign.status_code == 201
+    mid = assign.json()["membership_id"]
+    rev = world.client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{mid}/revoke",
+        headers=hdr_super,
+    )
+    assert rev.status_code == 200
+    assert rev.json()["is_active"] is False
+
+    # Roles, Reports, Settings, Notifications, System Health
+    roles_res = world.client.get("/api/v1/platform/roles", headers=hdr_super)
+    assert roles_res.status_code == 200
+    assert any(r["role_name"] == "SuperAdmin" for r in roles_res.json()["roles"])
+
+    rep_res = world.client.get("/api/v1/platform/reports?days=7", headers=hdr_super)
+    assert rep_res.status_code == 200
+    assert len(rep_res.json()["hospital_registrations"]) == 7
+
+    set_res = world.client.get("/api/v1/platform/settings", headers=hdr_super)
+    assert set_res.status_code == 200
+    assert set_res.json()["self_assign_superadmin_allowed"] is False
+
+    notif_res = world.client.get("/api/v1/platform/notifications", headers=hdr_super)
+    assert notif_res.status_code == 200
+    assert notif_res.json()["total"] >= 1
+
+    health_res = world.client.get("/api/v1/platform/system-health", headers=hdr_super)
+    assert health_res.status_code == 200
+    assert health_res.json()["api_status"] == "ok"
+    assert health_res.json()["database_status"] == "connected"
+    assert health_res.json()["database_latency_ms"] is not None

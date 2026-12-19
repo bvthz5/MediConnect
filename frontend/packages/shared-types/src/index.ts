@@ -291,17 +291,37 @@ export interface SpecializationCreateRequest {
   specialization_name: string;
 }
 
+export interface TimeSeriesPoint {
+  label: string;
+  count: number;
+}
+
+export interface StatusBreakdownItem {
+  status: string;
+  count: number;
+}
+
 export interface PlatformDashboardResponse {
   total_hospitals: number;
   active_hospitals: number;
   pending_hospitals: number;
   inactive_hospitals: number;
+  suspended_hospitals: number;
   total_users: number;
   active_users: number;
+  super_admin_count: number;
   hospital_admin_count: number;
   active_hospital_memberships: number;
+  total_doctors: number;
+  total_patients: number;
   global_specializations_count: number;
   recent_audit_events_count: number;
+  hospital_status_distribution: StatusBreakdownItem[];
+  hospital_growth: TimeSeriesPoint[];
+  user_registrations: TimeSeriesPoint[];
+  recent_hospitals: PlatformHospitalSummary[];
+  recent_audit_events: AuditLogItem[];
+  recent_security_events: AuditLogItem[];
 }
 
 export interface PlatformHospitalSummary {
@@ -314,10 +334,29 @@ export interface PlatformHospitalSummary {
   updated_at: string;
 }
 
+export interface PlatformHospitalDepartmentItem {
+  department_id: number;
+  department_name: string;
+  description: string | null;
+  is_active: boolean;
+}
+
+export interface PlatformHospitalSpecializationItem {
+  specialization_id: number;
+  specialization_name: string;
+  is_active: boolean;
+}
+
 export interface PlatformHospitalDetailResponse extends PlatformHospitalSummary {
   active_admin_count: number;
   department_count: number;
   specialization_count: number;
+  doctor_count: number;
+  configuration_summary: Record<string, string>;
+  administrators: PlatformHospitalAdminMembershipItem[];
+  departments: PlatformHospitalDepartmentItem[];
+  specializations: PlatformHospitalSpecializationItem[];
+  audit_history: AuditLogItem[];
 }
 
 export interface PlatformHospitalListResponse {
@@ -347,9 +386,15 @@ export interface PlatformUserSummary {
   display_name: string;
   identity_provider: string;
   account_status: string;
+  identity_linked: boolean;
   is_active: boolean;
   roles: string[];
   created_at: string;
+}
+
+export interface PlatformUserDetailResponse extends PlatformUserSummary {
+  memberships: PlatformHospitalAdminMembershipItem[];
+  audit_history: AuditLogItem[];
 }
 
 export interface PlatformUserListResponse {
@@ -410,6 +455,7 @@ export interface PlatformSpecializationItem {
   specialization_id: number;
   specialization_name: string;
   is_active: boolean;
+  hospital_count: number;
 }
 
 export interface PlatformSpecializationListResponse {
@@ -446,4 +492,67 @@ export interface AuditLogListResponse {
   page: number;
   page_size: number;
   total_pages: number;
+}
+
+export interface RoleCatalogItem {
+  role_id: number;
+  role_name: string;
+  description: string;
+  user_count: number;
+  permissions: string[];
+}
+
+export interface PlatformRolesResponse {
+  roles: RoleCatalogItem[];
+  recent_role_events: AuditLogItem[];
+}
+
+export interface PlatformReportsResponse {
+  generated_at_utc: string;
+  hospital_status_breakdown: StatusBreakdownItem[];
+  role_distribution: StatusBreakdownItem[];
+  onboarding_funnel: StatusBreakdownItem[];
+  hospital_registrations: TimeSeriesPoint[];
+  user_registrations: TimeSeriesPoint[];
+  recent_hospitals: PlatformHospitalSummary[];
+  recent_memberships: PlatformHospitalAdminMembershipItem[];
+}
+
+export interface PlatformSettingsResponse {
+  app_name: string;
+  app_version: string;
+  environment: string;
+  auth_mode: string;
+  db_auth_mode: string;
+  db_rls_enabled: boolean;
+  mfa_required_for_admin_and_doctor: boolean;
+  email_delivery_configured: boolean;
+  self_assign_superadmin_allowed: boolean;
+}
+
+export interface PlatformNotificationItem {
+  notification_id: string;
+  category: "hospital" | "onboarding" | "security" | "audit";
+  severity: "info" | "warning" | "critical";
+  title: string;
+  description: string;
+  occurred_at: string;
+  target_path: string;
+}
+
+export interface PlatformNotificationsResponse {
+  items: PlatformNotificationItem[];
+  total: number;
+}
+
+export interface PlatformSystemHealthResponse {
+  api_status: "ok" | "degraded";
+  database_status: "connected" | "unavailable";
+  database_latency_ms: number | null;
+  app_version: string;
+  environment: string;
+  auth_mode: string;
+  db_rls_enabled: boolean;
+  email_delivery_status: "not_configured" | "configured";
+  checked_at_utc: string;
 }

@@ -18,50 +18,56 @@ export const PLATFORM_NAV_GROUPS: readonly AdminNavGroup[] = [
     label: "Platform Overview",
     items: [
       {
-        label: "Platform Dashboard",
+        label: "Dashboard",
         to: "/platform/dashboard",
         icon: "dashboard",
-        description: "Multi-hospital platform health, tenant counts, and governance metrics.",
+        description: "Multi-hospital platform KPIs, registration trends, and governance feed.",
       },
       {
-        label: "Platform Reports",
+        label: "Reports & Analytics",
         to: "/platform/reports",
         icon: "chart",
-        description: "Aggregate cross-tenant operational summaries (zero clinical PHI).",
+        description: "Cross-tenant operational analytics, onboarding funnel, and CSV exports.",
       },
     ],
   },
   {
-    label: "Tenants & Identity",
+    label: "Organization",
     items: [
       {
         label: "Hospitals",
         to: "/platform/hospitals",
         icon: "building",
-        description: "Register, configure, activate, and deactivate hospital tenants.",
+        description: "Register, inspect, activate, suspend, and deactivate hospital tenants.",
       },
       {
         label: "Hospital Admins",
         to: "/platform/hospital-admins",
-        icon: "users",
-        description: "Assign and manage HospitalAdmin memberships across hospitals.",
+        icon: "userCheck",
+        description: "Invite, link Entra ID, activate, suspend, and revoke HospitalAdmins.",
       },
       {
-        label: "Users",
+        label: "Platform Users",
         to: "/platform/users",
         icon: "users",
-        description: "Directory of platform user accounts and role assignments.",
+        description: "Directory of platform user accounts, roles, and account status.",
       },
     ],
   },
   {
-    label: "Governance",
+    label: "Platform Governance",
     items: [
       {
-        label: "Global Catalog",
+        label: "Roles & Permissions",
+        to: "/platform/roles",
+        icon: "lock",
+        description: "Canonical RBAC roles, permission matrix, and role assignment audit.",
+      },
+      {
+        label: "Global Master Data",
         to: "/platform/master-data",
         icon: "layers",
-        description: "Manage shared clinical specialization catalog.",
+        description: "Shared clinical specialization catalog and hospital adoption counts.",
       },
       {
         label: "Audit Logs",
@@ -69,11 +75,28 @@ export const PLATFORM_NAV_GROUPS: readonly AdminNavGroup[] = [
         icon: "shieldCheck",
         description: "Platform-wide immutable administrative and security audit trail.",
       },
+    ],
+  },
+  {
+    label: "System",
+    items: [
       {
         label: "Platform Settings",
         to: "/platform/settings",
         icon: "sliders",
-        description: "Platform identity, RLS, and security posture overview.",
+        description: "Verified runtime identity, RLS, and security policy posture.",
+      },
+      {
+        label: "Notifications",
+        to: "/platform/notifications",
+        icon: "activity",
+        description: "Pending hospital activations, admin invitations, and security alerts.",
+      },
+      {
+        label: "System Health",
+        to: "/platform/system-health",
+        icon: "server",
+        description: "Live API, database connectivity latency, and environment diagnostics.",
       },
     ],
   },

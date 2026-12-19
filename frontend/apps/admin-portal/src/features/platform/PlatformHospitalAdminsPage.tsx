@@ -10,12 +10,16 @@ import {
   linkPlatformHospitalAdminIdentity,
   platformKeys,
   resendPlatformHospitalAdminInvitation,
+  revokePlatformHospitalAdmin,
   setPlatformHospitalAdminActive,
 } from "./platformApi";
 
 export function PlatformHospitalAdminsPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
+  const [invitationStatus, setInvitationStatus] = useState("");
+  const [sortBy, setSortBy] = useState("hospital_name");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [page, setPage] = useState(1);
 
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -29,8 +33,14 @@ export function PlatformHospitalAdminsPage() {
 
   const [banner, setBanner] = useState<{ kind: "success" | "error"; message: string } | null>(null);
 
-  const params: Record<string, string> = { page: String(page), page_size: "15" };
+  const params: Record<string, string> = {
+    page: String(page),
+    page_size: "15",
+    sort_by: sortBy,
+    sort_dir: sortDir,
+  };
   if (search.trim()) params.search = search.trim();
+  if (invitationStatus) params.invitation_status = invitationStatus;
 
   const membershipsQuery = useQuery({
     queryKey: platformKeys.hospitalAdmins(params),
@@ -53,7 +63,7 @@ export function PlatformHospitalAdminsPage() {
       }),
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalAdminsAll });
-      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboard });
+      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboardAll });
       setInviteOpen(false);
       setBanner({
         kind: "success",
@@ -69,7 +79,7 @@ export function PlatformHospitalAdminsPage() {
       }),
     onSuccess: async (updated) => {
       await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalAdminsAll });
-      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboard });
+      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboardAll });
       setLinkingItem(null);
       setLinkOidValue("");
       setBanner({
@@ -100,7 +110,7 @@ export function PlatformHospitalAdminsPage() {
       setPlatformHospitalAdminActive(input.membershipId, input.nextActive),
     onSuccess: async (updated) => {
       await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalAdminsAll });
-      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboard });
+      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboardAll });
       setBanner({
         kind: "success",
         message: `Membership for ${updated.email} (${updated.hospital_code}) ${updated.is_active ? "activated" : "suspended/revoked"}.`,
@@ -158,18 +168,52 @@ export function PlatformHospitalAdminsPage() {
         </div>
       )}
 
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-wrap gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <input
           type="search"
-          aria-label="Search hospital admin memberships"
+          aria-label="Search hospital admins"
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
             setPage(1);
           }}
           placeholder="Search by administrator email, name, or hospital..."
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          className="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
         />
+        <select
+          aria-label="Filter by onboarding status"
+          value={invitationStatus}
+          onChange={(e) => {
+            setInvitationStatus(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+        >
+          <option value="">All statuses</option>
+          <option value="Active">Active</option>
+          <option value="PendingInvitation">Pending Invitation</option>
+          <option value="Suspended">Suspended / Revoked</option>
+        </select>
+        <select
+          aria-label="Sort hospital admins by"
+          value={sortBy}
+          onChange={(e) => {
+            setSortBy(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+        >
+          <option value="hospital_name">Sort: Hospital</option>
+          <option value="display_name">Sort: Admin Name</option>
+          <option value="created_at">Sort: Created</option>
+        </select>
+        <button
+          type="button"
+          onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          {sortDir === "asc" ? "↑ Asc" : "↓ Desc"}
+        </button>
       </div>
 
       {membershipsQuery.isLoading ? (
@@ -265,6 +309,35 @@ export function PlatformHospitalAdminsPage() {
                             className="rounded px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
                           >
                             {m.is_active ? "Suspend" : "Activate"}
+                          </button>
+                        )}
+                        {m.is_active && (
+                          <button
+                            type="button"
+                            disabled={toggleMutation.isPending}
+                            onClick={async () => {
+                              try {
+                                const revoked = await revokePlatformHospitalAdmin(m.membership_id);
+                                await queryClient.invalidateQueries({
+                                  queryKey: platformKeys.hospitalAdminsAll,
+                                });
+                                setBanner({
+                                  kind: "success",
+                                  message: `Revoked membership for ${revoked.email} at ${revoked.hospital_code}.`,
+                                });
+                              } catch (err) {
+                                setBanner({
+                                  kind: "error",
+                                  message: extractPlatformError(
+                                    err,
+                                    "Unable to revoke membership.",
+                                  ),
+                                });
+                              }
+                            }}
+                            className="rounded px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                          >
+                            Revoke
                           </button>
                         )}
                       </div>

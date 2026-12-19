@@ -9,6 +9,7 @@ import {
   fetchPlatformHospitals,
   platformKeys,
   setPlatformHospitalActive,
+  suspendPlatformHospital,
   updatePlatformHospital,
 } from "./platformApi";
 
@@ -16,6 +17,8 @@ export function PlatformHospitalsPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [sortBy, setSortBy] = useState("hospital_name");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [page, setPage] = useState(1);
   const [banner, setBanner] = useState<{ kind: "success" | "error"; message: string } | null>(null);
 
@@ -30,7 +33,12 @@ export function PlatformHospitalsPage() {
     nextActive: boolean;
   } | null>(null);
 
-  const params: Record<string, string> = { page: String(page), page_size: "10" };
+  const params: Record<string, string> = {
+    page: String(page),
+    page_size: "10",
+    sort_by: sortBy,
+    sort_dir: sortDir,
+  };
   if (search.trim()) params.search = search.trim();
   if (statusFilter) params.hospital_status = statusFilter;
 
@@ -49,7 +57,7 @@ export function PlatformHospitalsPage() {
       }),
     onSuccess: async (created) => {
       await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalsAll });
-      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboard });
+      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboardAll });
       setFormMode(null);
       setBanner({
         kind: "success",
@@ -81,7 +89,7 @@ export function PlatformHospitalsPage() {
       setPlatformHospitalActive(input.hospitalId, input.nextActive),
     onSuccess: async (updated) => {
       await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalsAll });
-      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboard });
+      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboardAll });
       setConfirmToggle(null);
       setBanner({
         kind: "success",
@@ -93,6 +101,24 @@ export function PlatformHospitalsPage() {
       setBanner({
         kind: "error",
         message: extractPlatformError(err, "Unable to update hospital status."),
+      });
+    },
+  });
+
+  const suspendMutation = useMutation({
+    mutationFn: (hospitalId: number) => suspendPlatformHospital(hospitalId),
+    onSuccess: async (updated) => {
+      await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalsAll });
+      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboardAll });
+      setBanner({
+        kind: "success",
+        message: `Hospital "${updated.hospital_name}" suspended.`,
+      });
+    },
+    onError: (err) => {
+      setBanner({
+        kind: "error",
+        message: extractPlatformError(err, "Unable to suspend hospital."),
       });
     },
   });
@@ -182,6 +208,27 @@ export function PlatformHospitalsPage() {
           <option value="Pending">Pending</option>
           <option value="Suspended">Suspended</option>
         </select>
+        <select
+          aria-label="Sort hospitals by"
+          value={sortBy}
+          onChange={(e) => {
+            setSortBy(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+        >
+          <option value="hospital_name">Sort: Name</option>
+          <option value="hospital_code">Sort: Code</option>
+          <option value="hospital_status">Sort: Status</option>
+          <option value="created_at">Sort: Created Date</option>
+        </select>
+        <button
+          type="button"
+          onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          {sortDir === "asc" ? "↑ Asc" : "↓ Desc"}
+        </button>
       </div>
 
       {hospitalsQuery.isLoading ? (
@@ -251,6 +298,15 @@ export function PlatformHospitalsPage() {
                           >
                             {isActive ? "Deactivate" : "Activate"}
                           </button>
+                          {h.hospital_status !== "Suspended" && (
+                            <button
+                              type="button"
+                              onClick={() => suspendMutation.mutate(h.hospital_id)}
+                              className="rounded px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                            >
+                              Suspend
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

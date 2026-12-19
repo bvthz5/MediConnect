@@ -23,6 +23,9 @@ import {
 import { PlatformHospitalAdminsPage } from "./features/platform/PlatformHospitalAdminsPage";
 import { PlatformHospitalDetailPage } from "./features/platform/PlatformHospitalDetailPage";
 import { PlatformHospitalsPage } from "./features/platform/PlatformHospitalsPage";
+import { PlatformNotificationsPage } from "./features/platform/PlatformNotificationsPage";
+import { PlatformRolesPage } from "./features/platform/PlatformRolesPage";
+import { PlatformSystemHealthPage } from "./features/platform/PlatformSystemHealthPage";
 import { PlatformUsersPage } from "./features/platform/PlatformUsersPage";
 import { HospitalAdminLayout } from "./layouts/HospitalAdminLayout";
 import { PlatformAdminLayout } from "./layouts/PlatformAdminLayout";
@@ -126,6 +129,30 @@ export function App({ msal = msalInstance }: AppProps) {
                   element={
                     <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
                       <PlatformSettingsPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/roles"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformRolesPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/notifications"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformNotificationsPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/system-health"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformSystemHealthPage />
                     </AdminRouteGuard>
                   }
                 />

@@ -1,5 +1,6 @@
 """SuperAdmin-only platform governance routes (/api/v1/platform/*)."""
 
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
@@ -23,11 +24,19 @@ from app.modules.platform.schemas import (
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
     PlatformLinkAdminIdentityRequest,
+    PlatformNotificationsResponse,
+    PlatformReportsResponse,
+    PlatformRolesResponse,
+    PlatformSettingsResponse,
     PlatformSpecializationCreateRequest,
     PlatformSpecializationItem,
     PlatformSpecializationListResponse,
     PlatformSpecializationUpdateRequest,
+    PlatformSystemHealthResponse,
+    PlatformUserDetailResponse,
     PlatformUserListResponse,
+    PlatformUserSummary,
+    SortDirection,
 )
 from app.modules.platform.service import PlatformRepository, PlatformService
 
@@ -44,8 +53,9 @@ def get_platform_service(
 def get_platform_dashboard(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
+    days: Annotated[int, Query(ge=7, le=365)] = 30,
 ) -> PlatformDashboardResponse:
-    return service.get_dashboard(principal)
+    return service.get_dashboard(principal, days=days)
 
 
 @router.get("/hospitals", response_model=PlatformHospitalListResponse)
@@ -54,11 +64,23 @@ def list_platform_hospitals(
     service: Annotated[PlatformService, Depends(get_platform_service)],
     search: Annotated[str | None, Query(max_length=100)] = None,
     hospital_status: Annotated[str | None, Query(max_length=20)] = None,
+    sort_by: Annotated[str, Query(max_length=40)] = "hospital_name",
+    sort_dir: Annotated[SortDirection, Query()] = "asc",
+    date_from: Annotated[datetime | None, Query()] = None,
+    date_to: Annotated[datetime | None, Query()] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PlatformHospitalListResponse:
     return service.list_hospitals(
-        principal, search=search, status=hospital_status, page=page, page_size=page_size
+        principal,
+        search=search,
+        status=hospital_status,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        date_from=date_from,
+        date_to=date_to,
+        page=page,
+        page_size=page_size,
     )
 
 
@@ -116,16 +138,71 @@ def deactivate_platform_hospital(
     return service.set_hospital_status(principal, hospital_id, "Inactive", correlation_id)
 
 
+@router.post("/hospitals/{hospital_id}/suspend", response_model=PlatformHospitalSummary)
+def suspend_platform_hospital(
+    hospital_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformHospitalSummary:
+    return service.set_hospital_status(principal, hospital_id, "Suspended", correlation_id)
+
+
 @router.get("/users", response_model=PlatformUserListResponse)
 def list_platform_users(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     search: Annotated[str | None, Query(max_length=100)] = None,
     role: Annotated[str | None, Query(max_length=40)] = None,
+    account_status: Annotated[str | None, Query(max_length=20)] = None,
+    identity_provider: Annotated[str | None, Query(max_length=40)] = None,
+    hospital_id: Annotated[int | None, Query(ge=1)] = None,
+    sort_by: Annotated[str, Query(max_length=40)] = "user_id",
+    sort_dir: Annotated[SortDirection, Query()] = "asc",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PlatformUserListResponse:
-    return service.list_users(principal, search=search, role=role, page=page, page_size=page_size)
+    return service.list_users(
+        principal,
+        search=search,
+        role=role,
+        account_status=account_status,
+        identity_provider=identity_provider,
+        hospital_id=hospital_id,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/users/{user_id}", response_model=PlatformUserDetailResponse)
+def get_platform_user_detail(
+    user_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformUserDetailResponse:
+    return service.get_user_detail(principal, user_id)
+
+
+@router.post("/users/{user_id}/activate", response_model=PlatformUserSummary)
+def activate_platform_user(
+    user_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.set_user_account_status(principal, user_id, "Active", correlation_id)
+
+
+@router.post("/users/{user_id}/deactivate", response_model=PlatformUserSummary)
+def deactivate_platform_user(
+    user_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.set_user_account_status(principal, user_id, "Disabled", correlation_id)
 
 
 @router.get("/hospital-admins", response_model=PlatformHospitalAdminListResponse)
@@ -134,11 +211,23 @@ def list_platform_hospital_admins(
     service: Annotated[PlatformService, Depends(get_platform_service)],
     hospital_id: Annotated[int | None, Query(ge=1)] = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
+    account_status: Annotated[str | None, Query(max_length=20)] = None,
+    invitation_status: Annotated[str | None, Query(max_length=30)] = None,
+    sort_by: Annotated[str, Query(max_length=40)] = "hospital_name",
+    sort_dir: Annotated[SortDirection, Query()] = "asc",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PlatformHospitalAdminListResponse:
     return service.list_hospital_admins(
-        principal, hospital_id=hospital_id, search=search, page=page, page_size=page_size
+        principal,
+        hospital_id=hospital_id,
+        search=search,
+        account_status=account_status,
+        invitation_status=invitation_status,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        page=page,
+        page_size=page_size,
     )
 
 
@@ -227,16 +316,38 @@ def deactivate_platform_hospital_admin_membership(
     )
 
 
+@router.post(
+    "/hospital-admins/memberships/{membership_id}/revoke",
+    response_model=PlatformHospitalAdminMembershipItem,
+)
+def revoke_platform_hospital_admin_membership(
+    membership_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformHospitalAdminMembershipItem:
+    return service.revoke_hospital_admin_membership(principal, membership_id, correlation_id)
+
+
 @router.get("/specializations", response_model=PlatformSpecializationListResponse)
 def list_platform_specializations(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     search: Annotated[str | None, Query(max_length=100)] = None,
+    is_active: Annotated[bool | None, Query()] = None,
+    sort_by: Annotated[str, Query(max_length=40)] = "specialization_name",
+    sort_dir: Annotated[SortDirection, Query()] = "asc",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PlatformSpecializationListResponse:
     return service.list_global_specializations(
-        principal, search=search, page=page, page_size=page_size
+        principal,
+        search=search,
+        is_active=is_active,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        page=page,
+        page_size=page_size,
     )
 
 
@@ -272,16 +383,67 @@ def list_platform_audit_logs(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     hospital_id: Annotated[int | None, Query(ge=1)] = None,
+    actor_user_id: Annotated[int | None, Query(ge=1)] = None,
     event_type: Annotated[str | None, Query(max_length=60)] = None,
+    entity_name: Annotated[str | None, Query(max_length=60)] = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
+    date_from: Annotated[datetime | None, Query()] = None,
+    date_to: Annotated[datetime | None, Query()] = None,
+    sort_dir: Annotated[SortDirection, Query()] = "desc",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> AuditLogListResponse:
     return service.list_audit_logs(
         principal,
         hospital_id=hospital_id,
+        actor_user_id=actor_user_id,
         event_type=event_type,
+        entity_name=entity_name,
         search=search,
+        date_from=date_from,
+        date_to=date_to,
+        sort_dir=sort_dir,
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/roles", response_model=PlatformRolesResponse)
+def get_platform_roles(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformRolesResponse:
+    return service.get_roles_catalog(principal)
+
+
+@router.get("/reports", response_model=PlatformReportsResponse)
+def get_platform_reports(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    days: Annotated[int, Query(ge=7, le=365)] = 30,
+) -> PlatformReportsResponse:
+    return service.get_reports(principal, days=days)
+
+
+@router.get("/settings", response_model=PlatformSettingsResponse)
+def get_platform_settings(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformSettingsResponse:
+    return service.get_settings(principal)
+
+
+@router.get("/notifications", response_model=PlatformNotificationsResponse)
+def get_platform_notifications(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformNotificationsResponse:
+    return service.get_notifications(principal)
+
+
+@router.get("/system-health", response_model=PlatformSystemHealthResponse)
+def get_platform_system_health(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformSystemHealthResponse:
+    return service.get_system_health(principal)
