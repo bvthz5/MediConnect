@@ -242,4 +242,32 @@ describe("DepartmentsPage & SpecializationsPage", () => {
 
     expect(await screen.findByText('Specialization "Cardiology" deactivated.')).toBeInTheDocument();
   });
+
+  it("displays duplicate conflict errors inside the Create Department dialog", async () => {
+    const user = userEvent.setup();
+    listDepartmentsMock.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      active_count: 0,
+      inactive_count: 0,
+    });
+    createDepartmentMock.mockRejectedValue(
+      new Error("A department with this name already exists in the active hospital."),
+    );
+
+    renderWithQuery(<DepartmentsPage />);
+    await user.click(await screen.findByRole("button", { name: "New Department" }));
+    await user.type(screen.getByLabelText("Department Name"), "Cardiology");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByText(
+        "A department with this name already exists in the active hospital.",
+      ),
+    ).toBeInTheDocument();
+  });
 });

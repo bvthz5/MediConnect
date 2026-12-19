@@ -137,6 +137,8 @@ export function DepartmentsPage() {
 
   const openCreateDialog = () => {
     setBanner(null);
+    createMutation.reset();
+    updateMutation.reset();
     setSelectedDepartment(null);
     form.reset({ department_name: "", description: "" });
     setFormMode("create");
@@ -144,6 +146,8 @@ export function DepartmentsPage() {
 
   const openEditDialog = (dept: DepartmentResponse) => {
     setBanner(null);
+    createMutation.reset();
+    updateMutation.reset();
     setSelectedDepartment(dept);
     form.reset({
       department_name: dept.department_name,
@@ -421,6 +425,17 @@ export function DepartmentsPage() {
             <h3 id="dept-form-title" className="text-lg font-semibold text-slate-900">
               {formMode === "edit" ? "Edit Department" : "Create Department"}
             </h3>
+            {(createMutation.isError || updateMutation.isError) && (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+              >
+                {extractApiErrorMessage(
+                  createMutation.error ?? updateMutation.error,
+                  "Unable to save department.",
+                )}
+              </div>
+            )}
             <form onSubmit={onSubmit} className="mt-4 space-y-4">
               <div>
                 <label

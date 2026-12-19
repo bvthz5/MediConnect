@@ -131,6 +131,7 @@ export function SpecializationsPage() {
           type="button"
           onClick={() => {
             setBanner(null);
+            addMutation.reset();
             form.reset({ specialization_name: "" });
             setAddOpen(true);
           }}
@@ -371,6 +372,14 @@ export function SpecializationsPage() {
               Attaches an existing global catalog specialization or registers a new one for this
               hospital.
             </p>
+            {addMutation.isError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+              >
+                {extractApiErrorMessage(addMutation.error, "Unable to add specialization.")}
+              </div>
+            )}
             <form
               onSubmit={form.handleSubmit((values) => addMutation.mutate(values))}
               className="mt-4 space-y-4"
