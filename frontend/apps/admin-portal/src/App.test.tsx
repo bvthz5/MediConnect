@@ -63,6 +63,34 @@ vi.mock("./lib/api", () => ({
     getCurrentPrincipal: apiMocks.getCurrentPrincipal,
     getAdminDashboard: apiMocks.getAdminDashboard,
     getHospitalConfiguration: apiMocks.getHospitalConfiguration,
+    getPlatformDashboard: vi.fn().mockResolvedValue({
+      total_hospitals: 2,
+      active_hospitals: 2,
+      inactive_hospitals: 0,
+      total_users: 5,
+      active_users: 5,
+      hospital_admin_count: 2,
+      global_specializations_count: 4,
+      recent_audit_events_count: 10,
+    }),
+    listDepartments: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      active_count: 0,
+      inactive_count: 0,
+    }),
+    listSpecializations: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      active_count: 0,
+      inactive_count: 0,
+    }),
   },
 }));
 
@@ -380,7 +408,7 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     window.history.pushState({}, "", "/");
     render(<App />);
     expect(
-      await screen.findByText("Platform SuperAdmin Workspace (Pre-M2)"),
+      await screen.findByText("MediConnect Multi-Tenant Control Plane"),
     ).toBeInTheDocument();
     expect(apiMocks.getAdminDashboard).not.toHaveBeenCalled();
   });
@@ -522,10 +550,10 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     const plannedRoutes = [
       { label: "Departments", expectedText: "Hospital Departments" },
       { label: "Specializations", expectedText: "Clinical Specializations" },
-      { label: "Doctors", expectedText: "Module Scheduled for Phase 4" },
-      { label: "Schedules", expectedText: "Module Scheduled for Phase 4" },
+      { label: "Doctors", expectedText: "Module Scheduled for Next Milestone" },
+      { label: "Schedules", expectedText: "Module Scheduled for Next Milestone" },
       { label: "Configuration", expectedText: "No Hospital Configuration Saved Yet" },
-      { label: "Reporting", expectedText: "Module Scheduled for Phase 4+" },
+      { label: "Reporting", expectedText: "Module Scheduled for Next Milestone" },
     ];
 
     for (const route of plannedRoutes) {
@@ -533,7 +561,7 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
       expect(await screen.findByRole("heading", { level: 1, name: route.label })).toBeInTheDocument();
       expect(await screen.findByText(route.expectedText)).toBeInTheDocument();
       expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent(
-        `MediConnect Admin/${route.label}`,
+        `Hospital Administration/${route.label}`,
       );
     }
 
@@ -658,7 +686,7 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     await waitFor(() => expect(apiMocks.hospitalIdProvider?.()).toBe(1));
     expect(await screen.findByText("11")).toBeInTheDocument();
 
-    fireEvent.change(selector, { target: { value: "2" } });
+    fireEvent.change(await screen.findByLabelText("Active Hospital"), { target: { value: "2" } });
     await waitFor(() => expect(apiMocks.hospitalIdProvider?.()).toBe(2));
     expect(await screen.findByText("99")).toBeInTheDocument();
   });

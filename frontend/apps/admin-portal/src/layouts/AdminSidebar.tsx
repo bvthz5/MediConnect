@@ -3,7 +3,8 @@ import { NavLink } from "react-router-dom";
 import { AdminIcon } from "../components/AdminIcon";
 import { BrandMark } from "../components/BrandMark";
 import { getInitials } from "../lib/initials";
-import { ADMIN_NAV_GROUPS } from "./adminNavigation";
+import { HOSPITAL_NAV_GROUPS } from "./hospitalNavigation";
+import type { AdminNavGroup } from "./platformNavigation";
 
 export interface AdminSidebarProps {
   collapsed: boolean;
@@ -14,6 +15,9 @@ export interface AdminSidebarProps {
   roles: readonly string[];
   mfaVerified: boolean;
   onSignOut: () => void;
+  navGroups?: readonly AdminNavGroup[];
+  workspaceSubtitle?: string;
+  accentTone?: "teal" | "indigo";
 }
 
 interface SidebarContentProps {
@@ -24,6 +28,9 @@ interface SidebarContentProps {
   roles: readonly string[];
   mfaVerified: boolean;
   onSignOut: () => void;
+  navGroups: readonly AdminNavGroup[];
+  workspaceSubtitle?: string;
+  accentTone: "teal" | "indigo";
   closeButtonRef?: Ref<HTMLButtonElement>;
 }
 
@@ -35,11 +42,16 @@ function SidebarContent({
   roles,
   mfaVerified,
   onSignOut,
+  navGroups,
+  workspaceSubtitle,
+  accentTone,
   closeButtonRef,
 }: SidebarContentProps) {
   const isCollapsed = collapsed && !isMobile;
   const name = displayName ?? "Administrator";
-  const roleBadge = roles.length > 0 ? roles.join(", ") : "Administrator";
+  const roleBadge = workspaceSubtitle ?? (roles.length > 0 ? roles.join(", ") : "Administrator");
+  const barColor = accentTone === "indigo" ? "bg-indigo-400" : "bg-teal-400";
+  const iconColor = accentTone === "indigo" ? "text-indigo-300" : "text-teal-300";
 
   return (
     <div className="flex h-full flex-col bg-[#0B1428] text-slate-200">
@@ -76,7 +88,7 @@ function SidebarContent({
         aria-label={isMobile ? "Mobile admin navigation" : "Admin sidebar navigation"}
         className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4"
       >
-        {ADMIN_NAV_GROUPS.map((group, groupIndex) => (
+        {navGroups.map((group, groupIndex) => (
           <div key={group.label} className={groupIndex > 0 ? "mt-5" : undefined}>
             {isCollapsed ? (
               groupIndex > 0 && <div aria-hidden="true" className="mx-2 mb-3 h-px bg-white/10" />
@@ -107,14 +119,14 @@ function SidebarContent({
                     <>
                       <span
                         aria-hidden="true"
-                        className={`absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-teal-400 transition-opacity duration-200 ${
+                        className={`absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full ${barColor} transition-opacity duration-200 ${
                           isActive ? "opacity-100" : "opacity-0"
                         }`}
                       />
                       <AdminIcon
                         name={item.icon}
                         className={`h-[18px] w-[18px] shrink-0 transition-colors ${
-                          isActive ? "text-teal-300" : "text-slate-500 group-hover:text-slate-300"
+                          isActive ? iconColor : "text-slate-500 group-hover:text-slate-300"
                         }`}
                       />
                       <span className={isCollapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>
@@ -183,6 +195,9 @@ export function AdminSidebar({
   roles,
   mfaVerified,
   onSignOut,
+  navGroups = HOSPITAL_NAV_GROUPS,
+  workspaceSubtitle,
+  accentTone = "teal",
 }: AdminSidebarProps) {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -209,6 +224,9 @@ export function AdminSidebar({
             roles={roles}
             mfaVerified={mfaVerified}
             onSignOut={onSignOut}
+            navGroups={navGroups}
+            workspaceSubtitle={workspaceSubtitle}
+            accentTone={accentTone}
           />
           <button
             type="button"
@@ -249,6 +267,9 @@ export function AdminSidebar({
               roles={roles}
               mfaVerified={mfaVerified}
               onSignOut={onSignOut}
+              navGroups={navGroups}
+              workspaceSubtitle={workspaceSubtitle}
+              accentTone={accentTone}
               closeButtonRef={closeButtonRef}
             />
           </div>

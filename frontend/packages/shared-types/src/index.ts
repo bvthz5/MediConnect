@@ -290,3 +290,138 @@ export interface SpecializationListResponse {
 export interface SpecializationCreateRequest {
   specialization_name: string;
 }
+
+export interface PlatformDashboardResponse {
+  total_hospitals: number;
+  active_hospitals: number;
+  inactive_hospitals: number;
+  total_users: number;
+  active_users: number;
+  hospital_admin_count: number;
+  global_specializations_count: number;
+  recent_audit_events_count: number;
+}
+
+export interface PlatformHospitalSummary {
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  registration_number: string;
+  hospital_status: HospitalStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlatformHospitalDetailResponse extends PlatformHospitalSummary {
+  active_admin_count: number;
+  department_count: number;
+  specialization_count: number;
+}
+
+export interface PlatformHospitalListResponse {
+  items: PlatformHospitalSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface PlatformHospitalCreateRequest {
+  hospital_code: string;
+  hospital_name: string;
+  registration_number: string;
+  hospital_status?: HospitalStatus;
+}
+
+export interface PlatformHospitalUpdateRequest {
+  hospital_name?: string;
+  registration_number?: string;
+  hospital_status?: HospitalStatus;
+}
+
+export interface PlatformUserSummary {
+  user_id: number;
+  email: string;
+  display_name: string;
+  identity_provider: string;
+  account_status: string;
+  is_active: boolean;
+  roles: string[];
+  created_at: string;
+}
+
+export interface PlatformUserListResponse {
+  items: PlatformUserSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface PlatformHospitalAdminMembershipItem {
+  membership_id: number;
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  user_id: number;
+  email: string;
+  display_name: string;
+  account_status: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface PlatformHospitalAdminListResponse {
+  items: PlatformHospitalAdminMembershipItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface PlatformAssignHospitalAdminRequest {
+  hospital_id: number;
+  user_id: number;
+}
+
+export interface PlatformSpecializationItem {
+  specialization_id: number;
+  specialization_name: string;
+  is_active: boolean;
+}
+
+export interface PlatformSpecializationListResponse {
+  items: PlatformSpecializationItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface PlatformSpecializationCreateRequest {
+  specialization_name: string;
+}
+
+export interface PlatformSpecializationUpdateRequest {
+  specialization_name?: string;
+  is_active?: boolean;
+}
+
+export interface AuditLogItem {
+  audit_event_id: number;
+  actor_user_id: number | null;
+  event_type: string;
+  entity_name: string;
+  entity_id: string | null;
+  event_summary: string;
+  occurred_at: string;
+  hospital_id: number | null;
+}
+
+export interface AuditLogListResponse {
+  items: AuditLogItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}

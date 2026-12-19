@@ -25,6 +25,7 @@ from app.modules.hospital.master_data_schemas import (
     SpecializationResponse,
     SpecializationSortField,
 )
+from app.modules.platform.schemas import AuditLogListResponse
 
 router = APIRouter(tags=["Hospital Master Data"])
 
@@ -177,3 +178,17 @@ def deactivate_specialization(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> SpecializationResponse:
     return service.set_specialization_active(context, specialization_id, False, correlation_id)
+
+
+@router.get("/audit-logs", response_model=AuditLogListResponse)
+def list_hospital_audit_logs(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalMasterDataService, Depends(get_master_data_service)],
+    event_type: Annotated[str | None, Query(max_length=60)] = None,
+    search: Annotated[str | None, Query(max_length=100)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> AuditLogListResponse:
+    return service.list_audit_logs(
+        context, event_type=event_type, search=search, page=page, page_size=page_size
+    )

@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { HospitalSelector, StatePanel, useTenantContext } from "@mediconnect/ui";
-import { useAdminAuth } from "../auth/AdminAuthContext";
+import { type AdminWorkspace, useAdminAuth } from "../auth/AdminAuthContext";
 import { AdminLoginPage } from "../features/auth/AdminLoginPage";
 
 export interface AdminRouteGuardProps {
   children: ReactNode;
   requireHospitalContext?: boolean;
+  requiredWorkspace?: AdminWorkspace;
 }
 
 /**
@@ -15,6 +16,7 @@ export interface AdminRouteGuardProps {
 export function AdminRouteGuard({
   children,
   requireHospitalContext = true,
+  requiredWorkspace,
 }: AdminRouteGuardProps) {
   const { status, errorMessage, isHospitalAdmin, isSuperAdmin, signOut, retryVerification } =
     useAdminAuth();
@@ -128,6 +130,26 @@ export function AdminRouteGuard({
             </button>
           </div>
         }
+      />
+    );
+  }
+
+  if (requiredWorkspace === "platform" && !isSuperAdmin) {
+    return (
+      <StatePanel
+        variant="error"
+        title="Platform SuperAdmin Access Required"
+        description="Hospital Administrator accounts cannot access Platform Administration routes."
+      />
+    );
+  }
+
+  if (requiredWorkspace === "hospital" && !isHospitalAdmin) {
+    return (
+      <StatePanel
+        variant="error"
+        title="Hospital Administrator Access Required"
+        description="Platform SuperAdmin accounts cannot access hospital-scoped clinical or hospital configuration routes."
       />
     );
   }

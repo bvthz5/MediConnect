@@ -6,6 +6,10 @@ import { getInitials } from "../lib/initials";
 export interface AdminHeaderProps {
   pageTitle: string;
   pageDescription?: string;
+  workspaceLabel?: string;
+  showHospitalSelector?: boolean;
+  canSwitchWorkspace?: boolean;
+  onSwitchWorkspace?: () => void;
   displayName: string | null;
   roles: readonly string[];
   mfaVerified: boolean;
@@ -16,6 +20,10 @@ export interface AdminHeaderProps {
 export function AdminHeader({
   pageTitle,
   pageDescription,
+  workspaceLabel = "MediConnect Admin",
+  showHospitalSelector = true,
+  canSwitchWorkspace = false,
+  onSwitchWorkspace,
   displayName,
   roles,
   mfaVerified,
@@ -55,7 +63,7 @@ export function AdminHeader({
 
           <div className="min-w-0">
             <nav aria-label="Breadcrumb" className="text-xs text-[#64748B]">
-              <span>MediConnect Admin</span>
+              <span>{workspaceLabel}</span>
               <span className="mx-1.5" aria-hidden="true">
                 /
               </span>
@@ -79,7 +87,16 @@ export function AdminHeader({
             }
           }}
         >
-          <HospitalSelector className="hidden sm:inline-flex" />
+          {showHospitalSelector && <HospitalSelector className="hidden sm:inline-flex" />}
+          {canSwitchWorkspace && onSwitchWorkspace && (
+            <button
+              type="button"
+              onClick={onSwitchWorkspace}
+              className="hidden rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 sm:inline-flex"
+            >
+              Switch Workspace
+            </button>
+          )}
           {mfaVerified && (
             <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 sm:inline-flex">
               <AdminIcon name="shieldCheck" className="h-3.5 w-3.5" />
@@ -128,6 +145,20 @@ export function AdminHeader({
                   </p>
                 )}
               </div>
+              {canSwitchWorkspace && onSwitchWorkspace && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onSwitchWorkspace();
+                  }}
+                  className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                >
+                  <AdminIcon name="sliders" className="h-4 w-4" />
+                  Switch Workspace
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"

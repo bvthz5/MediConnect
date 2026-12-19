@@ -2,6 +2,7 @@ import axios, { type AxiosError, type AxiosInstance } from "axios";
 import type {
   AdminDashboardResponse,
   ApiHealthResponse,
+  AuditLogListResponse,
   CurrentPrincipal,
   DepartmentCreateRequest,
   DepartmentListResponse,
@@ -18,6 +19,20 @@ import type {
   PatientProfileUpdateRequest,
   PatientRegistrationRequest,
   PatientRegistrationResponse,
+  PlatformAssignHospitalAdminRequest,
+  PlatformDashboardResponse,
+  PlatformHospitalAdminListResponse,
+  PlatformHospitalAdminMembershipItem,
+  PlatformHospitalCreateRequest,
+  PlatformHospitalDetailResponse,
+  PlatformHospitalListResponse,
+  PlatformHospitalSummary,
+  PlatformHospitalUpdateRequest,
+  PlatformSpecializationCreateRequest,
+  PlatformSpecializationItem,
+  PlatformSpecializationListResponse,
+  PlatformSpecializationUpdateRequest,
+  PlatformUserListResponse,
   SpecializationCreateRequest,
   SpecializationListResponse,
   SpecializationResponse,
@@ -157,6 +172,43 @@ export interface MediConnectApiClient {
   addSpecialization: (payload: SpecializationCreateRequest) => Promise<SpecializationResponse>;
   activateSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
   deactivateSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
+  listHospitalAuditLogs: (params?: Record<string, string>) => Promise<AuditLogListResponse>;
+  getPlatformDashboard: () => Promise<PlatformDashboardResponse>;
+  listPlatformHospitals: (params?: Record<string, string>) => Promise<PlatformHospitalListResponse>;
+  getPlatformHospitalDetail: (hospitalId: number) => Promise<PlatformHospitalDetailResponse>;
+  createPlatformHospital: (
+    payload: PlatformHospitalCreateRequest,
+  ) => Promise<PlatformHospitalSummary>;
+  updatePlatformHospital: (
+    hospitalId: number,
+    payload: PlatformHospitalUpdateRequest,
+  ) => Promise<PlatformHospitalSummary>;
+  activatePlatformHospital: (hospitalId: number) => Promise<PlatformHospitalSummary>;
+  deactivatePlatformHospital: (hospitalId: number) => Promise<PlatformHospitalSummary>;
+  listPlatformUsers: (params?: Record<string, string>) => Promise<PlatformUserListResponse>;
+  listPlatformHospitalAdmins: (
+    params?: Record<string, string>,
+  ) => Promise<PlatformHospitalAdminListResponse>;
+  assignPlatformHospitalAdmin: (
+    payload: PlatformAssignHospitalAdminRequest,
+  ) => Promise<PlatformHospitalAdminMembershipItem>;
+  activatePlatformHospitalAdminMembership: (
+    membershipId: number,
+  ) => Promise<PlatformHospitalAdminMembershipItem>;
+  deactivatePlatformHospitalAdminMembership: (
+    membershipId: number,
+  ) => Promise<PlatformHospitalAdminMembershipItem>;
+  listPlatformSpecializations: (
+    params?: Record<string, string>,
+  ) => Promise<PlatformSpecializationListResponse>;
+  createPlatformSpecialization: (
+    payload: PlatformSpecializationCreateRequest,
+  ) => Promise<PlatformSpecializationItem>;
+  updatePlatformSpecialization: (
+    specializationId: number,
+    payload: PlatformSpecializationUpdateRequest,
+  ) => Promise<PlatformSpecializationItem>;
+  listPlatformAuditLogs: (params?: Record<string, string>) => Promise<AuditLogListResponse>;
 }
 
 /**
@@ -378,6 +430,135 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.post<SpecializationResponse>(
         `/api/v1/hospital/specializations/${specializationId}/deactivate`,
       );
+      return response.data;
+    },
+    async listHospitalAuditLogs(params?: Record<string, string>): Promise<AuditLogListResponse> {
+      const response = await http.get<AuditLogListResponse>("/api/v1/hospital/audit-logs", {
+        params,
+      });
+      return response.data;
+    },
+    async getPlatformDashboard(): Promise<PlatformDashboardResponse> {
+      const response = await http.get<PlatformDashboardResponse>("/api/v1/platform/dashboard");
+      return response.data;
+    },
+    async listPlatformHospitals(
+      params?: Record<string, string>,
+    ): Promise<PlatformHospitalListResponse> {
+      const response = await http.get<PlatformHospitalListResponse>("/api/v1/platform/hospitals", {
+        params,
+      });
+      return response.data;
+    },
+    async getPlatformHospitalDetail(hospitalId: number): Promise<PlatformHospitalDetailResponse> {
+      const response = await http.get<PlatformHospitalDetailResponse>(
+        `/api/v1/platform/hospitals/${hospitalId}`,
+      );
+      return response.data;
+    },
+    async createPlatformHospital(
+      payload: PlatformHospitalCreateRequest,
+    ): Promise<PlatformHospitalSummary> {
+      const response = await http.post<PlatformHospitalSummary>(
+        "/api/v1/platform/hospitals",
+        payload,
+      );
+      return response.data;
+    },
+    async updatePlatformHospital(
+      hospitalId: number,
+      payload: PlatformHospitalUpdateRequest,
+    ): Promise<PlatformHospitalSummary> {
+      const response = await http.patch<PlatformHospitalSummary>(
+        `/api/v1/platform/hospitals/${hospitalId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async activatePlatformHospital(hospitalId: number): Promise<PlatformHospitalSummary> {
+      const response = await http.post<PlatformHospitalSummary>(
+        `/api/v1/platform/hospitals/${hospitalId}/activate`,
+      );
+      return response.data;
+    },
+    async deactivatePlatformHospital(hospitalId: number): Promise<PlatformHospitalSummary> {
+      const response = await http.post<PlatformHospitalSummary>(
+        `/api/v1/platform/hospitals/${hospitalId}/deactivate`,
+      );
+      return response.data;
+    },
+    async listPlatformUsers(params?: Record<string, string>): Promise<PlatformUserListResponse> {
+      const response = await http.get<PlatformUserListResponse>("/api/v1/platform/users", {
+        params,
+      });
+      return response.data;
+    },
+    async listPlatformHospitalAdmins(
+      params?: Record<string, string>,
+    ): Promise<PlatformHospitalAdminListResponse> {
+      const response = await http.get<PlatformHospitalAdminListResponse>(
+        "/api/v1/platform/hospital-admins",
+        { params },
+      );
+      return response.data;
+    },
+    async assignPlatformHospitalAdmin(
+      payload: PlatformAssignHospitalAdminRequest,
+    ): Promise<PlatformHospitalAdminMembershipItem> {
+      const response = await http.post<PlatformHospitalAdminMembershipItem>(
+        "/api/v1/platform/hospital-admins/memberships",
+        payload,
+      );
+      return response.data;
+    },
+    async activatePlatformHospitalAdminMembership(
+      membershipId: number,
+    ): Promise<PlatformHospitalAdminMembershipItem> {
+      const response = await http.post<PlatformHospitalAdminMembershipItem>(
+        `/api/v1/platform/hospital-admins/memberships/${membershipId}/activate`,
+      );
+      return response.data;
+    },
+    async deactivatePlatformHospitalAdminMembership(
+      membershipId: number,
+    ): Promise<PlatformHospitalAdminMembershipItem> {
+      const response = await http.post<PlatformHospitalAdminMembershipItem>(
+        `/api/v1/platform/hospital-admins/memberships/${membershipId}/deactivate`,
+      );
+      return response.data;
+    },
+    async listPlatformSpecializations(
+      params?: Record<string, string>,
+    ): Promise<PlatformSpecializationListResponse> {
+      const response = await http.get<PlatformSpecializationListResponse>(
+        "/api/v1/platform/specializations",
+        { params },
+      );
+      return response.data;
+    },
+    async createPlatformSpecialization(
+      payload: PlatformSpecializationCreateRequest,
+    ): Promise<PlatformSpecializationItem> {
+      const response = await http.post<PlatformSpecializationItem>(
+        "/api/v1/platform/specializations",
+        payload,
+      );
+      return response.data;
+    },
+    async updatePlatformSpecialization(
+      specializationId: number,
+      payload: PlatformSpecializationUpdateRequest,
+    ): Promise<PlatformSpecializationItem> {
+      const response = await http.patch<PlatformSpecializationItem>(
+        `/api/v1/platform/specializations/${specializationId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async listPlatformAuditLogs(params?: Record<string, string>): Promise<AuditLogListResponse> {
+      const response = await http.get<AuditLogListResponse>("/api/v1/platform/audit-logs", {
+        params,
+      });
       return response.data;
     },
   };

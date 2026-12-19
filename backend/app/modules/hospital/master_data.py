@@ -25,6 +25,7 @@ from app.modules.hospital.master_data_schemas import (
     SpecializationSortField,
 )
 from app.modules.hospital.models import Department, HospitalSpecialization, Specialization
+from app.modules.platform.schemas import AuditLogItem, AuditLogListResponse
 from app.shared.constants.roles import RoleName
 
 
@@ -294,6 +295,42 @@ class HospitalMasterDataRepository:
         )
         return specialization, bool(mapping.is_active)
 
+    def list_hospital_audit_logs(
+        self,
+        hospital_id: int,
+        *,
+        event_type: str | None = None,
+        search: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[AuditEvent], int]:
+        filters = [AuditEvent.hospital_id == hospital_id]
+        if event_type:
+            filters.append(AuditEvent.event_type == event_type.strip())
+        if search:
+            term = search.strip().lower()
+            if term:
+                filters.append(
+                    func.lower(AuditEvent.event_type).contains(term, autoescape=True)
+                    | func.lower(AuditEvent.entity_name).contains(term, autoescape=True)
+                    | func.lower(AuditEvent.event_summary).contains(term, autoescape=True)
+                )
+        total = int(
+            self.session.execute(
+                select(func.count(AuditEvent.audit_event_id)).where(*filters)
+            ).scalar_one()
+        )
+        rows = list(
+            self.session.execute(
+                select(AuditEvent)
+                .where(*filters)
+                .order_by(AuditEvent.occurred_at.desc(), AuditEvent.audit_event_id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            ).scalars()
+        )
+        return rows, total
+
     def _audit(
         self,
         hospital_id: int,
@@ -555,3 +592,37 @@ class HospitalMasterDataService:
             self.repository.rollback()
             raise
         return self._specialization_response(hospital_id, row, active)
+
+    def list_audit_logs(
+        self,
+        context: HospitalContext,
+        *,
+        event_type: str | None = None,
+        search: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> AuditLogListResponse:
+        hospital_id = _require_admin(context)
+        rows, total = self.repository.list_hospital_audit_logs(
+            hospital_id, event_type=event_type, search=search, page=page, page_size=page_size
+        )
+        total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+        return AuditLogListResponse(
+            items=[
+                AuditLogItem(
+                    audit_event_id=r.audit_event_id,
+                    actor_user_id=r.actor_user_id,
+                    event_type=r.event_type,
+                    entity_name=r.entity_name,
+                    entity_id=r.entity_id,
+                    event_summary=r.event_summary,
+                    occurred_at=r.occurred_at,
+                    hospital_id=r.hospital_id,
+                )
+                for r in rows
+            ],
+            total=total,
+            page=page,
+            page_size=page_size,
+            total_pages=total_pages,
+        )

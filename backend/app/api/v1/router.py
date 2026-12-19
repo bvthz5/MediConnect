@@ -12,6 +12,7 @@ from app.modules.hospital.router import router as hospital_router
 from app.modules.identity.router import router as identity_router
 from app.modules.notification.router import router as notification_router
 from app.modules.patient.router import router as patient_router
+from app.modules.platform.router import router as platform_router
 from app.modules.prescription.router import router as prescription_router
 from app.modules.reporting.router import router as reporting_router
 from app.modules.scheduling.router import router as scheduling_router
@@ -33,3 +34,4 @@ api_v1_router.include_router(documents_router)
 api_v1_router.include_router(notification_router)
 api_v1_router.include_router(audit_router)
 api_v1_router.include_router(reporting_router)
+api_v1_router.include_router(platform_router)

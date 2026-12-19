@@ -6,12 +6,26 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AdminAuthProvider } from "./auth/AdminAuthContext";
 import { msalInstance } from "./auth/msalConfig";
 import { AdminLoginPage } from "./features/auth/AdminLoginPage";
+import { WorkspaceSelectionPage } from "./features/auth/WorkspaceSelectionPage";
 import { HospitalConfigurationPage } from "./features/configuration/HospitalConfigurationPage";
 import { DepartmentsPage } from "./features/master-data/DepartmentsPage";
+import { HospitalAuditLogsPage } from "./features/master-data/HospitalAuditLogsPage";
 import { SpecializationsPage } from "./features/master-data/SpecializationsPage";
 import { AdminOverviewPage } from "./features/overview/AdminOverviewPage";
 import { PlannedAdminModulePage } from "./features/planned/PlannedAdminModulePage";
-import { AdminLayout } from "./layouts/AdminLayout";
+import { PlatformAuditLogsPage } from "./features/platform/PlatformAuditLogsPage";
+import { PlatformCatalogPage } from "./features/platform/PlatformCatalogPage";
+import { PlatformDashboardPage } from "./features/platform/PlatformDashboardPage";
+import {
+  PlatformReportsPage,
+  PlatformSettingsPage,
+} from "./features/platform/PlatformGovernancePages";
+import { PlatformHospitalAdminsPage } from "./features/platform/PlatformHospitalAdminsPage";
+import { PlatformHospitalDetailPage } from "./features/platform/PlatformHospitalDetailPage";
+import { PlatformHospitalsPage } from "./features/platform/PlatformHospitalsPage";
+import { PlatformUsersPage } from "./features/platform/PlatformUsersPage";
+import { HospitalAdminLayout } from "./layouts/HospitalAdminLayout";
+import { PlatformAdminLayout } from "./layouts/PlatformAdminLayout";
 import { AdminRouteGuard } from "./routes/AdminRouteGuard";
 
 function createQueryClient() {
@@ -39,38 +53,133 @@ export function App({ msal = msalInstance }: AppProps) {
           <BrowserRouter>
             <Routes>
               <Route path="/login" element={<AdminLoginPage />} />
-              <Route element={<AdminLayout />}>
+              <Route path="/" element={<WorkspaceSelectionPage />} />
+
+              {/* SuperAdmin Platform Administration Workspace */}
+              <Route element={<PlatformAdminLayout />}>
                 <Route
-                  path="/"
+                  path="/platform/dashboard"
                   element={
-                    <AdminRouteGuard requireHospitalContext={false}>
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformDashboardPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/hospitals"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformHospitalsPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/hospitals/:hospitalId"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformHospitalDetailPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/users"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformUsersPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/hospital-admins"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformHospitalAdminsPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/master-data"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformCatalogPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/audit-logs"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformAuditLogsPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/reports"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformReportsPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/platform/settings"
+                  element={
+                    <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
+                      <PlatformSettingsPage />
+                    </AdminRouteGuard>
+                  }
+                />
+              </Route>
+
+              {/* HospitalAdmin Workspace */}
+              <Route element={<HospitalAdminLayout />}>
+                <Route
+                  path="/hospital/dashboard"
+                  element={
+                    <AdminRouteGuard requiredWorkspace="hospital">
                       <AdminOverviewPage />
                     </AdminRouteGuard>
                   }
                 />
                 <Route
-                  path="/departments"
+                  path="/hospital/departments"
                   element={
-                    <AdminRouteGuard>
+                    <AdminRouteGuard requiredWorkspace="hospital">
                       <DepartmentsPage />
                     </AdminRouteGuard>
                   }
                 />
                 <Route
-                  path="/specializations"
+                  path="/hospital/specializations"
                   element={
-                    <AdminRouteGuard>
+                    <AdminRouteGuard requiredWorkspace="hospital">
                       <SpecializationsPage />
                     </AdminRouteGuard>
                   }
                 />
                 <Route
-                  path="/doctors"
+                  path="/hospital/configuration"
                   element={
-                    <AdminRouteGuard>
+                    <AdminRouteGuard requiredWorkspace="hospital">
+                      <HospitalConfigurationPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/hospital/audit-logs"
+                  element={
+                    <AdminRouteGuard requiredWorkspace="hospital">
+                      <HospitalAuditLogsPage />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/hospital/doctors"
+                  element={
+                    <AdminRouteGuard requiredWorkspace="hospital">
                       <PlannedAdminModulePage
                         title="Doctors"
-                        phase="Phase 4"
+                        phase="Next Milestone"
                         summary="Register doctors, assign departments and specializations, and manage activation status."
                         plannedCapabilities={[
                           "Onboard Workforce EntraID doctors and verify registration numbers",
@@ -82,12 +191,28 @@ export function App({ msal = msalInstance }: AppProps) {
                   }
                 />
                 <Route
-                  path="/schedules"
+                  path="/hospital/patients"
                   element={
-                    <AdminRouteGuard>
+                    <AdminRouteGuard requiredWorkspace="hospital">
+                      <PlannedAdminModulePage
+                        title="Patients"
+                        phase="Next Milestone"
+                        summary="View hospital-enrolled patient records and MRN assignments."
+                        plannedCapabilities={[
+                          "Inspect active hospital patient enrollments",
+                          "Verify hospital-scoped MRN records",
+                        ]}
+                      />
+                    </AdminRouteGuard>
+                  }
+                />
+                <Route
+                  path="/hospital/schedules"
+                  element={
+                    <AdminRouteGuard requiredWorkspace="hospital">
                       <PlannedAdminModulePage
                         title="Schedules"
-                        phase="Phase 4"
+                        phase="Next Milestone"
                         summary="Configure recurring working hours, leave periods, holidays, and appointment slot generation."
                         plannedCapabilities={[
                           "Manage hospital-wide holidays and closure dates",
@@ -99,20 +224,28 @@ export function App({ msal = msalInstance }: AppProps) {
                   }
                 />
                 <Route
-                  path="/configuration"
+                  path="/hospital/appointments"
                   element={
-                    <AdminRouteGuard>
-                      <HospitalConfigurationPage />
+                    <AdminRouteGuard requiredWorkspace="hospital">
+                      <PlannedAdminModulePage
+                        title="Appointments"
+                        phase="Next Milestone"
+                        summary="Monitor hospital appointment bookings and queue status."
+                        plannedCapabilities={[
+                          "Inspect scheduled and completed hospital appointments",
+                          "Monitor cancellation and rescheduling activity",
+                        ]}
+                      />
                     </AdminRouteGuard>
                   }
                 />
                 <Route
-                  path="/reporting"
+                  path="/hospital/reports"
                   element={
-                    <AdminRouteGuard>
+                    <AdminRouteGuard requiredWorkspace="hospital">
                       <PlannedAdminModulePage
                         title="Reporting"
-                        phase="Phase 4+"
+                        phase="Next Milestone"
                         summary="View aggregate booking trends, no-show rates, and utilization summaries."
                         plannedCapabilities={[
                           "View read-only appointment volume and utilization KPIs",
@@ -122,8 +255,23 @@ export function App({ msal = msalInstance }: AppProps) {
                     </AdminRouteGuard>
                   }
                 />
-                <Route path="*" element={<Navigate to="/" replace />} />
               </Route>
+
+              {/* Legacy route redirects into HospitalAdmin workspace */}
+              <Route path="/departments" element={<Navigate to="/hospital/departments" replace />} />
+              <Route
+                path="/specializations"
+                element={<Navigate to="/hospital/specializations" replace />}
+              />
+              <Route
+                path="/configuration"
+                element={<Navigate to="/hospital/configuration" replace />}
+              />
+              <Route path="/doctors" element={<Navigate to="/hospital/doctors" replace />} />
+              <Route path="/schedules" element={<Navigate to="/hospital/schedules" replace />} />
+              <Route path="/reporting" element={<Navigate to="/hospital/reports" replace />} />
+
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </BrowserRouter>
         </AdminAuthProvider>

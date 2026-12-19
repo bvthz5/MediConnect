@@ -30,12 +30,17 @@ export type AdminAuthStatus =
   | "inactive_account"
   | "error";
 
+export type AdminWorkspace = "platform" | "hospital";
+
 export interface AdminAuthContextValue {
   status: AdminAuthStatus;
   principal: CurrentPrincipal | null;
   displayName: string | null;
   isHospitalAdmin: boolean;
   isSuperAdmin: boolean;
+  availableWorkspaces: readonly AdminWorkspace[];
+  activeWorkspace: AdminWorkspace | null;
+  selectWorkspace: (workspace: AdminWorkspace | null) => void;
   errorMessage: string | null;
   isSigningIn: boolean;
   signIn: () => Promise<void>;
@@ -54,6 +59,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   const [authActionError, setAuthActionError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [selectedWorkspace, setSelectedWorkspace] = useState<AdminWorkspace | null>(null);
   const activeHospitalIdRef = useRef<number | null>(null);
 
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
@@ -76,6 +82,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     registerAdminUnauthorizedHandler(() => {
       activeHospitalIdRef.current = null;
+      setSelectedWorkspace(null);
       setSessionExpired(true);
       setAuthActionError("Your session has expired or is not provisioned. Please sign in again.");
       queryClient.clear();
@@ -104,6 +111,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     activeHospitalIdRef.current = null;
+    setSelectedWorkspace(null);
     setAuthActionError(null);
     setSessionExpired(false);
     queryClient.clear();
@@ -127,12 +135,30 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       identityQuery.data?.display_name || activeAccount?.name || activeAccount?.username || null;
 
     const makeValue = (
-      partial: Omit<AdminAuthContextValue, "isHospitalAdmin" | "isSuperAdmin" | "signIn" | "signOut" | "retryVerification">,
-      flags?: { isHospitalAdmin?: boolean; isSuperAdmin?: boolean },
+      partial: Omit<
+        AdminAuthContextValue,
+        | "isHospitalAdmin"
+        | "isSuperAdmin"
+        | "availableWorkspaces"
+        | "activeWorkspace"
+        | "selectWorkspace"
+        | "signIn"
+        | "signOut"
+        | "retryVerification"
+      >,
+      flags?: {
+        isHospitalAdmin?: boolean;
+        isSuperAdmin?: boolean;
+        availableWorkspaces?: readonly AdminWorkspace[];
+        activeWorkspace?: AdminWorkspace | null;
+      },
     ): AdminAuthContextValue => ({
       ...partial,
       isHospitalAdmin: flags?.isHospitalAdmin ?? false,
       isSuperAdmin: flags?.isSuperAdmin ?? false,
+      availableWorkspaces: flags?.availableWorkspaces ?? [],
+      activeWorkspace: flags?.activeWorkspace ?? null,
+      selectWorkspace: setSelectedWorkspace,
       signIn,
       signOut,
       retryVerification,
@@ -255,6 +281,17 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       });
     }
 
+    const availableWorkspaces: AdminWorkspace[] = [
+      ...(isSuperAdmin ? (["platform"] as const) : []),
+      ...(isHospitalAdmin ? (["hospital"] as const) : []),
+    ];
+    const resolvedWorkspace: AdminWorkspace | null =
+      availableWorkspaces.length === 1
+        ? availableWorkspaces[0]!
+        : selectedWorkspace && availableWorkspaces.includes(selectedWorkspace)
+          ? selectedWorkspace
+          : null;
+
     return makeValue(
       {
         status: "authorized",
@@ -263,7 +300,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         errorMessage: authActionError,
         isSigningIn: false,
       },
-      { isHospitalAdmin, isSuperAdmin },
+      {
+        isHospitalAdmin,
+        isSuperAdmin,
+        availableWorkspaces,
+        activeWorkspace: resolvedWorkspace,
+      },
     );
   }, [
     activeAccount,
@@ -276,6 +318,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     isMsalAuthenticated,
     isMsalBusy,
     retryVerification,
+    selectedWorkspace,
     sessionExpired,
     signIn,
     signOut,
@@ -290,9 +333,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       activeHospitalIdRef.current = nextHospitalId;
       void queryClient.cancelQueries({ queryKey: ["admin-dashboard"] });
       void queryClient.cancelQueries({ queryKey: ["hospital-configuration"] });
+      void queryClient.cancelQueries({ queryKey: ["admin", "hospital"] });
       if (prevHospitalId !== null) {
         queryClient.removeQueries({ queryKey: ["admin-dashboard", prevHospitalId] });
         queryClient.removeQueries({ queryKey: ["hospital-configuration", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["admin", "hospital", prevHospitalId] });
       }
     },
     [queryClient],
