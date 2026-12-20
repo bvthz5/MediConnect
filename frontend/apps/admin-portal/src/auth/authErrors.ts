@@ -121,6 +121,43 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
     };
   }
 
+  if (
+    upper.includes("AADSTS50076") ||
+    upper.includes("AADSTS50079") ||
+    upper.includes("AADSTS50074")
+  ) {
+    return {
+      code: upper.includes("AADSTS50079") ? "AADSTS50079" : "AADSTS50076",
+      title: "Multi-Factor Authentication Setup Required",
+      explanation:
+        "Your Microsoft Entra account requires MFA registration or additional verification before accessing MediConnect.",
+      suggestedAction:
+        "Click Retry Sign-In to complete Microsoft MFA setup, or register Microsoft Authenticator / a verification code at mysignins.microsoft.com/security-info.",
+      isPermanentConfigError: false,
+      allowRetry: true,
+      allowSwitchAccount: true,
+    };
+  }
+
+  if (
+    lower.includes("user_cancelled") ||
+    lower.includes("notallowederror") ||
+    lower.includes("canceled") ||
+    lower.includes("cancelled")
+  ) {
+    return {
+      code: "user_cancelled",
+      title: "Verification Prompt Cancelled",
+      explanation:
+        "The Microsoft sign-in or passkey prompt was cancelled before verification completed.",
+      suggestedAction:
+        "Click Retry Sign-In. If your device does not support passkeys, select \"Sign in another way\" on Microsoft's screen to use Microsoft Authenticator push (number matching) or a verification code.",
+      isPermanentConfigError: false,
+      allowRetry: true,
+      allowSwitchAccount: true,
+    };
+  }
+
   if (lower.includes("consent_required") || lower.includes("interaction_required")) {
     return {
       code: "consent_required",

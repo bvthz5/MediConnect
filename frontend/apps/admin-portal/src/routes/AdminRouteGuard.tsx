@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { HospitalSelector, StatePanel, useTenantContext } from "@mediconnect/ui";
 import { type AdminWorkspace, useAdminAuth } from "../auth/useAdminAuth";
 import { AdminLoginPage } from "../features/auth/AdminLoginPage";
@@ -51,13 +52,21 @@ export function AdminRouteGuard({
           "Your Microsoft Entra ID sign-in succeeded, but no MediConnect administrator account is provisioned for your Entra Object ID."
         }
         action={
-          <button
-            type="button"
-            onClick={() => void signOut()}
-            className="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-800 hover:bg-rose-50"
-          >
-            Sign Out &amp; Switch Account
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Link
+              to="/onboarding/invitation"
+              className="rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800"
+            >
+              Complete Invitation Onboarding
+            </Link>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-800 hover:bg-rose-50"
+            >
+              Sign Out &amp; Switch Account
+            </button>
+          </div>
         }
       />
     );

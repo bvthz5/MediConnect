@@ -22,6 +22,7 @@ from app.integrations.email import (
     GraphInvitationRequest,
     GraphInvitationResult,
     MicrosoftGraphInvitationProvider,
+    MicrosoftGraphMailProvider,
     TransactionalEmailMessage,
     TransactionalEmailProvider,
     TransactionalEmailReceipt,
@@ -888,3 +889,152 @@ def test_professional_email_templates_xss_safety_and_branded_html_dispatch() -> 
     assert f_res.outcome == "delivery_failed"
     assert f_res.invited_user_oid == "entra-guest-oid-branded-1"
     assert f_res.error_code == "acs_send_failed"
+
+    # 5. Role-aware rendering (Doctor vs HospitalAdmin) + Outlook VML bulletproof CTA button
+    assert "v:roundrect" in rendered.html_body
+    assert "#0F766E" in rendered.html_body
+    assert "#080F23" in rendered.html_body
+    assert rendered.subject == "Invitation to administer Apollo & Care <Hospital> on MediConnect"
+
+    doctor_rendered = render_hospital_admin_invitation_email(
+        display_name="Dr. Meera Nair",
+        invited_email="meera.nair@hospital.org",
+        hospital_name="Apollo Medical Centre, Kottayam",
+        hospital_code="MC_APOLLO_KTM",
+        redeem_url="https://login.microsoftonline.com/redeem?rd=doc456",
+        role_label="Doctor",
+    )
+    assert doctor_rendered.subject == (
+        "Invitation to join Apollo Medical Centre, Kottayam as Doctor on MediConnect"
+    )
+    assert "Clinical Invitation" in doctor_rendered.html_body
+    assert "HospitalAdmin (Fixed)" not in doctor_rendered.html_body
+    assert ">Doctor<" in doctor_rendered.html_body.replace("\n", "").replace(" ", "")
+
+    # 6. MicrosoftGraphMailProvider: missing Mail.Send rejected before HTTP call
+    graph_mail_cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        environment="local",
+        auth_mode="entra",
+        email_provider="microsoft_graph",
+        email_from_address="mediconnect.admin@obnimmygmail.onmicrosoft.com",
+        email_branded_html_invitations=True,
+        email_html_transport="graph_mail",
+        graph_tenant_id="11111111-1111-1111-1111-111111111111",
+        graph_client_id="22222222-2222-2222-2222-222222222222",
+        graph_auth_mode="client_secret",
+        graph_client_secret="test-secret-not-real",
+    )
+    assert graph_mail_cfg.resolved_branded_html_transport == "graph_mail"
+    assert graph_mail_cfg.use_branded_html_invitations is True
+
+    token_invite_only = jwt.encode(
+        {"aud": "https://graph.microsoft.com", "roles": ["User.Invite.All"]},
+        "test-signing-key-at-least-32-bytes-long!!",
+        algorithm="HS256",
+    )
+    mail_missing_role = MicrosoftGraphMailProvider(
+        graph_mail_cfg,
+        token_provider=lambda: token_invite_only,
+    )
+    missing_role_receipt = mail_missing_role.send_email(
+        TransactionalEmailMessage(
+            email_type="onboarding_notification",
+            recipient_email="binilvincent80@gmail.com",
+            recipient_name="Binil Vincent",
+            subject=rendered.subject,
+            plain_body=rendered.plain_body,
+            html_body=rendered.html_body,
+        )
+    )
+    assert missing_role_receipt.accepted is False
+    assert missing_role_receipt.error_code == "missing_mail_send"
+    assert "Mail.Send" in (missing_role_receipt.error_detail or "")
+
+    # 7. End-to-end Graph B2B (sendInvitationMessage=False) + Graph sendMail (202 Accepted)
+    token_invite_and_mail = jwt.encode(
+        {"aud": "https://graph.microsoft.com", "roles": ["User.Invite.All", "Mail.Send"]},
+        "test-signing-key-at-least-32-bytes-long!!",
+        algorithm="HS256",
+    )
+    e2e_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def _e2e_graph_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        e2e_calls.append((str(request.url), body))
+        if str(request.url).endswith("/invitations"):
+            return httpx.Response(
+                201,
+                json={
+                    "id": "graph-inv-mail-1",
+                    "status": "PendingAcceptance",
+                    "inviteRedeemUrl": "https://login.microsoftonline.com/redeem?rd=graphmail",
+                    "invitedUser": {"id": "entra-guest-oid-mail-1"},
+                },
+            )
+        if "/sendMail" in str(request.url):
+            return httpx.Response(202, headers={"request-id": "graph-mail-req-1"})
+        return httpx.Response(404)
+
+    graph_mail_inv_provider = MicrosoftGraphInvitationProvider(
+        graph_mail_cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_e2e_graph_handler)),
+        token_provider=lambda: token_invite_and_mail,
+    )
+    gm_res = graph_mail_inv_provider.send_invitation(
+        GraphInvitationRequest(
+            invited_email="binilvincent80@gmail.com",
+            display_name="Binil Vincent",
+            hospital_name="Apollo Medical Centre, Kottayam",
+            hospital_code="MC_APOLLO_KTM",
+            redirect_url="https://myapplications.microsoft.com",
+            role_label="Doctor",
+        )
+    )
+    assert gm_res.outcome == "invitation_created"
+    assert gm_res.invited_user_oid == "entra-guest-oid-mail-1"
+    assert len(e2e_calls) == 2
+    assert e2e_calls[0][1]["sendInvitationMessage"] is False
+    assert "/users/mediconnect.admin%40obnimmygmail.onmicrosoft.com/sendMail" in e2e_calls[1][0]
+    sent_msg = e2e_calls[1][1]["message"]
+    assert sent_msg["subject"] == (
+        "Invitation to join Apollo Medical Centre, Kottayam as Doctor on MediConnect"
+    )
+    assert sent_msg["body"]["contentType"] == "HTML"
+    assert "https://login.microsoftonline.com/redeem?rd=graphmail" in sent_msg["body"]["content"]
+    assert "v:roundrect" in sent_msg["body"]["content"]
+
+    # 8. MailboxNotEnabledForRESTAPI returns clear Exchange Online guidance
+    mailbox_err_provider = MicrosoftGraphMailProvider(
+        graph_mail_cfg,
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    404,
+                    json={
+                        "error": {
+                            "code": "MailboxNotEnabledForRESTAPI",
+                            "message": (
+                                "The mailbox is either inactive, soft-deleted, "
+                                "or hosted on-premise."
+                            ),
+                        }
+                    },
+                )
+            )
+        ),
+        token_provider=lambda: token_invite_and_mail,
+    )
+    mb_receipt = mailbox_err_provider.send_email(
+        TransactionalEmailMessage(
+            email_type="onboarding_notification",
+            recipient_email="binilvincent80@gmail.com",
+            recipient_name="Binil Vincent",
+            subject="Test",
+            plain_body="Plain",
+            html_body="<p>HTML</p>",
+        )
+    )
+    assert mb_receipt.accepted is False
+    assert mb_receipt.error_code == "MailboxNotEnabledForRESTAPI"
+    assert "Exchange Online" in (mb_receipt.error_detail or "")

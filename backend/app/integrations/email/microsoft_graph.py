@@ -21,6 +21,7 @@ from app.integrations.email.contracts import (
     TransactionalEmailMessage,
     TransactionalEmailProvider,
 )
+from app.integrations.email.graph_mail import MicrosoftGraphMailProvider
 from app.integrations.email.templates import (
     render_graph_b2b_custom_message,
     render_hospital_admin_invitation_email,
@@ -299,11 +300,19 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                             redeem_url=redeem_url,
                             expires_at=request.expires_at,
                             from_name=request.from_name,
+                            role_label=request.role_label,
                         )
-                        email_sender = (
-                            self._transactional_email_provider
-                            or AzureCommunicationServicesEmailProvider(self._settings)
-                        )
+                        transport_kind = self._settings.resolved_branded_html_transport
+                        if self._transactional_email_provider is not None:
+                            email_sender = self._transactional_email_provider
+                        elif transport_kind == "graph_mail":
+                            email_sender = MicrosoftGraphMailProvider(
+                                self._settings,
+                                http_client=client,
+                                token_provider=lambda: access_token,
+                            )
+                        else:
+                            email_sender = AzureCommunicationServicesEmailProvider(self._settings)
                         receipt = email_sender.send_email(
                             TransactionalEmailMessage(
                                 email_type="onboarding_notification",

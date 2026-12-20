@@ -261,6 +261,7 @@ vi.mock("./auth/msalConfig", async (importOriginal) => {
 
 describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
   beforeEach(() => {
+    window.sessionStorage.clear();
     msalAuthState.isAuthenticated = false;
     msalAuthState.inProgress = "none";
     msalAuthState.accounts = [];
@@ -607,7 +608,7 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /Continue with Microsoft/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /cancelled or could not be completed/i,
+      /Verification Prompt Cancelled/i,
     );
 
     fireEvent.keyDown(window, { key: "Escape" });

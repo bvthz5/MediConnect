@@ -167,6 +167,21 @@ export function InvitationAcceptancePage() {
             >
               Sign in with Microsoft Entra ID
             </button>
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              If prompted for a passkey on an unsupported device, select{" "}
+              <strong className="text-slate-700">&ldquo;Sign in another way&rdquo;</strong> on
+              Microsoft&apos;s screen to use Microsoft Authenticator (number matching) or a
+              verification code. You can register MFA methods in{" "}
+              <a
+                href="https://mysignins.microsoft.com/security-info"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-teal-700 underline underline-offset-2"
+              >
+                Microsoft Security Info
+              </a>
+              .
+            </p>
           </div>
         ) : acceptMutation.isPending ? (
           <div className="mt-6 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">

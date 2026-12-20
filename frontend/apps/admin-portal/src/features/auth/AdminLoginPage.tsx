@@ -6,6 +6,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { Navigate } from "react-router-dom";
 import { useAdminAuth } from "../../auth/useAdminAuth";
 import { HospitalCommandVisual } from "./HospitalCommandVisual";
 
@@ -103,6 +104,9 @@ const SECURITY_ROWS: readonly SecurityRow[] = [
 export function AdminLoginPage() {
   const {
     status,
+    isSuperAdmin,
+    isHospitalAdmin,
+    activeWorkspace,
     errorMessage,
     authError,
     hasMultipleCachedAccounts,
@@ -159,6 +163,20 @@ export function AdminLoginPage() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [visibleError]);
+
+  if (status === "authorized") {
+    const destination =
+      isSuperAdmin && !isHospitalAdmin
+        ? "/platform/overview"
+        : isHospitalAdmin && !isSuperAdmin
+          ? "/hospital/dashboard"
+          : activeWorkspace === "platform"
+            ? "/platform/overview"
+            : activeWorkspace === "hospital"
+              ? "/hospital/dashboard"
+              : "/";
+    return <Navigate to={destination} replace />;
+  }
 
   const showSwitchAccount =
     status === "not_provisioned" ||
@@ -457,8 +475,32 @@ export function AdminLoginPage() {
               Protected by Microsoft Entra ID
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Your organization requires verified multi-factor authentication.
+              Microsoft Entra provides your available verification methods—passkey, Microsoft
+              Authenticator (number matching), or verification code.
             </p>
+            <details className="mt-3 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-left text-[11px] leading-relaxed text-slate-600">
+              <summary className="cursor-pointer font-semibold text-slate-700 hover:text-slate-900">
+                Can&apos;t use a passkey on this device?
+              </summary>
+              <p className="mt-1.5">
+                On the Microsoft sign-in prompt, select{" "}
+                <strong className="text-slate-800">&ldquo;Sign in another way&rdquo;</strong> to
+                choose Microsoft Authenticator push approval (number matching), a verification
+                code, or another method enabled by your organization.
+              </p>
+              <p className="mt-1.5">
+                Need to register or update your MFA method? Manage it in{" "}
+                <a
+                  href="https://mysignins.microsoft.com/security-info"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-[#0F4C5C] underline underline-offset-2 hover:text-teal-800"
+                >
+                  Microsoft Security Info
+                </a>
+                .
+              </p>
+            </details>
           </div>
         </section>
 

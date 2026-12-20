@@ -11,6 +11,7 @@ from app.integrations.email.contracts import (
     TransactionalEmailReceipt,
     TransactionalEmailType,
 )
+from app.integrations.email.graph_mail import MicrosoftGraphMailProvider
 from app.integrations.email.microsoft_graph import MicrosoftGraphInvitationProvider
 from app.integrations.email.templates import (
     RenderedEmail,
@@ -26,6 +27,7 @@ __all__ = [
     "GraphInvitationRequest",
     "GraphInvitationResult",
     "MicrosoftGraphInvitationProvider",
+    "MicrosoftGraphMailProvider",
     "RenderedEmail",
     "TransactionalEmailMessage",
     "TransactionalEmailProvider",

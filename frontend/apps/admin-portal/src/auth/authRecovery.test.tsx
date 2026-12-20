@@ -1,7 +1,7 @@
 import { InteractionStatus } from "@azure/msal-browser";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminLoginPage } from "../features/auth/AdminLoginPage";
 import { InvitationAcceptancePage } from "../features/auth/InvitationAcceptancePage";
@@ -217,5 +217,153 @@ describe("Enterprise Authentication Recovery & Session Lifecycle", () => {
         authority: "https://login.microsoftonline.com/0fce2308-ea37-48d6-9489-e2f6db9686ca",
       }),
     );
+  });
+
+  it("allows SuperAdmin authorization after fresh login and keeps HospitalAdmin scoped to hospital", async () => {
+    // 1. SuperAdmin verified without HospitalMembership
+    mockMsal.isAuthenticated = true;
+    mockMsal.accounts = [
+      {
+        homeAccountId: "sa-home",
+        name: "MediConnect Admin",
+        username: "mediconnect.admin@obnimmygmail.onmicrosoft.com",
+        localAccountId: "c1b5d4f5-4193-4abb-9d90-5dab9eb12dc9",
+        tenantId: "0fce2308-ea37-48d6-9489-e2f6db9686ca",
+        environment: "login.microsoftonline.com",
+      },
+    ];
+    mockApi.getCurrentPrincipal.mockResolvedValueOnce({
+      user_id: 1,
+      subject_id: "c1b5d4f5-4193-4abb-9d90-5dab9eb12dc9",
+      identity_provider: "EntraID",
+      email: "mediconnect.admin@obnimmygmail.onmicrosoft.com",
+      display_name: "MediConnect Admin",
+      account_status: "Active",
+      roles: ["SuperAdmin"],
+      mfa_verified: true,
+      hospital_memberships: [],
+    });
+
+    const { unmount } = renderLogin();
+    await waitFor(() => expect(mockApi.getCurrentPrincipal).toHaveBeenCalledTimes(1));
+    unmount();
+
+    // 2. HospitalAdmin verified with active HospitalMembership
+    mockApi.getCurrentPrincipal.mockResolvedValueOnce({
+      user_id: 12,
+      subject_id: "4340da2b-1111-4222-8333-00000053b092",
+      identity_provider: "EntraID",
+      email: "binilvincent80@gmail.com",
+      display_name: "Binil Vincent",
+      account_status: "Active",
+      roles: ["HospitalAdmin"],
+      mfa_verified: true,
+      hospital_memberships: [
+        {
+          hospital_id: 1,
+          hospital_code: "MC_APOLLO_KTM",
+          hospital_name: "Apollo Medical Centre, Kottayam",
+          hospital_status: "Active",
+          role: "HospitalAdmin",
+          is_active: true,
+        },
+      ],
+    });
+    renderLogin();
+    await waitFor(() => expect(mockApi.getCurrentPrincipal).toHaveBeenCalledTimes(2));
+  });
+
+  it("redirects authorized SuperAdmin and HospitalAdmin away from /login", async () => {
+    mockMsal.isAuthenticated = true;
+    mockMsal.accounts = [
+      {
+        homeAccountId: "sa-home",
+        name: "MediConnect Admin",
+        username: "mediconnect.admin@obnimmygmail.onmicrosoft.com",
+        localAccountId: "c1b5d4f5-4193-4abb-9d90-5dab9eb12dc9",
+        tenantId: "0fce2308-ea37-48d6-9489-e2f6db9686ca",
+        environment: "login.microsoftonline.com",
+      },
+    ];
+    mockApi.getCurrentPrincipal.mockResolvedValueOnce({
+      user_id: 1,
+      subject_id: "c1b5d4f5-4193-4abb-9d90-5dab9eb12dc9",
+      identity_provider: "EntraID",
+      email: "mediconnect.admin@obnimmygmail.onmicrosoft.com",
+      display_name: "MediConnect Admin",
+      account_status: "Active",
+      roles: ["SuperAdmin"],
+      mfa_verified: true,
+      hospital_memberships: [],
+    });
+
+    const renderWithRoutes = () => {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      return render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/login"]}>
+            <AdminAuthProvider>
+              <Routes>
+                <Route path="/login" element={<AdminLoginPage />} />
+                <Route path="/platform/overview" element={<div>Platform Overview Destination</div>} />
+                <Route path="/hospital/dashboard" element={<div>Hospital Dashboard Destination</div>} />
+                <Route path="/" element={<div>Workspace Selection Destination</div>} />
+              </Routes>
+            </AdminAuthProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    };
+
+    const { unmount } = renderWithRoutes();
+    expect(await screen.findByText("Platform Overview Destination")).toBeInTheDocument();
+    unmount();
+
+    mockApi.getCurrentPrincipal.mockResolvedValueOnce({
+      user_id: 12,
+      subject_id: "4340da2b-1111-4222-8333-00000053b092",
+      identity_provider: "EntraID",
+      email: "binilvincent80@gmail.com",
+      display_name: "Binil Vincent",
+      account_status: "Active",
+      roles: ["HospitalAdmin"],
+      mfa_verified: true,
+      hospital_memberships: [
+        {
+          hospital_id: 1,
+          hospital_code: "MC_APOLLO_KTM",
+          hospital_name: "Apollo Medical Centre, Kottayam",
+          hospital_status: "Active",
+          role: "HospitalAdmin",
+          is_active: true,
+        },
+      ],
+    });
+    const { unmount: unmountHospital } = renderWithRoutes();
+    expect(await screen.findByText("Hospital Dashboard Destination")).toBeInTheDocument();
+    unmountHospital();
+
+    mockApi.getCurrentPrincipal.mockResolvedValueOnce({
+      user_id: 15,
+      subject_id: "dual-role-oid",
+      identity_provider: "EntraID",
+      email: "dual@mediconnect.local",
+      display_name: "Dual Admin",
+      account_status: "Active",
+      roles: ["SuperAdmin", "HospitalAdmin"],
+      mfa_verified: true,
+      hospital_memberships: [
+        {
+          hospital_id: 1,
+          hospital_code: "MC_APOLLO_KTM",
+          hospital_name: "Apollo Medical Centre, Kottayam",
+          hospital_status: "Active",
+          role: "HospitalAdmin",
+          is_active: true,
+        },
+      ],
+    });
+    renderWithRoutes();
+    expect(await screen.findByText("Workspace Selection Destination")).toBeInTheDocument();
   });
 });

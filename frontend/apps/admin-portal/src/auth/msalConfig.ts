@@ -11,6 +11,8 @@ import {
   type RedirectRequest,
 } from "@azure/msal-browser";
 
+import { clearLoggedOutFlag } from "./sessionSecurity";
+
 const DEFAULT_STAFF_TENANT_ID = "0fce2308-ea37-48d6-9489-e2f6db9686ca";
 const DEFAULT_STAFF_CLIENT_ID = "7816ae89-ed31-482e-8a89-be62d2eb28d8";
 const DEFAULT_WORKFORCE_SCOPE = "api://4103395f-96a3-4b31-98ba-3af1b69ddfc8/access_as_user";
@@ -148,6 +150,11 @@ export function initializeMsal(): Promise<IPublicClientApplication> {
       });
 
       const redirectResult = await msalInstance.handleRedirectPromise();
+      if (redirectResult?.account) {
+        // A brand-new interactive Entra login just completed — clear any prior logout marker
+        // before React mounts AdminAuthProvider so the new session is never bounced to /login.
+        clearLoggedOutFlag();
+      }
       selectActiveAccount(msalInstance, redirectResult);
       return msalInstance;
     })();
@@ -227,7 +234,9 @@ export async function acquireAdminApiAccessToken(
  * Purges all cached MSAL tokens, accounts, and MediConnect session entries from browser storage.
  * Invoked immediately upon sign-out, idle timeout, or unrecoverable 401 session termination.
  */
-export async function clearAllMsalClientTokens(): Promise<void> {
+export async function clearAllMsalClientTokens(
+  options: { preserveLoggedOutFlag?: boolean } = {},
+): Promise<void> {
   inFlightTokenRequest = null;
   lastTokenExpiresAtMs = null;
   redirectInFlight = false;
@@ -260,6 +269,9 @@ export async function clearAllMsalClientTokens(): Promise<void> {
         const key = storage.key(i);
         if (!key) continue;
         const lower = key.toLowerCase();
+        if (options.preserveLoggedOutFlag && key === "mc_admin_signed_out") {
+          continue;
+        }
         if (
           lower.includes("msal") ||
           lower.includes("login.windows.net") ||

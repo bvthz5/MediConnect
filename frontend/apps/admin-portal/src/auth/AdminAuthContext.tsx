@@ -111,7 +111,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       void queryClient.cancelQueries();
       queryClient.clear();
       markLoggedOutFlag();
-      void clearAllMsalClientTokens();
+      void clearAllMsalClientTokens({ preserveLoggedOutFlag: true });
     },
     [queryClient],
   );

@@ -59,9 +59,14 @@ describe("Admin Portal MSAL Configuration & Token Acquisition", () => {
 
     window.sessionStorage.setItem("msal.token.keys.test", "secret-token");
     window.sessionStorage.setItem("mediconnect.activeHospitalId", "10");
-    await clearAllMsalClientTokens();
+    window.sessionStorage.setItem("mc_admin_signed_out", "1");
+    await clearAllMsalClientTokens({ preserveLoggedOutFlag: true });
     expect(window.sessionStorage.getItem("msal.token.keys.test")).toBeNull();
     expect(window.sessionStorage.getItem("mediconnect.activeHospitalId")).toBeNull();
+    expect(window.sessionStorage.getItem("mc_admin_signed_out")).toBe("1");
+
+    await clearAllMsalClientTokens();
+    expect(window.sessionStorage.getItem("mc_admin_signed_out")).toBeNull();
   });
 
   it("returns accessToken (never idToken) and handles missing account and InteractionRequiredAuthError", async () => {

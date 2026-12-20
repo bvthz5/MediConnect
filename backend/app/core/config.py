@@ -20,6 +20,7 @@ DatabaseAuthMode = Literal["entra_managed_identity", "entra_default", "sql_passw
 DatabaseBootstrapAuthMode = Literal["windows_integrated", "sql_password"]
 AuthMode = Literal["entra", "dev_mock"]
 EmailProviderName = Literal["none", "microsoft_graph", "azure_communication_services"]
+EmailHtmlTransport = Literal["auto", "acs", "graph_mail"]
 GraphAuthMode = Literal["managed_identity", "certificate", "client_secret"]
 
 _SAFE_DB_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
@@ -165,6 +166,7 @@ class Settings(BaseSettings):
     invitation_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
     invitation_max_send_count: int = Field(default=10, ge=1, le=50)
     email_branded_html_invitations: bool = False
+    email_html_transport: EmailHtmlTransport = "auto"
     acs_email_endpoint: str = ""
     acs_email_connection_string: str | None = Field(default=None, repr=False)
 
@@ -321,9 +323,28 @@ class Settings(BaseSettings):
         )
 
     @property
+    def is_graph_mail_configured(self) -> bool:
+        return bool(self.is_graph_invitation_configured and self.email_from_address.strip())
+
+    @property
+    def resolved_branded_html_transport(self) -> Literal["acs", "graph_mail"] | None:
+        """Select the active HTML delivery transport when branded invitations are enabled."""
+        if not self.email_branded_html_invitations:
+            return None
+        if self.email_html_transport == "acs":
+            return "acs" if self.is_acs_email_configured else None
+        if self.email_html_transport == "graph_mail":
+            return "graph_mail" if self.is_graph_mail_configured else None
+        if self.is_acs_email_configured:
+            return "acs"
+        if self.is_graph_mail_configured:
+            return "graph_mail"
+        return None
+
+    @property
     def use_branded_html_invitations(self) -> bool:
-        """True when custom MediConnect HTML invitations dispatch via ACS using Graph URLs."""
-        return bool(self.email_branded_html_invitations and self.is_acs_email_configured)
+        """True when custom MediConnect HTML invitations dispatch via ACS or Graph Mail."""
+        return self.resolved_branded_html_transport is not None
 
     @property
     def is_local(self) -> bool:
