@@ -101,7 +101,17 @@ const SECURITY_ROWS: readonly SecurityRow[] = [
 ];
 
 export function AdminLoginPage() {
-  const { status, errorMessage, isSigningIn, signIn, signOut } = useAdminAuth();
+  const {
+    status,
+    errorMessage,
+    authError,
+    hasMultipleCachedAccounts,
+    isSigningIn,
+    signIn,
+    switchAccount,
+    clearAuthError,
+    signOut,
+  } = useAdminAuth();
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const authPanelRef = useRef<HTMLElement | null>(null);
   const authCardRef = useRef<HTMLElement | null>(null);
@@ -314,25 +324,78 @@ export function AdminLoginPage() {
             ))}
           </dl>
 
-          {/* Accessible Error Banner */}
+          {/* Accessible Structured Error Recovery Card */}
           {visibleError && (
             <div
               role="alert"
               aria-live="assertive"
-              className="mc-error-enter mt-5 flex items-start gap-2.5 rounded-xl border border-rose-200/90 bg-rose-50/90 px-4 py-3 text-[13px] leading-snug text-rose-800"
+              className="mc-error-enter mt-5 rounded-xl border border-rose-200/90 bg-rose-50/90 px-4 py-3.5 text-[13px] leading-snug text-rose-900"
             >
-              <svg
-                className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="10" />
-                <path strokeLinecap="round" d="M12 8v4m0 4h.01" />
-              </svg>
-              <p className="flex-1">{visibleError}</p>
+              <div className="flex items-start gap-2.5">
+                <svg
+                  className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <path strokeLinecap="round" d="M12 8v4m0 4h.01" />
+                </svg>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="font-semibold text-rose-950">
+                    {authError ? authError.title : "Authentication Notice"}
+                  </p>
+                  <p className="text-xs leading-relaxed text-rose-800">{visibleError}</p>
+                  {authError?.suggestedAction && (
+                    <p className="text-[11px] leading-relaxed text-rose-700">
+                      <span className="font-semibold">Next step:</span> {authError.suggestedAction}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {authError && (
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-rose-200/70 pt-2.5">
+                  {authError.allowRetry && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setDismissedError(null);
+                        void signIn();
+                      }}
+                      className="rounded-lg bg-rose-700 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-rose-800 disabled:opacity-50"
+                    >
+                      Retry Sign-In
+                    </button>
+                  )}
+                  {authError.allowSwitchAccount && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setDismissedError(null);
+                        void switchAccount();
+                      }}
+                      className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-rose-800 transition hover:bg-rose-100/60 disabled:opacity-50"
+                    >
+                      Switch Account
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedError(null);
+                      clearAuthError();
+                    }}
+                    className="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-100/70"
+                  >
+                    Return to Login
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -351,6 +414,20 @@ export function AdminLoginPage() {
               {isBusy ? <SpinnerIcon /> : <MicrosoftLogo />}
               <span>{isBusy ? "Connecting to Microsoft..." : "Continue with Microsoft"}</span>
             </button>
+
+            {hasMultipleCachedAccounts && !showSwitchAccount && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  setDismissedError(null);
+                  void switchAccount();
+                }}
+                className="flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                Switch Microsoft Account
+              </button>
+            )}
 
             {showSwitchAccount && (
               <button

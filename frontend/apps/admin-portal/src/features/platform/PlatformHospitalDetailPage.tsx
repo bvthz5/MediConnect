@@ -1,8 +1,4 @@
-import type {
-  AuditLogItem,
-  HospitalStatus,
-  PlatformHospitalAdminMembershipItem,
-} from "@mediconnect/shared-types";
+import type { AuditLogItem, HospitalStatus } from "@mediconnect/shared-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -27,7 +23,6 @@ import {
   extractPlatformError,
   fetchPlatformHospitalDetail,
   invitePlatformHospitalAdmin,
-  linkPlatformHospitalAdminIdentity,
   platformKeys,
   reactivatePlatformHospital,
   resendPlatformHospitalAdminInvitation,
@@ -64,14 +59,10 @@ export function PlatformHospitalDetailPage() {
   const [confirmAction, setConfirmAction] = useState<LifecycleAction | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // Admin invite & identity linking inside hospital context
+  // Admin invite inside hospital context
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteName, setInviteName] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
-  const [linkingAdmin, setLinkingAdmin] = useState<PlatformHospitalAdminMembershipItem | null>(
-    null,
-  );
-  const [linkOid, setLinkOid] = useState("");
   const [inspectEvent, setInspectEvent] = useState<AuditLogItem | null>(null);
 
   const query = useQuery({
@@ -157,28 +148,16 @@ export function PlatformHospitalDetailPage() {
       setInviteOpen(false);
       setInviteName("");
       setInviteEmail("");
+      const failed = res.email_delivery_status === "delivery_failed";
+      const notConfigured = res.email_delivery_status === "not_configured";
       pushToast({
-        tone: res.email_delivery_status === "delivery_failed" ? "warning" : "success",
-        title:
-          res.email_delivery_status === "invitation_created"
-            ? "HospitalAdmin invitation created"
-            : "HospitalAdmin invitation recorded",
-        description: `${res.membership.display_name} (${res.invitation_status}). ${res.email_delivery_note}`,
-      });
-    },
-  });
-
-  const linkMutation = useMutation({
-    mutationFn: ({ membershipId, oid }: { membershipId: number; oid: string }) =>
-      linkPlatformHospitalAdminIdentity(membershipId, { external_subject_id: oid.trim() }),
-    onSuccess: async (updated) => {
-      await invalidate();
-      setLinkingAdmin(null);
-      setLinkOid("");
-      pushToast({
-        tone: "success",
-        title: "Entra identity linked",
-        description: `${updated.display_name} is now active for ${updated.hospital_name}.`,
+        tone: failed ? "error" : notConfigured ? "warning" : "success",
+        title: failed
+          ? "Invitation submission failed"
+          : notConfigured
+            ? "Invitation saved locally (Graph not configured)"
+            : "Invitation submitted to Microsoft Entra",
+        description: `${res.membership.display_name}: ${res.email_delivery_note}`,
       });
     },
   });
@@ -190,21 +169,33 @@ export function PlatformHospitalDetailPage() {
     }: {
       membershipId: number;
       mode: "activate" | "deactivate" | "revoke" | "resend";
-    }): Promise<void> => {
+    }) => {
       if (mode === "revoke") {
         await revokePlatformHospitalAdmin(membershipId);
-      } else if (mode === "resend") {
-        await resendPlatformHospitalAdminInvitation(membershipId);
-      } else {
-        await setPlatformHospitalAdminActive(membershipId, mode === "activate");
+        return { kind: "updated" as const };
       }
+      if (mode === "resend") {
+        const res = await resendPlatformHospitalAdminInvitation(membershipId);
+        return { kind: "resent" as const, res };
+      }
+      await setPlatformHospitalAdminActive(membershipId, mode === "activate");
+      return { kind: "updated" as const };
     },
-    onSuccess: async () => {
+    onSuccess: async (outcome) => {
       await invalidate();
-      pushToast({
-        tone: "success",
-        title: "Administrator membership updated",
-      });
+      if (outcome.kind === "resent") {
+        const failed = outcome.res.email_delivery_status === "delivery_failed";
+        pushToast({
+          tone: failed ? "error" : "success",
+          title: failed ? "Invitation submission failed" : "Invitation resubmitted to Entra",
+          description: outcome.res.email_delivery_note,
+        });
+      } else {
+        pushToast({
+          tone: "success",
+          title: "Administrator membership updated",
+        });
+      }
     },
     onError: (err) => {
       pushToast({
@@ -709,48 +700,56 @@ export function PlatformHospitalDetailPage() {
                             <p className="text-xs text-slate-500">{a.email}</p>
                           </td>
                           <td className="px-4 py-3">
-                            <SemanticBadge tone={a.identity_linked ? "success" : "warning"}>
-                              {a.identity_linked ? "Entra OID Linked" : "Pending Link"}
+                            <SemanticBadge
+                              tone={
+                                a.identity_linked
+                                  ? "success"
+                                  : a.delivery_status === "delivery_failed"
+                                    ? "danger"
+                                    : "warning"
+                              }
+                            >
+                              {a.identity_linked
+                                ? "Entra OID Verified"
+                                : a.delivery_status === "delivery_failed"
+                                  ? "Delivery Failed"
+                                  : "Awaiting Redemption"}
                             </SemanticBadge>
                           </td>
                           <td className="px-4 py-3">
                             <SemanticBadge>
-                              {a.invitation_status === "PendingInvitation"
-                                ? "Pending Invitation"
-                                : a.invitation_status}
+                              {a.lifecycle_stage ??
+                                (a.invitation_status === "PendingInvitation"
+                                  ? "Pending Invitation"
+                                  : a.invitation_status)}
                             </SemanticBadge>
+                            {a.delivery_detail && a.delivery_status === "delivery_failed" && (
+                              <p
+                                className="mt-1 max-w-xs truncate text-[11px] font-medium text-rose-700"
+                                title={a.delivery_detail}
+                              >
+                                {a.delivery_detail}
+                              </p>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-xs text-slate-700">
                             {a.is_active ? "Active" : "Inactive"}
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="inline-flex gap-1.5">
-                              {!a.identity_linked && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      linkMutation.reset();
-                                      setLinkOid("");
-                                      setLinkingAdmin(a);
-                                    }}
-                                    className="rounded px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
-                                  >
-                                    Link Entra ID
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      adminToggleMutation.mutate({
-                                        membershipId: a.membership_id,
-                                        mode: "resend",
-                                      })
-                                    }
-                                    className="rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                                  >
-                                    Resend
-                                  </button>
-                                </>
+                              {!a.identity_linked && a.invitation_status !== "Revoked" && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    adminToggleMutation.mutate({
+                                      membershipId: a.membership_id,
+                                      mode: "resend",
+                                    })
+                                  }
+                                  className="rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                >
+                                  Resend
+                                </button>
                               )}
                               {a.identity_linked && (
                                 <button
@@ -1098,62 +1097,6 @@ export function PlatformHospitalDetailPage() {
               className="rounded-md bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
             >
               {inviteMutation.isPending ? "Inviting..." : "Send Invitation"}
-            </button>
-          </div>
-        </form>
-      </FormModal>
-
-      {/* Link Entra Identity Modal */}
-      <FormModal
-        open={linkingAdmin !== null}
-        title="Link Verified Entra Identity"
-        description={
-          linkingAdmin
-            ? `Bind immutable Entra Object ID for ${linkingAdmin.display_name} (${linkingAdmin.email}).`
-            : undefined
-        }
-        errorMessage={
-          linkMutation.isError
-            ? extractPlatformError(linkMutation.error, "Unable to link Entra OID.")
-            : null
-        }
-        onClose={() => setLinkingAdmin(null)}
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!linkingAdmin) return;
-            linkMutation.mutate({ membershipId: linkingAdmin.membership_id, oid: linkOid });
-          }}
-          className="space-y-4"
-        >
-          <div>
-            <label htmlFor="hosp_link_oid" className="block text-xs font-semibold text-slate-700">
-              Immutable Entra Object ID (oid)
-            </label>
-            <input
-              id="hosp_link_oid"
-              required
-              minLength={6}
-              value={linkOid}
-              onChange={(e) => setLinkOid(e.target.value)}
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
-            />
-          </div>
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-            <button
-              type="button"
-              onClick={() => setLinkingAdmin(null)}
-              className="rounded-md border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={linkMutation.isPending}
-              className="rounded-md bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
-            >
-              {linkMutation.isPending ? "Linking..." : "Link & Activate"}
             </button>
           </div>
         </form>

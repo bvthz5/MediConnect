@@ -16,7 +16,8 @@ export function registerAdminHospitalIdProvider(provider: (() => number | null) 
 
 export const adminApiClient = createApiClient({
   baseUrl: apiBaseUrl,
-  getAccessToken: acquireAdminApiAccessToken,
+  getAccessToken: () => acquireAdminApiAccessToken(),
+  refreshAccessToken: () => acquireAdminApiAccessToken({ forceRefresh: true }),
   getHospitalId: () => hospitalIdProvider?.() ?? null,
   onUnauthorized: () => {
     unauthorizedHandler?.();

@@ -20,6 +20,7 @@ from app.core.config import Settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.logging import get_logger
 from app.core.telemetry import SecurityEventName, emit_security_event
+from app.core.token_revocation import get_token_revocation_store
 from app.integrations.entra.jwks import EntraJwksProvider
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import IdentityProvider
@@ -86,9 +87,18 @@ class TokenVerifier:
         )
 
     async def verify_bearer_token(self, token: str) -> AuthenticatedUser:
-        """Verify JWT signature, issuer, audience, expiry, and extract principal."""
+        """Verify JWT signature, issuer, audience, expiry, revocation status, and principal."""
         if not token or not token.strip():
             raise AuthenticationError("Missing bearer token.")
+
+        if get_token_revocation_store().is_token_revoked(token):
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                severity="HIGH",
+                outcome="DENIED",
+                reason_code="TOKEN_REVOKED",
+            )
+            raise AuthenticationError("Session token has been revoked. Please sign in again.")
 
         if self._settings.auth_mode == "dev_mock":
             return self._verify_dev_mock_token(token)
@@ -122,6 +132,7 @@ class TokenVerifier:
             if role == RoleName.PATIENT
             else IdentityProvider.ENTRA_ID
         )
+
         return AuthenticatedUser(
             subject_id=subject_id,
             identity_provider=provider,
@@ -262,6 +273,18 @@ class TokenVerifier:
                     metadata={"identity_provider": provider.value},
                 )
                 raise AuthenticationError("JWT missing subject identifier.")
+
+        raw_jti = verified.get("jti")
+        token_jti = str(raw_jti).strip() if isinstance(raw_jti, str) and raw_jti.strip() else None
+        if token_jti and get_token_revocation_store().is_token_revoked(token, jti=token_jti):
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                severity="HIGH",
+                outcome="DENIED",
+                reason_code="TOKEN_REVOKED",
+                metadata={"identity_provider": provider.value},
+            )
+            raise AuthenticationError("Session token has been revoked. Please sign in again.")
 
         return AuthenticatedUser(
             subject_id=subject,

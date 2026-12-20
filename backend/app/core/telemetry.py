@@ -67,6 +67,9 @@ class SecurityEventName(StrEnum):
     AUTHENTICATION_TOKEN_REJECTED = "AuthenticationTokenRejected"  # noqa: S105
     STAFF_PROVISIONING_AUTHORIZATION_DENIED = "StaffProvisioningAuthorizationDenied"
     STAFF_PROVISIONING_APPROVAL_REJECTED = "StaffProvisioningApprovalRejected"
+    SESSION_SIGNED_OUT = "SessionSignedOut"
+    RATE_LIMIT_EXCEEDED = "RateLimitExceeded"
+    SUSPICIOUS_REQUEST_BLOCKED = "SuspiciousRequestBlocked"
 
 
 SecurityEventSeverity = Literal["INFO", "WARNING", "HIGH", "CRITICAL"]

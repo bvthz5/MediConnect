@@ -3,9 +3,10 @@
 import math
 import uuid
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import case, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 import app.database.models  # noqa: F401
@@ -25,6 +26,7 @@ from app.modules.hospital.master_data_schemas import (
     SpecializationSortField,
 )
 from app.modules.hospital.models import Department, HospitalSpecialization, Specialization
+from app.modules.identity.models import UserAccount
 from app.modules.platform.schemas import AuditLogItem, AuditLogListResponse
 from app.shared.constants.roles import RoleName
 
@@ -312,13 +314,25 @@ class HospitalMasterDataRepository:
         hospital_id: int,
         *,
         event_type: str | None = None,
+        entity_name: str | None = None,
         search: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
         page: int = 1,
         page_size: int = 20,
-    ) -> tuple[list[AuditEvent], int]:
+    ) -> tuple[list[AuditEvent], int, list[str], list[str], dict[int, tuple[str, str | None]]]:
         filters = [AuditEvent.hospital_id == hospital_id]
         if event_type:
             filters.append(AuditEvent.event_type == event_type.strip())
+        if entity_name:
+            filters.append(AuditEvent.entity_name == entity_name.strip())
+        if date_from is not None:
+            filters.append(AuditEvent.occurred_at >= datetime.combine(date_from, time.min))
+        if date_to is not None:
+            filters.append(
+                AuditEvent.occurred_at
+                < datetime.combine(date_to + timedelta(days=1), time.min)
+            )
         if search:
             term = search.strip().lower()
             if term:
@@ -341,7 +355,41 @@ class HospitalMasterDataRepository:
                 .limit(page_size)
             ).scalars()
         )
-        return rows, total
+        available_event_types = sorted(
+            {
+                str(val)
+                for (val,) in self.session.execute(
+                    select(AuditEvent.event_type)
+                    .where(AuditEvent.hospital_id == hospital_id)
+                    .distinct()
+                ).all()
+                if val
+            }
+        )
+        available_entity_names = sorted(
+            {
+                str(val)
+                for (val,) in self.session.execute(
+                    select(AuditEvent.entity_name)
+                    .where(AuditEvent.hospital_id == hospital_id)
+                    .distinct()
+                ).all()
+                if val
+            }
+        )
+        actor_ids = sorted({int(r.actor_user_id) for r in rows if r.actor_user_id is not None})
+        actor_map: dict[int, tuple[str, str | None]] = {}
+        if actor_ids:
+            try:
+                for uid, dname, email in self.session.execute(
+                    select(UserAccount.user_id, UserAccount.display_name, UserAccount.email).where(
+                        UserAccount.user_id.in_(actor_ids)
+                    )
+                ).all():
+                    actor_map[int(uid)] = (str(dname), str(email) if email else None)
+            except OperationalError:
+                actor_map = {}
+        return rows, total, available_event_types, available_entity_names, actor_map
 
     def _audit(
         self,
@@ -610,13 +658,25 @@ class HospitalMasterDataService:
         context: HospitalContext,
         *,
         event_type: str | None = None,
+        entity_name: str | None = None,
         search: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> AuditLogListResponse:
         hospital_id = _require_admin(context)
-        rows, total = self.repository.list_hospital_audit_logs(
-            hospital_id, event_type=event_type, search=search, page=page, page_size=page_size
+        rows, total, available_events, available_entities, actor_map = (
+            self.repository.list_hospital_audit_logs(
+                hospital_id,
+                event_type=event_type,
+                entity_name=entity_name,
+                search=search,
+                date_from=date_from,
+                date_to=date_to,
+                page=page,
+                page_size=page_size,
+            )
         )
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
         return AuditLogListResponse(
@@ -624,12 +684,28 @@ class HospitalMasterDataService:
                 AuditLogItem(
                     audit_event_id=r.audit_event_id,
                     actor_user_id=r.actor_user_id,
+                    actor_display_name=(
+                        actor_map[r.actor_user_id][0]
+                        if r.actor_user_id in actor_map
+                        else None
+                    ),
+                    actor_email=(
+                        actor_map[r.actor_user_id][1]
+                        if r.actor_user_id in actor_map
+                        else None
+                    ),
                     event_type=r.event_type,
                     entity_name=r.entity_name,
                     entity_id=r.entity_id,
                     event_summary=r.event_summary,
                     occurred_at=r.occurred_at,
                     hospital_id=r.hospital_id,
+                    correlation_id=str(r.correlation_id) if r.correlation_id else None,
+                    outcome=(
+                        "Denied"
+                        if "Denied" in r.event_type
+                        else ("Failure" if "Failed" in r.event_type else "Success")
+                    ),
                 )
                 for r in rows
             ],
@@ -637,4 +713,6 @@ class HospitalMasterDataService:
             page=page,
             page_size=page_size,
             total_pages=total_pages,
+            available_event_types=available_events,
+            available_entity_names=available_entities,
         )

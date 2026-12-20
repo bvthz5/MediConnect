@@ -61,6 +61,7 @@ from app.modules.platform.schemas import (
     AuditOutcomeValue,
     AuthProviderHealth,
     HealthStateValue,
+    InvitationLifecycleStageValue,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
     PlatformHealthSnapshot,
@@ -372,6 +373,122 @@ def _derive_membership_status(
     return "Suspended", linked
 
 
+def _mask_entra_oid(oid: str | None) -> str | None:
+    """Return a safely masked Entra guest Object ID for admin display (never placeholder IDs)."""
+    if not oid:
+        return None
+    cleaned = oid.strip()
+    if not cleaned or cleaned.startswith(PENDING_INVITE_PREFIX):
+        return None
+    if len(cleaned) <= 12:
+        return cleaned
+    return f"{cleaned[:8]}-****-****-{cleaned[-6:]}"
+
+
+def _derive_lifecycle_stage(
+    inv_status: str,
+    delivery_status: str,
+    linked: bool,
+    is_active: bool,
+) -> InvitationLifecycleStageValue:
+    """Map verified invitation, Graph delivery, and membership state to a clear lifecycle stage."""
+    if inv_status == "Revoked":
+        return "Revoked"
+    if inv_status == "Expired":
+        return "Expired"
+    if inv_status == "Active" or (linked and is_active) or delivery_status == "membership_active":
+        return "Membership Active"
+    if delivery_status == "delivery_failed" or inv_status == "Failed":
+        return "Delivery Failed"
+    if delivery_status == "account_provisioned" or (linked and not is_active):
+        return "Identity Verified"
+    if delivery_status == "invitation_redeemed":
+        return "Invitation Redeemed"
+    if delivery_status == "invitation_created":
+        return "Invitation Sent"
+    if delivery_status == "graph_request_accepted":
+        return "Delivery Pending"
+    return "Created"
+
+
+def _derive_failure_guidance(delivery_status: str, detail: str | None) -> str | None:
+    """Return safe, actionable recovery guidance when Microsoft Graph submission failed."""
+    if delivery_status == "not_configured":
+        return (
+            "Microsoft Graph B2B delivery is not configured (EMAIL_PROVIDER=none). "
+            "Configure EMAIL_PROVIDER=microsoft_graph with GRAPH_TENANT_ID, GRAPH_CLIENT_ID, "
+            "User.Invite.All permission, and a valid https:// MEDICONNECT_INVITATION_REDIRECT_URL."
+        )
+    if delivery_status != "delivery_failed":
+        return None
+    lower = (detail or "").lower()
+    if (
+        delivery_status == "invitation_created"
+        and detail
+        and "myapplications.microsoft.com" in lower
+    ):
+        return (
+            "Note: This invitation redirects to myapplications.microsoft.com instead of "
+            "MediConnect's /onboarding/invitation route. For seamless guest onboarding without "
+            "AADSTS500200 tenant confusion, configure MEDICONNECT_INVITATION_REDIRECT_URL to "
+            "your HTTPS Admin Portal or dev tunnel URL ending in /onboarding/invitation."
+        )
+    if "redirect url" in lower or "inviteredirecturl" in lower or "localhost" in lower:
+        return (
+            "Microsoft Graph B2B Invitations requires an https:// redirect URL with a fully "
+            "qualified domain name (plain http:// and localhost are rejected). Update "
+            "MEDICONNECT_INVITATION_REDIRECT_URL to an https:// URL (e.g. an HTTPS tunnel, "
+            "production domain, or https://myapplications.microsoft.com for local testing), "
+            "restart the backend, and click Resend Invitation."
+        )
+    if (
+        "user.invite.all" in lower
+        or "permission" in lower
+        or "authorization_requestdenied" in lower
+    ):
+        return (
+            "Grant Microsoft Graph Application permission 'User.Invite.All' with admin consent "
+            "to the configured Entra app registration, and confirm Entra External Collaboration "
+            "settings permit guest invitations."
+        )
+    if "token" in lower or "secret" in lower or "auth" in lower:
+        return (
+            "Verify GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_AUTH_MODE, and the configured "
+            "credential (Managed Identity, certificate, or client secret) in backend settings."
+        )
+    if "domain" in lower or "external" in lower or "guest" in lower:
+        return (
+            "Check Microsoft Entra External Collaboration settings to confirm external guest "
+            "invitations and Email One-Time Passcode / Google federation are enabled for this "
+            "recipient domain."
+        )
+    return (
+        "Review Microsoft Graph configuration and Entra External Collaboration settings, "
+        "then use Resend Invitation to retry submission."
+    )
+
+
+def _derive_graph_redemption_status(
+    inv_status: str,
+    delivery_status: str,
+    invitation: HospitalAdminInvitation | None,
+) -> str | None:
+    """Return Graph invitation redemption status only when Graph actually accepted the invite."""
+    if invitation is None:
+        return None
+    if not invitation.graph_invitation_id and not invitation.invited_user_entra_oid:
+        return None
+    if inv_status == "Revoked":
+        return "Revoked"
+    if inv_status == "Expired":
+        return "Expired"
+    if delivery_status in ("invitation_redeemed", "account_provisioned", "membership_active"):
+        return "Completed"
+    if delivery_status in ("invitation_created", "graph_request_accepted"):
+        return "PendingAcceptance"
+    return None
+
+
 def _build_admin_membership_item(
     membership: HospitalMembership,
     hospital: Hospital,
@@ -385,19 +502,39 @@ def _build_admin_membership_item(
             delivery_status = "membership_active"
     else:
         delivery_status = "membership_active" if inv_status == "Active" else "not_configured"
+
+    lifecycle_stage = _derive_lifecycle_stage(
+        inv_status, delivery_status, linked, bool(membership.is_active)
+    )
+    fallback_oid = (
+        None
+        if user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+        else user.external_subject_id
+    )
+    raw_oid = (invitation.invited_user_entra_oid if invitation else None) or fallback_oid
+    delivery_detail = invitation.delivery_detail if invitation else None
     return PlatformHospitalAdminMembershipItem(
         membership_id=membership.membership_id,
+        invitation_id=invitation.invitation_id if invitation else None,
         hospital_id=hospital.hospital_id,
         hospital_code=hospital.hospital_code,
         hospital_name=hospital.hospital_name,
+        role_name=RoleName.HOSPITAL_ADMIN.value,
         user_id=user.user_id,
         email=user.email or "",
         display_name=user.display_name,
         account_status=user.account_status,
         invitation_status=inv_status,  # type: ignore[arg-type]
+        lifecycle_stage=lifecycle_stage,
         delivery_status=delivery_status,  # type: ignore[arg-type]
-        delivery_detail=invitation.delivery_detail if invitation else None,
+        delivery_detail=delivery_detail,
+        failure_guidance=_derive_failure_guidance(delivery_status, delivery_detail),
         graph_invitation_id=invitation.graph_invitation_id if invitation else None,
+        invited_user_entra_oid_masked=_mask_entra_oid(raw_oid),
+        graph_redemption_status=_derive_graph_redemption_status(
+            inv_status, delivery_status, invitation
+        ),
+        redirect_url=invitation.redirect_url if invitation else None,
         expires_at=invitation.expires_at if invitation else None,
         send_count=invitation.send_count if invitation else 0,
         last_sent_at=invitation.last_sent_at if invitation else None,
@@ -1944,17 +2081,35 @@ class PlatformService:
         audit_rows, _, _, _ = self.repository.list_audit_logs(
             actor_user_id=user_id, page=1, page_size=20
         )
-        target_audit_rows = list(
-            self.repository.session.execute(
-                select(AuditEvent)
-                .where(
-                    AuditEvent.entity_name.in_(["UserAccount", "UserRole", "HospitalMembership"]),
-                    AuditEvent.entity_id == str(user_id),
-                )
-                .order_by(AuditEvent.occurred_at.desc(), AuditEvent.audit_event_id.desc())
-                .limit(20)
-            ).scalars()
-        )
+        membership_id_strs = [str(m.membership_id) for m in all_memberships]
+        invitation_id_strs = [
+            str(m.invitation_id) for m in memberships if m.invitation_id is not None
+        ]
+        target_conditions: list[ColumnElement[bool]] = [
+            (AuditEvent.entity_name.in_(["UserAccount", "UserRole"]))
+            & (AuditEvent.entity_id == str(user_id))
+        ]
+        if membership_id_strs:
+            target_conditions.append(
+                (AuditEvent.entity_name == "HospitalMembership")
+                & (AuditEvent.entity_id.in_(membership_id_strs))
+            )
+        if invitation_id_strs:
+            target_conditions.append(
+                (AuditEvent.entity_name == "HospitalAdminInvitation")
+                & (AuditEvent.entity_id.in_(invitation_id_strs))
+            )
+
+        target_audit_rows: list[AuditEvent] = []
+        for cond in target_conditions:
+            target_audit_rows.extend(
+                self.repository.session.execute(
+                    select(AuditEvent)
+                    .where(cond)
+                    .order_by(AuditEvent.occurred_at.desc(), AuditEvent.audit_event_id.desc())
+                    .limit(20)
+                ).scalars()
+            )
         merged_by_id = {ev.audit_event_id: ev for ev in [*audit_rows, *target_audit_rows]}
         merged_audits = sorted(
             merged_by_id.values(),
@@ -2097,6 +2252,34 @@ class PlatformService:
     ) -> PlatformUserSummary:
         _require_super_admin(principal)
         user, roles = self.repository.get_user_with_roles(user_id)
+        pending_admin_inv = self.repository.session.execute(
+            select(HospitalAdminInvitation.invitation_id).where(
+                HospitalAdminInvitation.user_id == user_id,
+                HospitalAdminInvitation.invitation_status.in_(["Pending", "Failed", "Expired"]),
+            )
+        ).scalar_one_or_none()
+        if pending_admin_inv is not None or (
+            RoleName.HOSPITAL_ADMIN.value in roles
+            and user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+        ):
+            self.repository.add_audit(
+                actor_user_id=principal.user_id,
+                event_type="HospitalAdminManualLinkBlocked",
+                entity_name="UserAccount",
+                entity_id=str(user_id),
+                summary=(
+                    f"Blocked manual Entra OID linking for HospitalAdmin invitee '{user.email}'. "
+                    "Verified Entra B2B redemption is required."
+                ),
+                correlation_id=correlation_id,
+                hospital_id=None,
+            )
+            self.repository.commit()
+            raise AuthorizationError(
+                "Manual Entra Object ID linking is disabled for HospitalAdmin invitations. "
+                "The invitee must redeem their Microsoft Entra B2B invitation and verify via "
+                "Entra ID sign-in."
+            )
         dup = self.repository.session.execute(
             select(UserAccount.user_id).where(
                 UserAccount.identity_provider == user.identity_provider,
@@ -2148,7 +2331,42 @@ class PlatformService:
         _require_super_admin(principal)
         if user_id == principal.user_id:
             raise AuthorizationError("Administrators cannot modify or escalate their own roles.")
-        user, _existing_roles = self.repository.get_user_with_roles(user_id)
+        user, existing_roles = self.repository.get_user_with_roles(user_id)
+
+        if role_name == RoleName.SUPER_ADMIN.value:
+            self.repository.add_audit(
+                actor_user_id=principal.user_id,
+                event_type="PlatformSuperAdminEscalationBlocked",
+                entity_name="UserRole",
+                entity_id=str(user_id),
+                summary=(
+                    f"Blocked attempt to assign SuperAdmin to '{user.email or user.display_name}' "
+                    "through ordinary role management."
+                ),
+                correlation_id=correlation_id,
+                hospital_id=None,
+            )
+            self.repository.commit()
+            raise AuthorizationError(
+                "SuperAdmin cannot be assigned through ordinary role management. "
+                "SuperAdmin provisioning requires the dedicated privileged Entra OID bootstrap "
+                "workflow."
+            )
+
+        if user.external_subject_id.startswith(PENDING_INVITE_PREFIX):
+            raise DomainValidationError(
+                "Cannot assign roles before the user's Microsoft Entra identity is verified "
+                "and linked."
+            )
+
+        if (
+            role_name == RoleName.HOSPITAL_ADMIN.value
+            and RoleName.SUPER_ADMIN.value in existing_roles
+        ):
+            raise DomainValidationError(
+                "SuperAdmin accounts cannot be granted HospitalAdmin through ordinary role "
+                "management."
+            )
 
         if role_name == RoleName.PATIENT.value:
             if user.identity_provider != IdentityProvider.ENTRA_EXTERNAL_ID.value:
@@ -2335,6 +2553,15 @@ class PlatformService:
             raise DomainValidationError(
                 "HospitalAdmin memberships require an EntraID workforce account."
             )
+        if user.external_subject_id.startswith(PENDING_INVITE_PREFIX):
+            raise DomainValidationError(
+                "Cannot assign an active HospitalAdmin membership to an unverified identity."
+            )
+        _, existing_roles = self.repository.get_user_with_roles(user.user_id)
+        if RoleName.SUPER_ADMIN.value in existing_roles:
+            raise DomainValidationError(
+                "SuperAdmin accounts cannot be granted HospitalAdmin memberships."
+            )
 
         role = self.repository.session.execute(
             select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
@@ -2391,21 +2618,7 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(membership)
-        inv_status, linked = _derive_membership_status(user, membership)
-        return PlatformHospitalAdminMembershipItem(
-            membership_id=membership.membership_id,
-            hospital_id=hospital.hospital_id,
-            hospital_code=hospital.hospital_code,
-            hospital_name=hospital.hospital_name,
-            user_id=user.user_id,
-            email=user.email or "",
-            display_name=user.display_name,
-            account_status=user.account_status,
-            invitation_status=inv_status,  # type: ignore[arg-type]
-            identity_linked=linked,
-            is_active=bool(membership.is_active),
-            created_at=membership.created_at,
-        )
+        return _build_admin_membership_item(membership, hospital, user, None)
 
     def invite_hospital_admin(
         self,
@@ -2421,59 +2634,33 @@ class PlatformService:
         if role is None:
             raise NotFoundError("HospitalAdmin role record was not found.")
 
-        existing_user = None
-        if payload.external_subject_id:
-            existing_user = self.repository.session.execute(
-                select(UserAccount).where(
-                    UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
-                    UserAccount.external_subject_id == payload.external_subject_id.strip(),
-                )
-            ).scalar_one_or_none()
-
-        if existing_user is None:
-            existing_user = self.repository.session.execute(
-                select(UserAccount).where(
-                    UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
-                    func.lower(UserAccount.email) == payload.work_email,
-                )
-            ).scalar_one_or_none()
-
-        if existing_user is None:
-            oid = (
-                payload.external_subject_id.strip()
-                if payload.external_subject_id
-                else f"{PENDING_INVITE_PREFIX}{uuid.uuid4()}"
+        existing_user = self.repository.session.execute(
+            select(UserAccount).where(
+                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                func.lower(UserAccount.email) == payload.work_email,
             )
-            linked = not oid.startswith(PENDING_INVITE_PREFIX)
+        ).scalar_one_or_none()
+
+        if existing_user is None:
             user = UserAccount(
                 identity_provider=IdentityProvider.ENTRA_ID.value,
-                external_subject_id=oid,
+                external_subject_id=f"{PENDING_INVITE_PREFIX}{uuid.uuid4()}",
                 email=payload.work_email,
                 display_name=payload.full_name,
-                account_status=(
-                    AccountStatus.ACTIVE.value if linked else AccountStatus.PENDING.value
-                ),
+                account_status=AccountStatus.PENDING.value,
             )
             self.repository.session.add(user)
             self.repository.session.flush()
+            linked = False
         else:
             user = existing_user
+            _, existing_roles = self.repository.get_user_with_roles(user.user_id)
+            if RoleName.SUPER_ADMIN.value in existing_roles:
+                raise DomainValidationError(
+                    "SuperAdmin accounts cannot be invited as HospitalAdmin. Keep platform "
+                    "governance and hospital operations accounts separate."
+                )
             linked = not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
-            if payload.external_subject_id and not linked:
-                dup = self.repository.session.execute(
-                    select(UserAccount.user_id).where(
-                        UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
-                        UserAccount.external_subject_id == payload.external_subject_id.strip(),
-                        UserAccount.user_id != user.user_id,
-                    )
-                ).scalar_one_or_none()
-                if dup is not None:
-                    raise ConflictError(
-                        "This Entra Object ID is already linked to another user account."
-                    )
-                user.external_subject_id = payload.external_subject_id.strip()
-                user.account_status = AccountStatus.ACTIVE.value
-                linked = True
 
         existing_user_role = self.repository.session.execute(
             select(UserRole).where(
@@ -2518,6 +2705,7 @@ class PlatformService:
         now = datetime.now(UTC)
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
+        graph_http_status: int | None = None
 
         if membership_active:
             inv_record = HospitalAdminInvitation(
@@ -2549,23 +2737,33 @@ class PlatformService:
                     hospital_code=hospital.hospital_code,
                     redirect_url=redirect_url,
                     from_name=settings.email_from_name,
+                    expires_at=expires_at,
                 )
             )
-            if graph_res.outcome in ("invitation_created", "already_redeemed"):
+            graph_http_status = graph_res.http_status
+            if graph_res.outcome == "already_redeemed":
+                inv_db_status = "Pending"
+                deliv_status = "invitation_redeemed"
+                delivery_note = (
+                    "Microsoft Entra guest invitation already redeemed. Waiting for the invitee "
+                    "to sign in to MediConnect with MFA to verify their immutable Entra OID "
+                    "and activate HospitalAdmin membership."
+                )
+            elif graph_res.outcome == "invitation_created":
                 inv_db_status = "Pending"
                 deliv_status = "invitation_created"
                 delivery_note = (
-                    "Microsoft Graph B2B invitation created and submitted to Microsoft Entra ID. "
+                    "Invitation submitted to Microsoft Entra ID via Microsoft Graph "
+                    "(Graph acceptance does not guarantee recipient inbox delivery). "
                     "Membership will activate after the invitee redeems the invitation and "
-                    "completes Entra verification."
+                    "completes Entra MFA verification."
                 )
             elif graph_res.outcome == "not_configured":
                 inv_db_status = "Pending"
                 deliv_status = "not_configured"
                 delivery_note = (
-                    "Invitation recorded in database. Microsoft Graph email delivery is not "
-                    "configured in this environment; configure EMAIL_PROVIDER=microsoft_graph "
-                    "to dispatch Entra B2B invitations."
+                    "Invitation recorded locally only. Microsoft Graph email delivery is not "
+                    "configured in this environment; no email was submitted."
                 )
             else:
                 inv_db_status = "Failed"
@@ -2574,6 +2772,7 @@ class PlatformService:
                     "Microsoft Graph invitation submission failed."
                 )
 
+            sent_ok = deliv_status in ("invitation_created", "invitation_redeemed")
             inv_record = HospitalAdminInvitation(
                 hospital_id=hospital.hospital_id,
                 membership_id=membership.membership_id,
@@ -2582,12 +2781,12 @@ class PlatformService:
                 display_name=payload.full_name,
                 invitation_status=inv_db_status,
                 delivery_status=deliv_status,
-                delivery_detail=graph_res.error_detail or delivery_note,
+                delivery_detail=(graph_res.error_detail or delivery_note)[:500],
                 graph_invitation_id=graph_res.graph_invitation_id,
                 invited_user_entra_oid=graph_res.invited_user_oid,
                 redirect_url=redirect_url,
-                send_count=1 if deliv_status == "invitation_created" else 0,
-                last_sent_at=now if deliv_status == "invitation_created" else None,
+                send_count=1 if sent_ok else 0,
+                last_sent_at=now if sent_ok else None,
                 expires_at=expires_at,
                 invited_by_user_id=principal.user_id,
             )
@@ -2596,6 +2795,7 @@ class PlatformService:
         self.repository.session.flush()
 
         item = _build_admin_membership_item(membership, hospital, user, inv_record)
+        http_suffix = f", graph_http={graph_http_status}" if graph_http_status is not None else ""
         self.repository.add_audit(
             actor_user_id=principal.user_id,
             event_type=(
@@ -2611,8 +2811,8 @@ class PlatformService:
             entity_id=str(membership.membership_id),
             summary=(
                 f"HospitalAdmin invitation for '{payload.work_email}' at "
-                f"'{hospital.hospital_code}' (status={item.invitation_status}, "
-                f"delivery={item.delivery_status})."
+                f"'{hospital.hospital_code}' (stage={item.lifecycle_stage}, "
+                f"delivery={item.delivery_status}{http_suffix})."
             ),
             correlation_id=correlation_id,
             hospital_id=hospital.hospital_id,
@@ -2622,8 +2822,10 @@ class PlatformService:
         return PlatformHospitalAdminInviteResponse(
             membership=item,
             invitation_status=item.invitation_status,
+            lifecycle_stage=item.lifecycle_stage,
             email_delivery_status=item.delivery_status,
             email_delivery_note=delivery_note,
+            graph_http_status=graph_http_status,
         )
 
     def link_hospital_admin_identity(
@@ -2646,46 +2848,25 @@ class PlatformService:
         ).one_or_none()
         if row is None:
             raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
-        membership, hospital, user, _role = row
-        dup = self.repository.session.execute(
-            select(UserAccount.user_id).where(
-                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
-                UserAccount.external_subject_id == payload.external_subject_id,
-                UserAccount.user_id != user.user_id,
-            )
-        ).scalar_one_or_none()
-        if dup is not None:
-            raise ConflictError("This Entra Object ID is already linked to another user account.")
-        user.external_subject_id = payload.external_subject_id
-        user.account_status = AccountStatus.ACTIVE.value
-        membership.is_active = True
-        now = datetime.now(UTC)
-        latest_inv = self.repository.session.execute(
-            select(HospitalAdminInvitation)
-            .where(HospitalAdminInvitation.membership_id == membership_id)
-            .order_by(HospitalAdminInvitation.invitation_id.desc())
-        ).scalar_one_or_none()
-        if latest_inv is not None and latest_inv.invitation_status in ("Pending", "Failed"):
-            latest_inv.invitation_status = "Accepted"
-            latest_inv.delivery_status = "membership_active"
-            latest_inv.invited_user_entra_oid = payload.external_subject_id
-            latest_inv.redeemed_at = now
-            latest_inv.updated_at = now
+        _membership, hospital, user, _role = row
         self.repository.add_audit(
             actor_user_id=principal.user_id,
-            event_type="HospitalAdminIdentityLinked",
+            event_type="HospitalAdminManualLinkBlocked",
             entity_name="HospitalMembership",
             entity_id=str(membership_id),
             summary=(
-                f"Linked verified Entra OID '{payload.external_subject_id}' and activated "
-                f"HospitalAdmin '{user.email}' for '{hospital.hospital_code}'."
+                f"Blocked manual Entra OID linking attempt for '{user.email}' at "
+                f"'{hospital.hospital_code}'. Automatic Entra redemption verification is required."
             ),
             correlation_id=correlation_id,
             hospital_id=hospital.hospital_id,
         )
         self.repository.commit()
-        self.repository.session.refresh(membership)
-        return _build_admin_membership_item(membership, hospital, user, latest_inv)
+        raise AuthorizationError(
+            "Manual Entra Object ID linking is disabled for HospitalAdmin invitations. "
+            "Identity linking occurs automatically after the invitee redeems the Microsoft Entra "
+            "B2B invitation and authenticates with MFA."
+        )
 
     def resend_hospital_admin_invitation(
         self,
@@ -2721,6 +2902,32 @@ class PlatformService:
 
         settings = get_settings()
         now = datetime.now(UTC)
+
+        # Safe resend rate-limiting & max-send protection (immediate retry allowed after failure)
+        if latest_inv is not None:
+            if int(latest_inv.send_count or 0) >= settings.invitation_max_send_count:
+                raise DomainValidationError(
+                    f"Maximum invitation resend limit ({settings.invitation_max_send_count}) "
+                    "reached for this invitation. Revoke and issue a fresh invitation if needed."
+                )
+            if (
+                latest_inv.delivery_status in ("invitation_created", "invitation_redeemed")
+                and latest_inv.last_sent_at is not None
+                and settings.invitation_resend_cooldown_seconds > 0
+            ):
+                last_sent = (
+                    latest_inv.last_sent_at.replace(tzinfo=UTC)
+                    if latest_inv.last_sent_at.tzinfo is None
+                    else latest_inv.last_sent_at
+                )
+                elapsed = (now - last_sent).total_seconds()
+                if elapsed < settings.invitation_resend_cooldown_seconds:
+                    wait_sec = max(1, int(settings.invitation_resend_cooldown_seconds - elapsed))
+                    raise DomainValidationError(
+                        f"Please wait {wait_sec}s before resending this invitation to prevent "
+                        "duplicate Microsoft Entra invitation emails."
+                    )
+
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
         graph_res = self.invitation_provider.send_invitation(
@@ -2731,24 +2938,36 @@ class PlatformService:
                 hospital_code=hospital.hospital_code,
                 redirect_url=redirect_url,
                 from_name=settings.email_from_name,
+                expires_at=expires_at,
             )
         )
-        if graph_res.outcome in ("invitation_created", "already_redeemed"):
+        if graph_res.outcome == "already_redeemed":
+            inv_db_status = "Pending"
+            deliv_status = "invitation_redeemed"
+            delivery_note = (
+                "Microsoft Entra guest invitation is already redeemed. Waiting for the invitee "
+                "to sign in to MediConnect with MFA to activate HospitalAdmin membership."
+            )
+        elif graph_res.outcome == "invitation_created":
             inv_db_status = "Pending"
             deliv_status = "invitation_created"
-            delivery_note = "Microsoft Graph B2B invitation resent."
+            delivery_note = (
+                "Invitation resubmitted to Microsoft Entra ID via Microsoft Graph "
+                "(Graph acceptance does not guarantee recipient inbox delivery)."
+            )
         elif graph_res.outcome == "not_configured":
             inv_db_status = "Pending"
             deliv_status = "not_configured"
             delivery_note = (
-                "Invitation resend audited. Microsoft Graph email delivery is not configured in "
-                "this environment."
+                "Invitation resend audited locally only. Microsoft Graph email delivery is not "
+                "configured in this environment."
             )
         else:
             inv_db_status = "Failed"
             deliv_status = "delivery_failed"
             delivery_note = graph_res.error_detail or "Microsoft Graph resend failed."
 
+        sent_ok = deliv_status in ("invitation_created", "invitation_redeemed")
         if latest_inv is None:
             latest_inv = HospitalAdminInvitation(
                 hospital_id=hospital.hospital_id,
@@ -2758,12 +2977,12 @@ class PlatformService:
                 display_name=user.display_name,
                 invitation_status=inv_db_status,
                 delivery_status=deliv_status,
-                delivery_detail=graph_res.error_detail or delivery_note,
+                delivery_detail=(graph_res.error_detail or delivery_note)[:500],
                 graph_invitation_id=graph_res.graph_invitation_id,
                 invited_user_entra_oid=graph_res.invited_user_oid,
                 redirect_url=redirect_url,
-                send_count=1 if deliv_status == "invitation_created" else 0,
-                last_sent_at=now if deliv_status == "invitation_created" else None,
+                send_count=1 if sent_ok else 0,
+                last_sent_at=now if sent_ok else None,
                 expires_at=expires_at,
                 invited_by_user_id=principal.user_id,
             )
@@ -2771,17 +2990,23 @@ class PlatformService:
         else:
             latest_inv.invitation_status = inv_db_status
             latest_inv.delivery_status = deliv_status
-            latest_inv.delivery_detail = graph_res.error_detail or delivery_note
+            latest_inv.delivery_detail = (graph_res.error_detail or delivery_note)[:500]
+            latest_inv.redirect_url = redirect_url
             if graph_res.graph_invitation_id:
                 latest_inv.graph_invitation_id = graph_res.graph_invitation_id
             if graph_res.invited_user_oid:
                 latest_inv.invited_user_entra_oid = graph_res.invited_user_oid
-            if deliv_status == "invitation_created":
+            if sent_ok:
                 latest_inv.send_count = int(latest_inv.send_count or 0) + 1
                 latest_inv.last_sent_at = now
             latest_inv.expires_at = expires_at
             latest_inv.updated_at = now
 
+        http_suffix = (
+            f", graph_http={graph_res.http_status}"
+            if graph_res.http_status is not None
+            else ""
+        )
         self.repository.add_audit(
             actor_user_id=principal.user_id,
             event_type=(
@@ -2793,7 +3018,7 @@ class PlatformService:
             entity_id=str(membership_id),
             summary=(
                 f"Resent invitation for '{user.email}' at '{hospital.hospital_code}' "
-                f"(delivery={deliv_status})."
+                f"(delivery={deliv_status}{http_suffix})."
             ),
             correlation_id=correlation_id,
             hospital_id=hospital.hospital_id,
@@ -2803,8 +3028,10 @@ class PlatformService:
         return PlatformHospitalAdminInviteResponse(
             membership=item,
             invitation_status=item.invitation_status,
+            lifecycle_stage=item.lifecycle_stage,
             email_delivery_status=item.delivery_status,
             email_delivery_note=delivery_note,
+            graph_http_status=graph_res.http_status,
         )
 
     def set_hospital_admin_membership_active(
@@ -2851,21 +3078,12 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(membership)
-        inv_status, linked = _derive_membership_status(user, membership)
-        return PlatformHospitalAdminMembershipItem(
-            membership_id=membership.membership_id,
-            hospital_id=hospital.hospital_id,
-            hospital_code=hospital.hospital_code,
-            hospital_name=hospital.hospital_name,
-            user_id=user.user_id,
-            email=user.email or "",
-            display_name=user.display_name,
-            account_status=user.account_status,
-            invitation_status=inv_status,  # type: ignore[arg-type]
-            identity_linked=linked,
-            is_active=bool(membership.is_active),
-            created_at=membership.created_at,
-        )
+        latest_inv = self.repository.session.execute(
+            select(HospitalAdminInvitation)
+            .where(HospitalAdminInvitation.membership_id == membership_id)
+            .order_by(HospitalAdminInvitation.invitation_id.desc())
+        ).scalar_one_or_none()
+        return _build_admin_membership_item(membership, hospital, user, latest_inv)
 
     def revoke_hospital_admin_membership(
         self,

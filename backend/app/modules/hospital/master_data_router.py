@@ -1,5 +1,6 @@
 """Hospital-scoped Department and Specialization CRUD endpoints."""
 
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
@@ -185,10 +186,20 @@ def list_hospital_audit_logs(
     context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
     service: Annotated[HospitalMasterDataService, Depends(get_master_data_service)],
     event_type: Annotated[str | None, Query(max_length=60)] = None,
+    entity_name: Annotated[str | None, Query(max_length=128)] = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
+    date_from: Annotated[datetime | None, Query()] = None,
+    date_to: Annotated[datetime | None, Query()] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> AuditLogListResponse:
     return service.list_audit_logs(
-        context, event_type=event_type, search=search, page=page, page_size=page_size
+        context,
+        event_type=event_type,
+        entity_name=entity_name,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        page=page,
+        page_size=page_size,
     )

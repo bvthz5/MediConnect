@@ -143,6 +143,12 @@ class Settings(BaseSettings):
     # Operational defaults
     default_hospital_timezone: str = "Asia/Kolkata"
 
+    # API Anti-Abuse & Perimeter Security Controls
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = Field(default=300, ge=1, le=10000)
+    rate_limit_sensitive_requests_per_minute: int = Field(default=60, ge=1, le=5000)
+    max_request_body_bytes: int = Field(default=2_097_152, ge=1024, le=52_428_800)
+
     # Email Delivery & Microsoft Graph B2B Invitations
     email_provider: EmailProviderName = "none"
     email_from_name: str = "MediConnect"
@@ -154,8 +160,11 @@ class Settings(BaseSettings):
     graph_certificate_password: str | None = Field(default=None, repr=False)
     graph_client_secret: str | None = Field(default=None, repr=False)
     graph_base_url: str = "https://graph.microsoft.com/v1.0"
-    mediconnect_invitation_redirect_url: str = "http://localhost:5175/onboarding/invitation"
+    mediconnect_invitation_redirect_url: str = "https://myapplications.microsoft.com"
     invitation_expiry_days: int = Field(default=7, ge=1, le=90)
+    invitation_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
+    invitation_max_send_count: int = Field(default=10, ge=1, le=50)
+    email_branded_html_invitations: bool = False
     acs_email_endpoint: str = ""
     acs_email_connection_string: str | None = Field(default=None, repr=False)
 
@@ -310,6 +319,11 @@ class Settings(BaseSettings):
             (self.acs_email_endpoint.strip() or self.azure_communication_endpoint.strip())
             and self.email_from_address.strip()
         )
+
+    @property
+    def use_branded_html_invitations(self) -> bool:
+        """True when custom MediConnect HTML invitations dispatch via ACS using Graph URLs."""
+        return bool(self.email_branded_html_invitations and self.is_acs_email_configured)
 
     @property
     def is_local(self) -> bool:

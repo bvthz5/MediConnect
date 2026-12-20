@@ -1,31 +1,143 @@
 import type { IPublicClientApplication } from "@azure/msal-browser";
 import { MsalProvider } from "@azure/msal-react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AdminAuthProvider } from "./auth/AdminAuthContext";
 import { msalInstance } from "./auth/msalConfig";
 import { AdminLoginPage } from "./features/auth/AdminLoginPage";
-import { InvitationAcceptancePage } from "./features/auth/InvitationAcceptancePage";
 import { WorkspaceSelectionPage } from "./features/auth/WorkspaceSelectionPage";
-import { HospitalConfigurationPage } from "./features/configuration/HospitalConfigurationPage";
-import { DepartmentsPage } from "./features/master-data/DepartmentsPage";
-import { HospitalAuditLogsPage } from "./features/master-data/HospitalAuditLogsPage";
-import { SpecializationsPage } from "./features/master-data/SpecializationsPage";
-import { AdminOverviewPage } from "./features/overview/AdminOverviewPage";
-import { PlannedAdminModulePage } from "./features/planned/PlannedAdminModulePage";
-import { PlatformAuditLogsPage } from "./features/platform/PlatformAuditLogsPage";
-import { PlatformClinicalDirectoryPage } from "./features/platform/PlatformClinicalDirectoryPage";
-import { PlatformDashboardPage } from "./features/platform/PlatformDashboardPage";
-import { PlatformHospitalDetailPage } from "./features/platform/PlatformHospitalDetailPage";
-import { PlatformHospitalsPage } from "./features/platform/PlatformHospitalsPage";
-import { PlatformPeopleAccessPage } from "./features/platform/PlatformPeopleAccessPage";
-import { PlatformReportsPage } from "./features/platform/PlatformReportsPage";
-import { PlatformRolesPage } from "./features/platform/PlatformRolesPage";
-import { PlatformSystemHealthPage } from "./features/platform/PlatformSystemHealthPage";
 import { HospitalAdminLayout } from "./layouts/HospitalAdminLayout";
 import { PlatformAdminLayout } from "./layouts/PlatformAdminLayout";
 import { AdminRouteGuard } from "./routes/AdminRouteGuard";
+
+const InvitationAcceptancePage = lazy(() =>
+  import("./features/auth/InvitationAcceptancePage").then((m) => ({
+    default: m.InvitationAcceptancePage,
+  })),
+);
+
+// SuperAdmin Platform Control Plane — lazy-loaded pages
+const PlatformDashboardPage = lazy(() =>
+  import("./features/platform/PlatformDashboardPage").then((m) => ({
+    default: m.PlatformDashboardPage,
+  })),
+);
+const PlatformHospitalsPage = lazy(() =>
+  import("./features/platform/PlatformHospitalsPage").then((m) => ({
+    default: m.PlatformHospitalsPage,
+  })),
+);
+const PlatformHospitalDetailPage = lazy(() =>
+  import("./features/platform/PlatformHospitalDetailPage").then((m) => ({
+    default: m.PlatformHospitalDetailPage,
+  })),
+);
+const PlatformPeopleAccessPage = lazy(() =>
+  import("./features/platform/PlatformPeopleAccessPage").then((m) => ({
+    default: m.PlatformPeopleAccessPage,
+  })),
+);
+const PlatformClinicalDirectoryPage = lazy(() =>
+  import("./features/platform/PlatformClinicalDirectoryPage").then((m) => ({
+    default: m.PlatformClinicalDirectoryPage,
+  })),
+);
+const PlatformReportsPage = lazy(() =>
+  import("./features/platform/PlatformReportsPage").then((m) => ({
+    default: m.PlatformReportsPage,
+  })),
+);
+const PlatformRolesPage = lazy(() =>
+  import("./features/platform/PlatformRolesPage").then((m) => ({
+    default: m.PlatformRolesPage,
+  })),
+);
+const PlatformAuditLogsPage = lazy(() =>
+  import("./features/platform/PlatformAuditLogsPage").then((m) => ({
+    default: m.PlatformAuditLogsPage,
+  })),
+);
+const PlatformSystemHealthPage = lazy(() =>
+  import("./features/platform/PlatformSystemHealthPage").then((m) => ({
+    default: m.PlatformSystemHealthPage,
+  })),
+);
+
+// HospitalAdmin Operations Workspace — lazy-loaded pages
+const AdminOverviewPage = lazy(() =>
+  import("./features/overview/AdminOverviewPage").then((m) => ({
+    default: m.AdminOverviewPage,
+  })),
+);
+const DepartmentsPage = lazy(() =>
+  import("./features/master-data/DepartmentsPage").then((m) => ({
+    default: m.DepartmentsPage,
+  })),
+);
+const HospitalDoctorsPage = lazy(() =>
+  import("./features/hospital/HospitalDoctorsPage").then((m) => ({
+    default: m.HospitalDoctorsPage,
+  })),
+);
+const HospitalStaffAccessPage = lazy(() =>
+  import("./features/hospital/HospitalStaffAccessPage").then((m) => ({
+    default: m.HospitalStaffAccessPage,
+  })),
+);
+const SpecializationsPage = lazy(() =>
+  import("./features/master-data/SpecializationsPage").then((m) => ({
+    default: m.SpecializationsPage,
+  })),
+);
+const HospitalSchedulesPage = lazy(() =>
+  import("./features/hospital/HospitalSchedulesPage").then((m) => ({
+    default: m.HospitalSchedulesPage,
+  })),
+);
+const HospitalAppointmentsPage = lazy(() =>
+  import("./features/hospital/HospitalAppointmentsPage").then((m) => ({
+    default: m.HospitalAppointmentsPage,
+  })),
+);
+const HospitalPatientsPage = lazy(() =>
+  import("./features/hospital/HospitalPatientsPage").then((m) => ({
+    default: m.HospitalPatientsPage,
+  })),
+);
+const HospitalReportsPage = lazy(() =>
+  import("./features/hospital/HospitalReportsPage").then((m) => ({
+    default: m.HospitalReportsPage,
+  })),
+);
+const HospitalConfigurationPage = lazy(() =>
+  import("./features/configuration/HospitalConfigurationPage").then((m) => ({
+    default: m.HospitalConfigurationPage,
+  })),
+);
+const HospitalAuditLogsPage = lazy(() =>
+  import("./features/master-data/HospitalAuditLogsPage").then((m) => ({
+    default: m.HospitalAuditLogsPage,
+  })),
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading workspace module"
+      className="flex min-h-[240px] items-center justify-center p-8"
+    >
+      <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-600 shadow-sm">
+        <span
+          aria-hidden="true"
+          className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-teal-600 border-t-transparent motion-reduce:animate-none"
+        />
+        Loading module...
+      </div>
+    </div>
+  );
+}
 
 function createQueryClient() {
   return new QueryClient({
@@ -50,7 +162,8 @@ export function App({ msal = msalInstance }: AppProps) {
       <QueryClientProvider client={queryClient}>
         <AdminAuthProvider>
           <BrowserRouter>
-            <Routes>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
                 <Route path="/login" element={<AdminLoginPage />} />
                 <Route path="/onboarding/invitation" element={<InvitationAcceptancePage />} />
                 <Route path="/" element={<WorkspaceSelectionPage />} />
@@ -157,7 +270,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   />
                 </Route>
 
-                {/* HospitalAdmin Workspace */}
+                {/* HospitalAdmin Operations Workspace (11 Sections) */}
                 <Route element={<HospitalAdminLayout />}>
                   <Route
                     path="/hospital/dashboard"
@@ -176,10 +289,58 @@ export function App({ msal = msalInstance }: AppProps) {
                     }
                   />
                   <Route
+                    path="/hospital/doctors"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalDoctorsPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="/hospital/staff"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalStaffAccessPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
                     path="/hospital/specializations"
                     element={
                       <AdminRouteGuard requiredWorkspace="hospital">
                         <SpecializationsPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="/hospital/schedules"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalSchedulesPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="/hospital/appointments"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalAppointmentsPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="/hospital/patients"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalPatientsPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="/hospital/reports"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalReportsPage />
                       </AdminRouteGuard>
                     }
                   />
@@ -196,88 +357,6 @@ export function App({ msal = msalInstance }: AppProps) {
                     element={
                       <AdminRouteGuard requiredWorkspace="hospital">
                         <HospitalAuditLogsPage />
-                      </AdminRouteGuard>
-                    }
-                  />
-                  <Route
-                    path="/hospital/doctors"
-                    element={
-                      <AdminRouteGuard requiredWorkspace="hospital">
-                        <PlannedAdminModulePage
-                          title="Doctors"
-                          phase="Next Milestone"
-                          summary="Register doctors, assign departments and specializations, and manage activation status."
-                          plannedCapabilities={[
-                            "Onboard Workforce EntraID doctors and verify registration numbers",
-                            "Assign primary departments and clinical specializations",
-                            "Activate or deactivate doctor scheduling availability",
-                          ]}
-                        />
-                      </AdminRouteGuard>
-                    }
-                  />
-                  <Route
-                    path="/hospital/patients"
-                    element={
-                      <AdminRouteGuard requiredWorkspace="hospital">
-                        <PlannedAdminModulePage
-                          title="Patients"
-                          phase="Next Milestone"
-                          summary="View hospital-enrolled patient records and MRN assignments."
-                          plannedCapabilities={[
-                            "Inspect active hospital patient enrollments",
-                            "Verify hospital-scoped MRN records",
-                          ]}
-                        />
-                      </AdminRouteGuard>
-                    }
-                  />
-                  <Route
-                    path="/hospital/schedules"
-                    element={
-                      <AdminRouteGuard requiredWorkspace="hospital">
-                        <PlannedAdminModulePage
-                          title="Schedules"
-                          phase="Next Milestone"
-                          summary="Configure recurring working hours, leave periods, holidays, and appointment slot generation."
-                          plannedCapabilities={[
-                            "Manage hospital-wide holidays and closure dates",
-                            "Review doctor working hours and leave windows",
-                            "Trigger deterministic appointment slot generation",
-                          ]}
-                        />
-                      </AdminRouteGuard>
-                    }
-                  />
-                  <Route
-                    path="/hospital/appointments"
-                    element={
-                      <AdminRouteGuard requiredWorkspace="hospital">
-                        <PlannedAdminModulePage
-                          title="Appointments"
-                          phase="Next Milestone"
-                          summary="Monitor hospital appointment bookings and queue status."
-                          plannedCapabilities={[
-                            "Inspect scheduled and completed hospital appointments",
-                            "Monitor cancellation and rescheduling activity",
-                          ]}
-                        />
-                      </AdminRouteGuard>
-                    }
-                  />
-                  <Route
-                    path="/hospital/reports"
-                    element={
-                      <AdminRouteGuard requiredWorkspace="hospital">
-                        <PlannedAdminModulePage
-                          title="Reporting"
-                          phase="Next Milestone"
-                          summary="View aggregate booking trends, no-show rates, and utilization summaries."
-                          plannedCapabilities={[
-                            "View read-only appointment volume and utilization KPIs",
-                            "Monitor department capacity without exposing clinical PHI or audit logs",
-                          ]}
-                        />
                       </AdminRouteGuard>
                     }
                   />
@@ -300,8 +379,9 @@ export function App({ msal = msalInstance }: AppProps) {
                 <Route path="/schedules" element={<Navigate to="/hospital/schedules" replace />} />
                 <Route path="/reporting" element={<Navigate to="/hospital/reports" replace />} />
 
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
           </BrowserRouter>
         </AdminAuthProvider>
       </QueryClientProvider>

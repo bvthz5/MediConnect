@@ -263,14 +263,26 @@ const apiMocks = vi.hoisted(() => ({
     items: [
       {
         membership_id: 11,
+        invitation_id: 1,
         hospital_id: 1,
         hospital_code: "MC_ALPHA",
         hospital_name: "Alpha Medical Center",
+        role_name: "HospitalAdmin",
         user_id: 3,
-        email: "adm@alpha.local",
+        email: "adm@gmail.com",
         display_name: "Alpha Admin",
-        account_status: "Active",
-        invitation_status: "PendingInvitation",
+        account_status: "Pending",
+        invitation_status: "Failed",
+        lifecycle_stage: "Delivery Failed",
+        delivery_status: "delivery_failed",
+        delivery_detail: "The invite redirect URL field is invalid",
+        failure_guidance: "Configure MEDICONNECT_INVITATION_REDIRECT_URL to an https:// URL.",
+        graph_invitation_id: null,
+        invited_user_entra_oid_masked: null,
+        graph_redemption_status: null,
+        send_count: 0,
+        last_sent_at: null,
+        expires_at: "2026-12-27T00:00:00Z",
         identity_linked: false,
         is_active: false,
         created_at: "2026-12-19T00:00:00Z",
@@ -280,6 +292,75 @@ const apiMocks = vi.hoisted(() => ({
     page: 1,
     page_size: 15,
     total_pages: 1,
+  }),
+  getPlatformUserDetail: vi.fn().mockResolvedValue({
+    user_id: 3,
+    email: "adm@gmail.com",
+    display_name: "Alpha Admin",
+    identity_provider: "EntraID",
+    external_subject_id: "pending-invite:1234",
+    account_status: "Pending",
+    identity_linked: false,
+    is_active: false,
+    roles: ["HospitalAdmin"],
+    hospital_count: 1,
+    has_doctor_profile: false,
+    has_patient_profile: false,
+    last_sign_in_supported: false,
+    created_at: "2026-12-19T00:00:00Z",
+    memberships: [
+      {
+        membership_id: 11,
+        invitation_id: 1,
+        hospital_id: 1,
+        hospital_code: "MC_ALPHA",
+        hospital_name: "Alpha Medical Center",
+        role_name: "HospitalAdmin",
+        user_id: 3,
+        email: "adm@gmail.com",
+        display_name: "Alpha Admin",
+        account_status: "Pending",
+        invitation_status: "Failed",
+        lifecycle_stage: "Delivery Failed",
+        delivery_status: "delivery_failed",
+        delivery_detail: "The invite redirect URL field is invalid",
+        failure_guidance: "Configure MEDICONNECT_INVITATION_REDIRECT_URL to an https:// URL.",
+        graph_invitation_id: null,
+        invited_user_entra_oid_masked: null,
+        graph_redemption_status: null,
+        send_count: 0,
+        last_sent_at: null,
+        expires_at: "2026-12-27T00:00:00Z",
+        identity_linked: false,
+        is_active: false,
+        created_at: "2026-12-19T00:00:00Z",
+      },
+    ],
+    all_memberships: [
+      {
+        membership_id: 11,
+        hospital_id: 1,
+        hospital_code: "MC_ALPHA",
+        hospital_name: "Alpha Medical Center",
+        hospital_status: "Active",
+        role_name: "HospitalAdmin",
+        is_active: false,
+        created_at: "2026-12-19T00:00:00Z",
+      },
+    ],
+    audit_history: [
+      {
+        audit_event_id: 12,
+        actor_user_id: 4,
+        event_type: "HospitalAdminInvitationDeliveryFailed",
+        entity_name: "HospitalMembership",
+        entity_id: "11",
+        event_summary: "HospitalAdmin invitation delivery failed.",
+        occurred_at: "2026-12-19T00:05:00Z",
+        hospital_id: 1,
+        outcome: "Failure",
+      },
+    ],
   }),
   listClinicalDepartments: vi.fn().mockResolvedValue({
     items: [
@@ -595,13 +676,30 @@ describe("Redesigned SuperAdmin Platform Portal", () => {
     expect(await screen.findByText("Dr. Meera Rao")).toBeInTheDocument();
   });
 
-  it("renders consolidated People & Access with Users and Hospital Administrators tabs", async () => {
+  it("renders consolidated People & Access with honest Graph delivery drawer, no manual OID linking, and no SuperAdmin role dropdown", async () => {
     renderWithQuery(<PlatformPeopleAccessPage />);
     expect(await screen.findByText("People & Access")).toBeInTheDocument();
     expect(await screen.findByText("oid-alpha-003")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /Hospital Administrators/i }));
-    expect(await screen.findByText("Link Entra ID")).toBeInTheDocument();
+    expect(await screen.findByText("Delivery Failed")).toBeInTheDocument();
+    expect(screen.getByText("Submission Failed")).toBeInTheDocument();
+    expect(screen.queryByText("Link Entra ID")).not.toBeInTheDocument();
+    expect(screen.queryByText("Link Verified Entra ID")).not.toBeInTheDocument();
+
+    // Open invitation detail drawer and verify 4 structured sections + failure guidance + read-only roles
+    fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+    expect(await screen.findByText("Invitation submission failed")).toBeInTheDocument();
+    expect(screen.getByText("Identity & Invitation")).toBeInTheDocument();
+    expect(screen.getByText("Delivery")).toBeInTheDocument();
+    expect(screen.getByText("Assigned Access")).toBeInTheDocument();
+    expect(screen.getByText(/Audit History/i)).toBeInTheDocument();
+    expect(screen.getByText("HospitalAdminInvitationDeliveryFailed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Resend Invitation/i })).toBeInTheDocument();
+    // No manual link button, no generic Assign Role button, no SuperAdmin role selector!
+    expect(screen.queryByRole("button", { name: /Link Verified Entra ID/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Assign Role/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Role to assign")).not.toBeInTheDocument();
   });
 
   it("renders hospital-aware Clinical Directory across Departments, Doctors, and Specializations", async () => {

@@ -3,6 +3,9 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
 import { initializeMsal } from "./auth/msalConfig";
+import { enforceAntiClickjacking } from "./auth/sessionSecurity";
+
+enforceAntiClickjacking();
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal, Protocol
 
 GraphInvitationOutcome = Literal[
@@ -33,6 +34,9 @@ class GraphInvitationRequest:
     hospital_code: str
     redirect_url: str
     from_name: str = "MediConnect"
+    expires_at: datetime | None = None
+    role_label: str = "HospitalAdmin"
+    reset_redemption: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +44,7 @@ class GraphInvitationResult:
     """Structured outcome from Microsoft Graph B2B invitation creation."""
 
     outcome: GraphInvitationOutcome
+    http_status: int | None = None
     graph_invitation_id: str | None = None
     invited_user_oid: str | None = None
     invite_redeem_url: str | None = None

@@ -10,11 +10,22 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
+from app.integrations.email import (
+    EntraB2BInvitationProvider,
+    GraphInvitationRequest,
+    GraphInvitationResult,
+)
 from app.modules.audit.models import AuditEvent
 from app.modules.identity.bootstrap_superadmin import bootstrap_initial_superadmin
 from app.modules.platform.router import get_platform_service
 from app.modules.platform.service import PlatformRepository, PlatformService
 from tests.tenant_support import HOSPITAL_A, TwoHospitalWorld, headers
+
+
+class _NotConfiguredProvider(EntraB2BInvitationProvider):
+    def send_invitation(self, request: GraphInvitationRequest) -> GraphInvitationResult:
+        _ = request
+        return GraphInvitationResult(outcome="not_configured")
 
 
 @pytest.fixture()
@@ -79,6 +90,30 @@ def onboarding_world(
             )
             """,
             """
+            CREATE TABLE HospitalAdminInvitation (
+                InvitationID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                MembershipID INTEGER NOT NULL,
+                UserID INTEGER NOT NULL,
+                InvitedEmail TEXT NOT NULL,
+                DisplayName TEXT NOT NULL,
+                InvitationStatus TEXT NOT NULL DEFAULT 'Pending',
+                DeliveryStatus TEXT NOT NULL DEFAULT 'not_configured',
+                DeliveryDetail TEXT NULL,
+                GraphInvitationID TEXT NULL,
+                InvitedUserEntraOID TEXT NULL,
+                RedirectURL TEXT NOT NULL,
+                SendCount INTEGER NOT NULL DEFAULT 0,
+                LastSentAt TEXT NULL,
+                ExpiresAt TEXT NOT NULL,
+                RedeemedAt TEXT NULL,
+                RevokedAt TEXT NULL,
+                InvitedByUserID INTEGER NULL,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
             CREATE TABLE AuditEvent (
                 AuditEventID INTEGER PRIMARY KEY AUTOINCREMENT,
                 ActorUserID INTEGER NULL,
@@ -112,7 +147,10 @@ def onboarding_world(
 
     def _override() -> Generator[PlatformService, None, None]:
         with session_factory() as session:
-            yield PlatformService(PlatformRepository(session))
+            yield PlatformService(
+                PlatformRepository(session),
+                invitation_provider=_NotConfiguredProvider(),
+            )
 
     world.app.dependency_overrides[get_platform_service] = _override
     try:
@@ -230,16 +268,13 @@ def test_hospital_admin_invitation_link_resend_and_rbac(
     assert resend.status_code == 200
     assert resend.json()["email_delivery_status"] == "not_configured"
 
-    # Link verified Entra OID -> activates account & membership
-    linked = world.client.post(
+    # Manual arbitrary Entra OID linking via frontend API is strictly blocked (403)
+    manual_link = world.client.post(
         f"/api/v1/platform/hospital-admins/memberships/{membership_id}/link-identity",
         headers=hdr_super,
         json={"external_subject_id": "99999999-1111-2222-3333-444444444444"},
     )
-    assert linked.status_code == 200
-    assert linked.json()["identity_linked"] is True
-    assert linked.json()["invitation_status"] == "Active"
-    assert linked.json()["is_active"] is True
+    assert manual_link.status_code == 403
 
     # HospitalAdmin cannot invite or link identities -> 403
     assert (
@@ -257,6 +292,6 @@ def test_hospital_admin_invitation_link_resend_and_rbac(
 
     with session_factory() as db:
         types = {e.event_type for e in db.execute(select(AuditEvent)).scalars()}
-        assert "HospitalAdminInvited" in types
+        assert "HospitalAdminInvitationCreated" in types
         assert "HospitalAdminInvitationResent" in types
-        assert "HospitalAdminIdentityLinked" in types
+        assert "HospitalAdminManualLinkBlocked" in types

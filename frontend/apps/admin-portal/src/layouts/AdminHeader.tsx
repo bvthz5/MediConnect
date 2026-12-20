@@ -68,26 +68,33 @@ export function AdminHeader({
           </button>
 
           <div className="min-w-0">
-            <nav aria-label="Breadcrumb" className="flex items-center text-xs text-slate-500">
+            <nav
+              aria-label="Breadcrumb"
+              className="flex min-w-0 items-center overflow-hidden whitespace-nowrap text-xs text-slate-500"
+            >
               {breadcrumbs && breadcrumbs.length > 0 ? (
                 breadcrumbs.map((seg, idx) => {
                   const isLast = idx === breadcrumbs.length - 1;
                   return (
                     <Fragment key={`${seg.label}-${idx}`}>
                       {idx > 0 && (
-                        <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                        <span className="mx-1.5 shrink-0 text-slate-300" aria-hidden="true">
                           /
                         </span>
                       )}
                       {seg.to && !isLast ? (
                         <Link
                           to={seg.to}
-                          className="transition-colors hover:text-slate-800 hover:underline"
+                          className="truncate transition-colors hover:text-slate-800 hover:underline"
                         >
                           {seg.label}
                         </Link>
                       ) : (
-                        <span className={isLast ? "font-medium text-teal-700" : undefined}>
+                        <span
+                          className={
+                            isLast ? "truncate font-medium text-teal-700" : "truncate"
+                          }
+                        >
                           {seg.label}
                         </span>
                       )}
@@ -96,11 +103,11 @@ export function AdminHeader({
                 })
               ) : (
                 <>
-                  <span>{workspaceLabel}</span>
-                  <span className="mx-1.5" aria-hidden="true">
+                  <span className="truncate">{workspaceLabel}</span>
+                  <span className="mx-1.5 shrink-0" aria-hidden="true">
                     /
                   </span>
-                  <span className="font-medium text-teal-700">{pageTitle}</span>
+                  <span className="truncate font-medium text-teal-700">{pageTitle}</span>
                 </>
               )}
             </nav>

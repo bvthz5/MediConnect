@@ -2,23 +2,122 @@
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+import jwt
 
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.integrations.email.acs_email import AzureCommunicationServicesEmailProvider
 from app.integrations.email.contracts import (
     EntraB2BInvitationProvider,
     GraphInvitationOutcome,
     GraphInvitationRequest,
     GraphInvitationResult,
+    TransactionalEmailMessage,
+    TransactionalEmailProvider,
+)
+from app.integrations.email.templates import (
+    render_graph_b2b_custom_message,
+    render_hospital_admin_invitation_email,
 )
 
 logger = get_logger(__name__)
 
 _GRAPH_SCOPE = "https://graph.microsoft.com/.default"
+_GRAPH_REQUIRED_ROLE = "User.Invite.All"
+_GRAPH_VALID_AUDIENCES = frozenset(
+    {
+        "https://graph.microsoft.com",
+        "https://graph.microsoft.com/",
+        "00000003-0000-0000-c000-000000000000",
+    }
+)
+_LOCAL_OR_INVALID_HOSTS = frozenset({"localhost", "localhost.localdomain"})
+
+
+def _is_raw_ip_address(hostname: str) -> bool:
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        return False
+
+
+def validate_graph_invite_redirect_url(redirect_url: str) -> str | None:
+    """Validate that inviteRedirectUrl meets Microsoft Graph B2B requirements.
+
+    Microsoft Graph POST /v1.0/invitations strictly rejects plain HTTP and bare
+    localhost/loopback URLs with HTTP 400 ('The invite redirect URL field is invalid').
+    """
+    cleaned = (redirect_url or "").strip()
+    if not cleaned:
+        return (
+            "MEDICONNECT_INVITATION_REDIRECT_URL is empty. Configure a valid https:// URL "
+            "(for example your production Admin Portal URL, an HTTPS dev tunnel, or "
+            "https://myapplications.microsoft.com for local testing)."
+        )
+
+    parsed = urlparse(cleaned)
+    hostname = (parsed.hostname or "").strip().lower()
+    if parsed.scheme.lower() != "https" or not hostname:
+        return (
+            f"Invalid Graph inviteRedirectUrl '{cleaned}': Microsoft Graph B2B Invitations "
+            "requires an https:// URL with a fully qualified domain name (plain http:// is "
+            "rejected). Configure MEDICONNECT_INVITATION_REDIRECT_URL to an https:// URL "
+            "(for example an HTTPS tunnel or https://myapplications.microsoft.com for local dev)."
+        )
+
+    if hostname in _LOCAL_OR_INVALID_HOSTS or _is_raw_ip_address(hostname) or "." not in hostname:
+        return (
+            f"Invalid Graph inviteRedirectUrl '{cleaned}': Microsoft Graph B2B Invitations "
+            "rejects localhost/loopback hostnames. Configure MEDICONNECT_INVITATION_REDIRECT_URL "
+            "to an https:// fully qualified domain (for example your HTTPS app/tunnel URL or "
+            "https://myapplications.microsoft.com for local dev)."
+        )
+
+    return None
+
+
+def _inspect_graph_token_permissions(access_token: str) -> str | None:
+    """Safely inspect non-secret JWT claims (`aud`, `roles`) on real Entra app tokens.
+
+    Never logs or returns the token string. Skips synthetic test tokens that are not 3-part JWTs.
+    """
+    if access_token.count(".") != 2:
+        return None
+    try:
+        claims = jwt.decode(
+            access_token,
+            options={"verify_signature": False, "verify_exp": False, "verify_aud": False},
+        )
+    except Exception:
+        return None
+
+    aud = str(claims.get("aud") or "").strip()
+    if aud and aud not in _GRAPH_VALID_AUDIENCES:
+        return (
+            f"Acquired token audience '{aud}' is not Microsoft Graph "
+            "(expected https://graph.microsoft.com/.default)."
+        )
+
+    raw_roles = claims.get("roles")
+    roles = (
+        [str(r) for r in raw_roles]
+        if isinstance(raw_roles, list)
+        else ([str(raw_roles)] if isinstance(raw_roles, str) else [])
+    )
+    if _GRAPH_REQUIRED_ROLE not in roles:
+        return (
+            "Microsoft Graph app token is missing required application permission "
+            "'User.Invite.All' (grant Application permission User.Invite.All with admin consent "
+            "in Microsoft Entra ID)."
+        )
+    return None
 
 
 class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
@@ -30,10 +129,12 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
         *,
         http_client: httpx.Client | None = None,
         token_provider: Any | None = None,
+        transactional_email_provider: TransactionalEmailProvider | None = None,
     ) -> None:
         self._settings = settings
         self._http_client = http_client
         self._token_provider = token_provider
+        self._transactional_email_provider = transactional_email_provider
 
     def _acquire_access_token(self) -> str:
         if self._token_provider is not None:
@@ -84,6 +185,15 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                 ),
             )
 
+        redirect_error = validate_graph_invite_redirect_url(request.redirect_url)
+        if redirect_error is not None:
+            logger.warning("graph_invitation_invalid_redirect_url")
+            return GraphInvitationResult(
+                outcome="delivery_failed",
+                error_code="invalid_redirect_url",
+                error_detail=redirect_error[:480],
+            )
+
         try:
             access_token = self._acquire_access_token()
         except Exception as exc:
@@ -98,22 +208,36 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                 error_detail=f"Failed to acquire Microsoft Graph token ({type(exc).__name__}).",
             )
 
-        custom_message = (
-            f"You have been invited by {request.from_name} to administer "
-            f"{request.hospital_name} ({request.hospital_code}) on MediConnect. "
-            "Authentication is handled securely by Microsoft Entra ID; no MediConnect password is "
-            "used or issued."
+        permission_error = _inspect_graph_token_permissions(access_token)
+        if permission_error is not None:
+            logger.warning("graph_token_missing_required_role", required_role=_GRAPH_REQUIRED_ROLE)
+            return GraphInvitationResult(
+                outcome="permission_denied",
+                error_code="missing_user_invite_all",
+                error_detail=permission_error,
+            )
+
+        use_branded_html = self._settings.use_branded_html_invitations
+        custom_message = render_graph_b2b_custom_message(
+            display_name=request.display_name,
+            hospital_name=request.hospital_name,
+            hospital_code=request.hospital_code,
+            from_name=request.from_name,
+            role_label=request.role_label,
         )
-        body = {
+        body: dict[str, Any] = {
             "invitedUserEmailAddress": request.invited_email,
             "invitedUserDisplayName": request.display_name,
-            "inviteRedirectUrl": request.redirect_url,
-            "sendInvitationMessage": True,
+            "inviteRedirectUrl": request.redirect_url.strip(),
+            "sendInvitationMessage": not use_branded_html,
             "invitedUserType": "Guest",
-            "invitedUserMessageInfo": {
-                "customizedMessageBody": custom_message,
-            },
         }
+        if request.reset_redemption:
+            body["resetRedemption"] = True
+        if not use_branded_html:
+            body["invitedUserMessageInfo"] = {
+                "customizedMessageBody": custom_message,
+            }
         endpoint = f"{self._settings.graph_base_url.rstrip('/')}/invitations"
         headers = {
             "Authorization": f"Bearer {access_token}",
@@ -146,33 +270,103 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                     data = resp.json()
                     invited_user = data.get("invitedUser") or {}
                     graph_status = str(data.get("status") or "PendingAcceptance")
+                    redeem_url = data.get("inviteRedeemUrl")
                     outcome: GraphInvitationOutcome = (
                         "already_redeemed"
                         if graph_status.lower() == "completed"
                         else "invitation_created"
                     )
+
+                    if use_branded_html and outcome != "already_redeemed":
+                        if not isinstance(redeem_url, str) or not redeem_url.strip():
+                            return GraphInvitationResult(
+                                outcome="delivery_failed",
+                                http_status=resp.status_code,
+                                graph_invitation_id=data.get("id"),
+                                invited_user_oid=invited_user.get("id"),
+                                graph_status=graph_status,
+                                error_code="missing_redeem_url",
+                                error_detail=(
+                                    "Microsoft Graph created the invitation without an "
+                                    "inviteRedeemUrl, so the branded HTML email could not be sent."
+                                ),
+                            )
+                        rendered = render_hospital_admin_invitation_email(
+                            display_name=request.display_name,
+                            invited_email=request.invited_email,
+                            hospital_name=request.hospital_name,
+                            hospital_code=request.hospital_code,
+                            redeem_url=redeem_url,
+                            expires_at=request.expires_at,
+                            from_name=request.from_name,
+                        )
+                        email_sender = (
+                            self._transactional_email_provider
+                            or AzureCommunicationServicesEmailProvider(self._settings)
+                        )
+                        receipt = email_sender.send_email(
+                            TransactionalEmailMessage(
+                                email_type="onboarding_notification",
+                                recipient_email=request.invited_email,
+                                recipient_name=request.display_name,
+                                subject=rendered.subject,
+                                plain_body=rendered.plain_body,
+                                html_body=rendered.html_body,
+                            )
+                        )
+                        if not receipt.accepted:
+                            return GraphInvitationResult(
+                                outcome="delivery_failed",
+                                http_status=resp.status_code,
+                                graph_invitation_id=data.get("id"),
+                                invited_user_oid=invited_user.get("id"),
+                                invite_redeem_url=redeem_url,
+                                graph_status=graph_status,
+                                error_code=receipt.error_code or "branded_email_delivery_failed",
+                                error_detail=(
+                                    receipt.error_detail
+                                    or "Branded HTML invitation email failed to submit."
+                                ),
+                            )
+
+                    logger.info(
+                        "graph_invitation_submitted",
+                        http_status=resp.status_code,
+                        graph_status=graph_status,
+                        has_guest_oid=bool(invited_user.get("id")),
+                        branded_html=use_branded_html,
+                    )
                     return GraphInvitationResult(
                         outcome=outcome,
+                        http_status=resp.status_code,
                         graph_invitation_id=data.get("id"),
                         invited_user_oid=invited_user.get("id"),
-                        invite_redeem_url=data.get("inviteRedeemUrl"),
+                        invite_redeem_url=redeem_url,
                         graph_status=graph_status,
                     )
 
                 if resp.status_code in (401, 403):
                     err_code = _extract_graph_error_code(resp) or "graph_permission_denied"
+                    raw_msg = _extract_graph_error_message(resp)
                     logger.warning(
                         "graph_invitation_permission_denied",
                         status_code=resp.status_code,
                         error_code=err_code,
                     )
+                    detail = (
+                        f"Microsoft Graph rejected the invitation ({err_code}): {raw_msg}"
+                        if raw_msg
+                        else (
+                            "Microsoft Graph rejected the invitation request due to missing "
+                            "permissions (requires User.Invite.All with admin consent and "
+                            "tenant external collaboration permissions)."
+                        )
+                    )
                     return GraphInvitationResult(
                         outcome="permission_denied",
+                        http_status=resp.status_code,
                         error_code=err_code,
-                        error_detail=(
-                            "Microsoft Graph rejected the invitation request due to missing "
-                            "permissions (requires User.Invite.All)."
-                        ),
+                        error_detail=detail[:480],
                     )
 
                 if resp.status_code == 429 or resp.status_code >= 500:
@@ -188,6 +382,7 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         continue
                     return GraphInvitationResult(
                         outcome="throttled" if resp.status_code == 429 else "delivery_failed",
+                        http_status=resp.status_code,
                         error_code=f"graph_http_{resp.status_code}",
                         error_detail=(
                             "Microsoft Graph throttled or temporarily rejected the request."
@@ -197,10 +392,16 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
 
                 err_code = _extract_graph_error_code(resp) or f"graph_http_{resp.status_code}"
                 err_msg = _extract_graph_error_message(resp) or "Microsoft Graph rejected request."
+                logger.warning(
+                    "graph_invitation_rejected",
+                    status_code=resp.status_code,
+                    error_code=err_code,
+                )
                 return GraphInvitationResult(
                     outcome="delivery_failed",
+                    http_status=resp.status_code,
                     error_code=err_code,
-                    error_detail=err_msg[:450],
+                    error_detail=err_msg[:480],
                 )
         finally:
             if client_owned:

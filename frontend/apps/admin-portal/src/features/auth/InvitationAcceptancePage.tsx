@@ -2,9 +2,15 @@ import { useIsAuthenticated, useMsal } from "@azure/msal-react";
 import { ApiRequestError } from "@mediconnect/api-client";
 import type { HospitalAdminInvitationAcceptResponse } from "@mediconnect/shared-types";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { acquireAdminApiAccessToken, adminLoginRequest } from "../../auth/msalConfig";
+import {
+  clearAuthErrorParamsFromUrl,
+  parseAuthErrorFromUrl,
+  type EntraAuthErrorInfo,
+} from "../../auth/authErrors";
+import { acquireAdminApiAccessToken, adminLoginRequest, adminMsalEnv } from "../../auth/msalConfig";
+import { clearLoggedOutFlag } from "../../auth/sessionSecurity";
 import { useAdminAuth } from "../../auth/useAdminAuth";
 import { AdminIcon } from "../../components/AdminIcon";
 import { adminApiClient } from "../../lib/api";
@@ -15,10 +21,29 @@ export function InvitationAcceptancePage() {
   const { retryVerification } = useAdminAuth();
   const [searchParams] = useSearchParams();
   const autoSubmittedRef = useRef(false);
+  const [urlAuthError, setUrlAuthError] = useState<EntraAuthErrorInfo | null>(null);
 
   const invitationIdParam = searchParams.get("invitationId");
-  const parsedInvitationId =
-    invitationIdParam && /^\d+$/.test(invitationIdParam) ? Number(invitationIdParam) : undefined;
+  const parsedInvitationId = useMemo(
+    () =>
+      invitationIdParam && /^\d+$/.test(invitationIdParam)
+        ? Number(invitationIdParam)
+        : undefined,
+    [invitationIdParam],
+  );
+
+  // Capture any Entra redirect error once on arrival, then strip stale error params from URL
+  // so refreshing does not permanently preserve the old error state.
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const parsed = parseAuthErrorFromUrl(window.location.search, window.location.hash);
+    if (parsed) {
+      setUrlAuthError(parsed);
+      clearAuthErrorParamsFromUrl();
+    }
+  }, []);
 
   const acceptMutation = useMutation<HospitalAdminInvitationAcceptResponse, Error, void>({
     mutationFn: async () => {
@@ -64,13 +89,80 @@ export function InvitationAcceptancePage() {
 
         {!isMsalAuthenticated ? (
           <div className="mt-6 space-y-4">
+            {urlAuthError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950"
+              >
+                <p className="font-semibold">{urlAuthError.title}</p>
+                <p className="mt-1 leading-relaxed">{urlAuthError.explanation}</p>
+                <p className="mt-1.5 leading-relaxed text-amber-900">
+                  <span className="font-semibold">Next step:</span> {urlAuthError.suggestedAction}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {urlAuthError.allowRetry && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUrlAuthError(null);
+                        clearLoggedOutFlag();
+                        void instance.loginRedirect({
+                          ...adminLoginRequest,
+                          authority: adminMsalEnv.authority,
+                        });
+                      }}
+                      className="rounded-md bg-amber-800 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-900"
+                    >
+                      Retry Sign-In
+                    </button>
+                  )}
+                  {urlAuthError.allowSwitchAccount && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUrlAuthError(null);
+                        clearLoggedOutFlag();
+                        void instance.loginRedirect({
+                          ...adminLoginRequest,
+                          authority: adminMsalEnv.authority,
+                          prompt: "select_account",
+                        });
+                      }}
+                      className="rounded-md border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100/60"
+                    >
+                      Switch Account
+                    </button>
+                  )}
+                  <Link
+                    to="/login"
+                    onClick={() => {
+                      setUrlAuthError(null);
+                      clearAuthErrorParamsFromUrl();
+                    }}
+                    className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    Return to Login
+                  </Link>
+                </div>
+              </div>
+            )}
             <p className="text-sm leading-relaxed text-slate-600">
-              Sign in with the Microsoft Entra ID account you used to accept the invitation.
-              MediConnect verifies your immutable Entra Object ID before activating hospital access.
+              Sign in with the external account invited to the MediConnect Microsoft Entra tenant (
+              <span className="font-mono text-xs text-slate-800">{adminMsalEnv.tenantId}</span>).
+              MediConnect verifies your immutable Entra Object ID and MFA before activating hospital
+              access.
             </p>
             <button
               type="button"
-              onClick={() => void instance.loginRedirect(adminLoginRequest)}
+              onClick={() => {
+                setUrlAuthError(null);
+                clearLoggedOutFlag();
+                void instance.loginRedirect({
+                  ...adminLoginRequest,
+                  authority: adminMsalEnv.authority,
+                  prompt: "select_account",
+                });
+              }}
               className="w-full rounded-lg bg-indigo-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-800"
             >
               Sign in with Microsoft Entra ID

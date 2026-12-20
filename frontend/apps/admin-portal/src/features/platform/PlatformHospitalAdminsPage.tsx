@@ -1,4 +1,3 @@
-import type { PlatformHospitalAdminMembershipItem } from "@mediconnect/shared-types";
 import { StatePanel, StatusBadge } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -7,7 +6,6 @@ import {
   fetchPlatformHospitalAdmins,
   fetchPlatformHospitals,
   invitePlatformHospitalAdmin,
-  linkPlatformHospitalAdminIdentity,
   platformKeys,
   resendPlatformHospitalAdminInvitation,
   revokePlatformHospitalAdmin,
@@ -26,10 +24,6 @@ export function PlatformHospitalAdminsPage() {
   const [hospitalId, setHospitalId] = useState("");
   const [fullName, setFullName] = useState("");
   const [workEmail, setWorkEmail] = useState("");
-  const [entraOid, setEntraOid] = useState("");
-
-  const [linkingItem, setLinkingItem] = useState<PlatformHospitalAdminMembershipItem | null>(null);
-  const [linkOidValue, setLinkOidValue] = useState("");
 
   const [banner, setBanner] = useState<{ kind: "success" | "error"; message: string } | null>(null);
 
@@ -58,33 +52,15 @@ export function PlatformHospitalAdminsPage() {
       invitePlatformHospitalAdmin({
         hospital_id: Number(hospitalId),
         full_name: fullName.trim(),
-        work_email: workEmail.trim(),
-        external_subject_id: entraOid.trim() || null,
+        email: workEmail.trim(),
       }),
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalAdminsAll });
       await queryClient.invalidateQueries({ queryKey: platformKeys.dashboardAll });
       setInviteOpen(false);
       setBanner({
-        kind: "success",
-        message: `${res.membership.display_name} (${res.invitation_status}) added for ${res.membership.hospital_name}. ${res.email_delivery_note}`,
-      });
-    },
-  });
-
-  const linkMutation = useMutation({
-    mutationFn: (input: { membershipId: number; oid: string }) =>
-      linkPlatformHospitalAdminIdentity(input.membershipId, {
-        external_subject_id: input.oid.trim(),
-      }),
-    onSuccess: async (updated) => {
-      await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalAdminsAll });
-      await queryClient.invalidateQueries({ queryKey: platformKeys.dashboardAll });
-      setLinkingItem(null);
-      setLinkOidValue("");
-      setBanner({
-        kind: "success",
-        message: `Linked verified Entra identity and activated ${updated.email} for ${updated.hospital_name}.`,
+        kind: res.email_delivery_status === "delivery_failed" ? "error" : "success",
+        message: `${res.membership.display_name} (${res.lifecycle_stage ?? res.invitation_status}) for ${res.membership.hospital_name}. ${res.email_delivery_note}`,
       });
     },
   });
@@ -93,7 +69,7 @@ export function PlatformHospitalAdminsPage() {
     mutationFn: (membershipId: number) => resendPlatformHospitalAdminInvitation(membershipId),
     onSuccess: (res) => {
       setBanner({
-        kind: "success",
+        kind: res.email_delivery_status === "delivery_failed" ? "error" : "success",
         message: `${res.membership.email}: ${res.email_delivery_note}`,
       });
     },
@@ -143,7 +119,6 @@ export function PlatformHospitalAdminsPage() {
             setHospitalId("");
             setFullName("");
             setWorkEmail("");
-            setEntraOid("");
             setInviteOpen(true);
           }}
           className="rounded-lg bg-indigo-700 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-800"
@@ -274,27 +249,14 @@ export function PlatformHospitalAdminsPage() {
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex flex-wrap justify-end gap-2">
-                        {!m.identity_linked && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                linkMutation.reset();
-                                setLinkOidValue("");
-                                setLinkingItem(m);
-                              }}
-                              className="rounded px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
-                            >
-                              Link Entra ID
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => resendMutation.mutate(m.membership_id)}
-                              className="rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                            >
-                              Resend
-                            </button>
-                          </>
+                        {!m.identity_linked && m.invitation_status !== "Revoked" && (
+                          <button
+                            type="button"
+                            onClick={() => resendMutation.mutate(m.membership_id)}
+                            className="rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          >
+                            Resend
+                          </button>
                         )}
                         {m.identity_linked && (
                           <button
@@ -445,18 +407,6 @@ export function PlatformHospitalAdminsPage() {
                   ))}
                 </select>
               </div>
-              <div>
-                <label htmlFor="invite_entra_oid" className="block text-sm font-medium text-slate-700">
-                  Microsoft Entra Object ID (optional)
-                </label>
-                <input
-                  id="invite_entra_oid"
-                  value={entraOid}
-                  onChange={(e) => setEntraOid(e.target.value)}
-                  placeholder="Leave blank to create Pending Invitation"
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
-                />
-              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -471,68 +421,6 @@ export function PlatformHospitalAdminsPage() {
                   className="rounded-lg bg-indigo-700 px-4 py-2 text-sm font-medium text-white"
                 >
                   {inviteMutation.isPending ? "Saving..." : "Send Invitation"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {linkingItem && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
-        >
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
-            <h3 className="text-lg font-semibold text-slate-900">Link Verified Entra Identity</h3>
-            <p className="mt-1 text-xs text-slate-600">
-              Bind immutable Microsoft Entra Object ID (`oid`) for{" "}
-              <span className="font-medium text-slate-900">{linkingItem.email}</span> before
-              enabling access to {linkingItem.hospital_name}.
-            </p>
-            {linkMutation.isError && (
-              <div
-                role="alert"
-                className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
-              >
-                {extractPlatformError(linkMutation.error, "Unable to link Entra identity.")}
-              </div>
-            )}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                linkMutation.mutate({ membershipId: linkingItem.membership_id, oid: linkOidValue });
-              }}
-              className="mt-4 space-y-4"
-            >
-              <div>
-                <label htmlFor="link_oid_input" className="block text-sm font-medium text-slate-700">
-                  Entra Object ID (`oid`)
-                </label>
-                <input
-                  id="link_oid_input"
-                  required
-                  minLength={6}
-                  value={linkOidValue}
-                  onChange={(e) => setLinkOidValue(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setLinkingItem(null)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={linkMutation.isPending}
-                  className="rounded-lg bg-indigo-700 px-4 py-2 text-sm font-medium text-white"
-                >
-                  {linkMutation.isPending ? "Linking..." : "Link & Activate"}
                 </button>
               </div>
             </form>

@@ -11,6 +11,7 @@ from app.modules.hospital.dependencies import (
     require_hospital_admin_context,
 )
 from app.modules.hospital.master_data_router import router as master_data_router
+from app.modules.hospital.operations_router import router as operations_router
 from app.modules.hospital.schemas import (
     HospitalConfigurationResponse,
     HospitalConfigurationUpsertRequest,
@@ -92,3 +93,4 @@ def deactivate_hospital_configuration(
 
 
 router.include_router(master_data_router)
+router.include_router(operations_router)

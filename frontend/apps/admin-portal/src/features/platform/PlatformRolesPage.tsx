@@ -573,8 +573,10 @@ export function PlatformRolesPage() {
           <div className="space-y-4">
             <div className="rounded-lg border border-teal-200/80 bg-teal-50/60 px-4 py-3 text-xs text-teal-950">
               <strong>Privilege safeguards:</strong> Administrators cannot modify or escalate their
-              own roles. Removing the last remaining active SuperAdmin is blocked at the API layer.
-              Workforce roles require Microsoft Entra ID; Patient role requires Entra External ID.
+              own roles. <strong>SuperAdmin cannot be assigned from this UI</strong> — SuperAdmin
+              provisioning requires the dedicated privileged Entra OID bootstrap/CLI workflow.
+              Removing the last active SuperAdmin is blocked at the API layer, and SuperAdmin
+              accounts are kept strictly separate from HospitalAdmin memberships.
             </div>
 
             <FilterBar
@@ -625,7 +627,12 @@ export function PlatformRolesPage() {
                     <tbody className="divide-y divide-slate-100">
                       {filteredAssignments.map((item) => {
                         const eligibleToAdd = CANONICAL_ROLES.filter((r) => {
+                          if (r === "SuperAdmin") return false;
+                          if (item.account_status === "Pending") return false;
                           if (item.roles.includes(r)) return false;
+                          if (r === "HospitalAdmin" && item.roles.includes("SuperAdmin")) {
+                            return false;
+                          }
                           if (r === "Patient") return item.identity_provider === "EntraExternalID";
                           return item.identity_provider === "EntraID";
                         });

@@ -103,6 +103,88 @@ vi.mock("./lib/api", () => ({
       active_count: 0,
       inactive_count: 0,
     }),
+    getHospitalOverview: vi.fn().mockResolvedValue({
+      hospital_id: 1,
+      hospital_code: "HOSP_1",
+      hospital_name: "Default Hospital",
+      registered_patients: 18,
+      pending_staff_invitations: 1,
+      available_doctors_today: 5,
+      doctors_with_schedules: 6,
+      upcoming_holidays_count: 1,
+      active_leaves_count: 0,
+      configuration_complete: true,
+      upcoming_appointments: [],
+      doctor_availability: [],
+      recent_activity: [],
+      pending_tasks: [],
+      generated_at_utc: "2026-12-16T00:00:00Z",
+    }),
+    getHospitalNotifications: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    listHospitalDoctors: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 15,
+      total_pages: 1,
+    }),
+    listHospitalStaff: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 15,
+      total_pages: 1,
+    }),
+    getHospitalSchedules: vi.fn().mockResolvedValue({
+      working_hours: [],
+      leaves: [],
+      holidays: [],
+      slots: [],
+    }),
+    listHospitalAppointments: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 15,
+      total_pages: 1,
+    }),
+    listHospitalPatients: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 15,
+      total_pages: 1,
+    }),
+    getHospitalReports: vi.fn().mockResolvedValue({
+      hospital_id: 1,
+      hospital_code: "HOSP_1",
+      hospital_name: "Default Hospital",
+      days: 30,
+      total_appointments: 0,
+      completed_appointments: 0,
+      cancelled_appointments: 0,
+      no_show_appointments: 0,
+      completion_rate_pct: 0,
+      no_show_rate_pct: 0,
+      slot_utilization_pct: 0,
+      registered_patients: 0,
+      active_doctors: 0,
+      status_distribution: [],
+      mode_distribution: [],
+      daily_volume: [],
+      department_performance: [],
+      doctor_utilization: [],
+      generated_at_utc: "2026-12-16T00:00:00Z",
+    }),
+    listHospitalAuditLogs: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+      available_event_types: [],
+      available_entity_names: [],
+    }),
   },
 }));
 
@@ -235,7 +317,7 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     render(<App />);
 
     // Dashboard Hero, KPIs & Charts from live API
-    expect(await screen.findByText("Hospital Overview")).toBeInTheDocument();
+    expect(await screen.findByText("Hospital Overview", undefined, { timeout: 5000 })).toBeInTheDocument();
     expect(
       screen.getByText("Monitor hospital administration and operational performance."),
     ).toBeInTheDocument();
@@ -266,13 +348,17 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     expect(screen.getByText("Operational Readiness & Activity")).toBeInTheDocument();
     expect(screen.getByText("Live Session & Backend Connectivity")).toBeInTheDocument();
     expect(screen.getByText("MediConnect API v0.1.0 · Connected")).toBeInTheDocument();
-    expect(screen.getByText("Hospital Setup")).toBeInTheDocument();
     expect(screen.getByText("Operations")).toBeInTheDocument();
+    expect(screen.getByText("Clinical Setup")).toBeInTheDocument();
+    expect(screen.getByText("Patient Care")).toBeInTheDocument();
+    expect(screen.getByText("Insights & Governance")).toBeInTheDocument();
 
     // Navigate via sidebar to Departments page
     const deptLink = screen.getByRole("link", { name: /Departments/i });
     fireEvent.click(deptLink);
-    expect(await screen.findByText("Hospital Departments")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Hospital Departments", undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 
   it("renders loading skeletons, empty database state, and error retry state on dashboard", async () => {
@@ -286,7 +372,9 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     );
 
     const { unmount } = render(<App />);
-    expect(await screen.findByLabelText("Loading operational KPIs")).toBeInTheDocument();
+    expect(
+      await screen.findByLabelText("Loading operational KPIs", undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("Loading operational charts")).toBeInTheDocument();
 
     act(() => {
@@ -518,7 +606,9 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     msalAuthState.loginRedirect.mockRejectedValueOnce(new Error("Popup/redirect cancelled"));
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /Continue with Microsoft/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/cancelled or could not be started/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /cancelled or could not be completed/i,
+    );
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -562,32 +652,41 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("navigates across all 7 Admin routes and closes mobile drawer on Escape", async () => {
+  it("navigates across all 11 HospitalAdmin routes and closes mobile drawer on Escape", async () => {
     mockAuthorizedAdmin();
     render(<App />);
-    expect(await screen.findByText("Hospital Overview")).toBeInTheDocument();
+    expect(await screen.findByText("Hospital Overview", undefined, { timeout: 5000 })).toBeInTheDocument();
 
-    const plannedRoutes = [
+    const hospitalRoutes = [
       { label: "Departments", expectedText: "Hospital Departments" },
+      { label: "Doctors", expectedText: "Hospital Doctors" },
+      { label: "Staff & Access", expectedText: "Invite Hospital Staff" },
       { label: "Specializations", expectedText: "Clinical Specializations" },
-      { label: "Doctors", expectedText: "Module Scheduled for Next Milestone" },
-      { label: "Schedules", expectedText: "Module Scheduled for Next Milestone" },
-      { label: "Configuration", expectedText: "No Hospital Configuration Saved Yet" },
-      { label: "Reporting", expectedText: "Module Scheduled for Next Milestone" },
+      { label: "Doctor Schedules", expectedText: "Add Working Hours" },
+      { label: "Appointments", expectedText: "No appointments scheduled" },
+      { label: "Patients", expectedText: "Hospital Patients" },
+      { label: "Reports & Analytics", expectedText: "Export Aggregate CSV" },
+      { label: "Hospital Configuration", expectedText: "No Hospital Configuration Saved Yet" },
+      { label: "Audit Logs", expectedText: "Hospital Audit Logs" },
     ];
 
-    for (const route of plannedRoutes) {
-      fireEvent.click(screen.getByRole("link", { name: new RegExp(route.label, "i") }));
+    for (const route of hospitalRoutes) {
+      fireEvent.click(screen.getByRole("link", { name: new RegExp(`^${route.label}$`, "i") }));
       expect(await screen.findByRole("heading", { level: 1, name: route.label })).toBeInTheDocument();
-      expect(await screen.findByText(route.expectedText)).toBeInTheDocument();
+      expect(
+        await screen.findByText(route.expectedText, undefined, { timeout: 5000 }),
+      ).toBeInTheDocument();
       expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent(
-        `Hospital Administration/${route.label}`,
+        `MediConnect Test Hospital/${route.label}`,
       );
     }
 
-    // Return to Dashboard
-    fireEvent.click(screen.getByRole("link", { name: /Dashboard/i }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeInTheDocument();
+    // Single-hospital HospitalAdmin sees active hospital name but NOT the multi-hospital switcher
+    expect(screen.queryByLabelText("Active Hospital")).not.toBeInTheDocument();
+
+    // Return to Overview
+    fireEvent.click(screen.getByRole("link", { name: /^Overview$/i }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
 
     // Mobile drawer Escape-key close
     fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));

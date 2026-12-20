@@ -190,21 +190,39 @@ InvitationDeliveryStatusValue = Literal[
     "membership_active",
     "delivery_failed",
 ]
+InvitationLifecycleStageValue = Literal[
+    "Created",
+    "Delivery Pending",
+    "Invitation Sent",
+    "Delivery Failed",
+    "Invitation Redeemed",
+    "Identity Verified",
+    "Membership Active",
+    "Expired",
+    "Revoked",
+]
 
 
 class PlatformHospitalAdminMembershipItem(BaseModel):
     membership_id: int
+    invitation_id: int | None = None
     hospital_id: int
     hospital_code: str
     hospital_name: str
+    role_name: str = "HospitalAdmin"
     user_id: int
     email: str
     display_name: str
     account_status: str
     invitation_status: InvitationStatusValue
+    lifecycle_stage: InvitationLifecycleStageValue = "Created"
     delivery_status: InvitationDeliveryStatusValue = "not_configured"
     delivery_detail: str | None = None
+    failure_guidance: str | None = None
     graph_invitation_id: str | None = None
+    invited_user_entra_oid_masked: str | None = None
+    graph_redemption_status: str | None = None
+    redirect_url: str | None = None
     expires_at: datetime | None = None
     send_count: int = 0
     last_sent_at: datetime | None = None
@@ -367,7 +385,6 @@ class PlatformHospitalAdminInviteRequest(BaseModel):
         max_length=254,
         validation_alias=AliasChoices("email", "work_email"),
     )
-    external_subject_id: str | None = Field(default=None, max_length=200)
 
     @field_validator("full_name")
     @classmethod
@@ -386,8 +403,10 @@ class PlatformHospitalAdminInviteRequest(BaseModel):
 class PlatformHospitalAdminInviteResponse(BaseModel):
     membership: PlatformHospitalAdminMembershipItem
     invitation_status: InvitationStatusValue
+    lifecycle_stage: InvitationLifecycleStageValue = "Created"
     email_delivery_status: InvitationDeliveryStatusValue
     email_delivery_note: str
+    graph_http_status: int | None = None
 
 
 class PlatformLinkAdminIdentityRequest(BaseModel):

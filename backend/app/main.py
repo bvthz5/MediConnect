@@ -25,6 +25,8 @@ from app.database.connection import dispose_engine
 from app.database.health import check_database_health
 from app.shared.constants.headers import HOSPITAL_ID_HEADER
 from app.shared.middleware.correlation_id import CorrelationIdMiddleware
+from app.shared.middleware.rate_limit import RateLimitMiddleware
+from app.shared.middleware.request_guard import RequestGuardMiddleware
 from app.shared.middleware.security_headers import SecurityHeadersMiddleware
 from app.shared.utilities.datetime_utils import utc_now
 
@@ -79,6 +81,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dispose_engine()
         logger.info("mediconnect_api_stopped")
 
+    is_production = cfg.environment == "production"
+
     application = FastAPI(
         title=cfg.app_name,
         version=cfg.app_version,
@@ -86,22 +90,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "MediConnect Hospital Appointment Management and Telehealth Platform — "
             "FastAPI Modular Monolith API backed by Microsoft Azure SQL."
         ),
-        openapi_url=f"{cfg.api_v1_prefix}/openapi.json",
-        docs_url="/docs",
-        redoc_url="/redoc",
+        openapi_url=None if is_production else f"{cfg.api_v1_prefix}/openapi.json",
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
         lifespan=lifespan,
     )
 
-    # Middleware order: outer-most executes first
+    # Middleware order: last added = outer-most (executes first on request, last on response)
+    # Request flow: CorrelationId -> SecurityHeaders -> CORS -> RequestGuard -> RateLimit -> Router
+    application.add_middleware(
+        RateLimitMiddleware,
+        enabled=cfg.rate_limit_enabled,
+        requests_per_minute=cfg.rate_limit_requests_per_minute,
+        sensitive_requests_per_minute=cfg.rate_limit_sensitive_requests_per_minute,
+    )
+    application.add_middleware(
+        RequestGuardMiddleware,
+        allowed_origins=cfg.cors_origins,
+        max_body_bytes=cfg.max_request_body_bytes,
+    )
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Correlation-ID", HOSPITAL_ID_HEADER],
-        expose_headers=["X-Correlation-ID"],
+        expose_headers=["X-Correlation-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
     )
-    application.add_middleware(SecurityHeadersMiddleware)
+    application.add_middleware(SecurityHeadersMiddleware, enforce_hsts=is_production)
     application.add_middleware(CorrelationIdMiddleware)
 
     register_exception_handlers(application)

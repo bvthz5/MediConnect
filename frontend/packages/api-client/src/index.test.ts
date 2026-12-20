@@ -18,6 +18,7 @@ describe("@mediconnect/api-client", () => {
     expect(isHospitalScopedApiPath("/health/ready")).toBe(false);
     expect(isHospitalScopedApiPath("/api/v1/health")).toBe(false);
     expect(isHospitalScopedApiPath("/api/v1/identity/me?include=all")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/identity/logout")).toBe(false);
     expect(isHospitalScopedApiPath("api/v1/identity/me")).toBe(false);
     expect(isHospitalScopedApiPath("/api/v1/identity/register/patient")).toBe(false);
     expect(isHospitalScopedApiPath("/api/v1/patients/me")).toBe(false);
@@ -44,6 +45,15 @@ describe("@mediconnect/api-client", () => {
     ).toBe(false);
 
     expect(isHospitalScopedApiPath("/api/v1/hospital/configuration")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/overview")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/notifications")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/doctors")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/staff")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/schedules")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/appointments")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/patients")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/reports")).toBe(true);
+    expect(isHospitalScopedApiPath("/api/v1/hospital/audit-logs")).toBe(true);
     expect(isHospitalScopedApiPath("api/v1/hospital/configuration")).toBe(true);
     expect(
       isHospitalScopedApiPath("http://localhost:8000/api/v1/reporting/admin-dashboard?period=7d"),
@@ -143,5 +153,81 @@ describe("@mediconnect/api-client", () => {
     activeToken = null;
     await client.http.get("/api/v1/hospital/configuration");
     expect(capturedHeaders.at(-1)?.hospitalId).toBeUndefined();
+  });
+
+  it("refreshes expired access token once on 401 and seamlessly retries concurrent requests", async () => {
+    let currentToken = "expired-access-token";
+    const onUnauthorized = vi.fn();
+    const refreshAccessToken = vi.fn(async () => {
+      currentToken = "fresh-access-token-from-refresh";
+      return currentToken;
+    });
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:8000",
+      getAccessToken: () => currentToken,
+      refreshAccessToken,
+      onUnauthorized,
+    });
+
+    client.http.defaults.adapter = vi.fn(async (reqConfig) => {
+      if (reqConfig.headers.Authorization === "Bearer expired-access-token") {
+        throw {
+          isAxiosError: true,
+          message: "Request failed with status code 401",
+          config: reqConfig,
+          response: {
+            status: 401,
+            data: { error: "unauthorized", message: "Access token expired.", correlation_id: "c1" },
+          },
+        };
+      }
+      return {
+        data: { ok: true, auth: reqConfig.headers.Authorization },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config: reqConfig,
+      };
+    });
+
+    // Two concurrent requests hit 401 -> single-flight refresh runs once and both retry cleanly
+    const [res1, res2] = await Promise.all([
+      client.getCurrentPrincipal(),
+      client.getPlatformSystemHealth(),
+    ]);
+
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(res1).toMatchObject({ ok: true, auth: "Bearer fresh-access-token-from-refresh" });
+    expect(res2).toMatchObject({ ok: true, auth: "Bearer fresh-access-token-from-refresh" });
+  });
+
+  it("calls onUnauthorized when refresh token fails or retried request still returns 401", async () => {
+    const onUnauthorized = vi.fn();
+    const refreshAccessToken = vi.fn(async () => null);
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:8000",
+      getAccessToken: () => "expired-token",
+      refreshAccessToken,
+      onUnauthorized,
+    });
+
+    client.http.defaults.adapter = vi.fn(async (reqConfig) => {
+      throw {
+        isAxiosError: true,
+        message: "Request failed with status code 401",
+        config: reqConfig,
+        response: {
+          status: 401,
+          data: { error: "unauthorized", message: "Expired", correlation_id: "c2" },
+        },
+      };
+    });
+
+    await expect(client.getCurrentPrincipal()).rejects.toMatchObject({ statusCode: 401 });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 });

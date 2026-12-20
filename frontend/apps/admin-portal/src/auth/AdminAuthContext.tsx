@@ -17,16 +17,39 @@ import {
   registerAdminUnauthorizedHandler,
 } from "../lib/api";
 import {
+  classifyAuthError,
+  clearAuthErrorParamsFromUrl,
+  parseAuthErrorFromUrl,
+  type EntraAuthErrorInfo,
+} from "./authErrors";
+import {
+  acquireAdminApiAccessToken,
+  adminLoginRequest,
+  adminMsalEnv,
+  clearAllMsalClientTokens,
+  getAccessTokenExpiresAtMs,
+} from "./msalConfig";
+import {
+  broadcastSessionEvent,
+  clearLoggedOutFlag,
+  hasLoggedOutFlag,
+  isProtectedAdminPath,
+  lockHistoryToLogin,
+  markLoggedOutFlag,
+  subscribeSessionBroadcast,
+} from "./sessionSecurity";
+import {
   AdminAuthContext,
   type AdminAuthContextValue,
   type AdminAuthStatus,
   type AdminWorkspace,
 } from "./useAdminAuth";
-import { acquireAdminApiAccessToken, adminLoginRequest } from "./msalConfig";
 
 export type { AdminAuthContextValue, AdminAuthStatus, AdminWorkspace };
 
 const ADMIN_TENANT_ROLES = ["HospitalAdmin"] as const;
+const PROACTIVE_REFRESH_INTERVAL_MS = 60_000;
+const PROACTIVE_REFRESH_LEAD_MS = 180_000;
 
 export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const isMsalAuthenticated = useIsAuthenticated();
@@ -34,18 +57,64 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
 
   const [authActionError, setAuthActionError] = useState<string | null>(null);
+  const [authErrorInfo, setAuthErrorInfo] = useState<EntraAuthErrorInfo | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [explicitlyLoggedOut, setExplicitlyLoggedOut] = useState<boolean>(() =>
+    hasLoggedOutFlag(),
+  );
   const [selectedWorkspace, setSelectedWorkspace] = useState<AdminWorkspace | null>(null);
   const activeHospitalIdRef = useRef<number | null>(null);
+  const interactiveLoginInFlightRef = useRef(false);
 
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
+  const hasMultipleCachedAccounts = accounts.length > 1;
   const isMsalBusy = inProgress !== InteractionStatus.None;
 
+  // Capture any Entra redirect error once on startup, then strip stale error params from URL
+  // so refreshing the page does not permanently preserve an old authentication error screen.
   useEffect(() => {
-    if (isMsalAuthenticated) {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const urlError = parseAuthErrorFromUrl(window.location.search, window.location.hash);
+    if (urlError) {
+      setAuthErrorInfo(urlError);
+      setAuthActionError(urlError.explanation);
+      clearAuthErrorParamsFromUrl();
+    }
+  }, []);
+
+  // Reset interactive lock whenever MSAL completes or returns to idle.
+  useEffect(() => {
+    if (!isMsalBusy) {
+      interactiveLoginInFlightRef.current = false;
+    }
+  }, [isMsalBusy]);
+
+  // Reset expired/logged-out markers only when a fresh MSAL session is present without a logout marker
+  useEffect(() => {
+    if (isMsalAuthenticated && !hasLoggedOutFlag()) {
       setSessionExpired(false);
+      setExplicitlyLoggedOut(false);
     }
   }, [isMsalAuthenticated]);
+
+  const purgeLocalSessionState = useCallback(
+    (message?: string | null) => {
+      activeHospitalIdRef.current = null;
+      setSelectedWorkspace(null);
+      setSessionExpired(true);
+      setExplicitlyLoggedOut(true);
+      if (message !== undefined) {
+        setAuthActionError(message);
+      }
+      void queryClient.cancelQueries();
+      queryClient.clear();
+      markLoggedOutFlag();
+      void clearAllMsalClientTokens();
+    },
+    [queryClient],
+  );
 
   useEffect(() => {
     registerAdminHospitalIdProvider?.(() => activeHospitalIdRef.current);
@@ -55,18 +124,72 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Centralized 401 handler (only invoked after @mediconnect/api-client refresh-token retry fails)
   useEffect(() => {
     registerAdminUnauthorizedHandler(() => {
-      activeHospitalIdRef.current = null;
-      setSelectedWorkspace(null);
-      setSessionExpired(true);
-      setAuthActionError("Your Microsoft Entra session has expired. Please sign in again.");
-      queryClient.clear();
+      const msg = "Your Microsoft Entra session has expired. Please sign in again.";
+      purgeLocalSessionState(msg);
+      broadcastSessionEvent("session_expired", msg);
     });
     return () => {
       registerAdminUnauthorizedHandler(null);
     };
-  }, [queryClient]);
+  }, [purgeLocalSessionState]);
+
+  // Multi-tab session synchronization: logging out in one tab logs out all other open tabs
+  useEffect(() => {
+    return subscribeSessionBroadcast((event) => {
+      const msg =
+        event.reason ??
+        (event.kind === "logout"
+          ? "You have been signed out from another tab. Please sign in again."
+          : "Your administrator session ended. Please sign in again.");
+      purgeLocalSessionState(msg);
+      lockHistoryToLogin();
+    });
+  }, [purgeLocalSessionState]);
+
+  // Browser Back-button & bfcache protection: never restore dashboard snapshots after logout
+  useEffect(() => {
+    const enforceLoggedOutBoundary = () => {
+      const isSignedOut =
+        explicitlyLoggedOut || sessionExpired || !isMsalAuthenticated || hasLoggedOutFlag();
+      if (isSignedOut && isProtectedAdminPath(window.location.pathname)) {
+        void queryClient.cancelQueries();
+        queryClient.clear();
+        lockHistoryToLogin();
+      }
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        // Browser restored page from back-forward cache (bfcache)
+        const isSignedOut =
+          explicitlyLoggedOut || sessionExpired || !isMsalAuthenticated || hasLoggedOutFlag();
+        if (isSignedOut) {
+          void clearAllMsalClientTokens();
+          queryClient.clear();
+          lockHistoryToLogin();
+          if (typeof window.location.reload === "function") {
+            window.location.reload();
+          }
+        }
+      }
+    };
+
+    const handlePopState = () => {
+      if (explicitlyLoggedOut || sessionExpired || hasLoggedOutFlag()) {
+        enforceLoggedOutBoundary();
+      }
+    };
+
+    window.addEventListener("pageshow", handlePageShow);
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("pageshow", handlePageShow);
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [explicitlyLoggedOut, isMsalAuthenticated, queryClient, sessionExpired]);
 
   const identityQuery = useQuery({
     queryKey: ["admin-identity-me", activeAccount?.homeAccountId ?? "none"],
@@ -80,40 +203,136 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           correlationId: null,
         });
       }
-      return adminApiClient.getCurrentPrincipal();
+      return await adminApiClient.getCurrentPrincipal();
     },
-    enabled: isMsalAuthenticated && !isMsalBusy && !sessionExpired && activeAccount !== null,
+    enabled:
+      isMsalAuthenticated &&
+      !isMsalBusy &&
+      !sessionExpired &&
+      !explicitlyLoggedOut &&
+      activeAccount !== null,
     retry: false,
   });
 
-  const signIn = useCallback(async () => {
-    setAuthActionError(null);
-    setSessionExpired(false);
-    try {
-      await instance.loginRedirect(adminLoginRequest);
-    } catch {
-      setAuthActionError("Microsoft Entra sign-in was cancelled or could not be started.");
+  // Proactive background silent refresh using Entra refresh token before access token expiry
+  useEffect(() => {
+    if (!isMsalAuthenticated || sessionExpired || explicitlyLoggedOut || !activeAccount) {
+      return;
     }
-  }, [instance]);
 
-  const signOut = useCallback(async () => {
-    activeHospitalIdRef.current = null;
-    setSelectedWorkspace(null);
+    const timer = window.setInterval(() => {
+      const expiresAt = getAccessTokenExpiresAtMs();
+      if (expiresAt !== null && Date.now() + PROACTIVE_REFRESH_LEAD_MS >= expiresAt) {
+        void acquireAdminApiAccessToken({
+          forceRefresh: true,
+          allowInteractiveRedirect: false,
+        });
+      }
+    }, PROACTIVE_REFRESH_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [activeAccount, explicitlyLoggedOut, isMsalAuthenticated, sessionExpired]);
+
+  const clearAuthError = useCallback(() => {
     setAuthActionError(null);
-    setSessionExpired(false);
-    queryClient.clear();
-    try {
-      await instance.logoutRedirect({
-        account: activeAccount ?? undefined,
-      });
-    } catch {
-      setAuthActionError("Unable to complete sign-out. Please refresh and try again.");
+    setAuthErrorInfo(null);
+    clearAuthErrorParamsFromUrl();
+  }, []);
+
+  const signIn = useCallback(async () => {
+    if (isMsalBusy || interactiveLoginInFlightRef.current) {
+      return;
     }
-  }, [activeAccount, instance, queryClient]);
+    interactiveLoginInFlightRef.current = true;
+    setAuthActionError(null);
+    setAuthErrorInfo(null);
+    setSessionExpired(false);
+    setExplicitlyLoggedOut(false);
+    clearLoggedOutFlag();
+    clearAuthErrorParamsFromUrl();
+
+    try {
+      await instance.loginRedirect({
+        ...adminLoginRequest,
+        authority: adminMsalEnv.authority,
+        ...(hasMultipleCachedAccounts ? { prompt: "select_account" } : {}),
+      });
+    } catch (error) {
+      interactiveLoginInFlightRef.current = false;
+      const classified = classifyAuthError(error);
+      setAuthErrorInfo(classified);
+      setAuthActionError(classified.explanation);
+    }
+  }, [hasMultipleCachedAccounts, instance, isMsalBusy]);
+
+  const switchAccount = useCallback(async () => {
+    if (isMsalBusy || interactiveLoginInFlightRef.current) {
+      return;
+    }
+    interactiveLoginInFlightRef.current = true;
+    setAuthActionError(null);
+    setAuthErrorInfo(null);
+    setSessionExpired(false);
+    setExplicitlyLoggedOut(false);
+    clearLoggedOutFlag();
+    clearAuthErrorParamsFromUrl();
+
+    try {
+      await instance.loginRedirect({
+        ...adminLoginRequest,
+        authority: adminMsalEnv.authority,
+        prompt: "select_account",
+      });
+    } catch (error) {
+      interactiveLoginInFlightRef.current = false;
+      const classified = classifyAuthError(error);
+      setAuthErrorInfo(classified);
+      setAuthActionError(classified.explanation);
+    }
+  }, [instance, isMsalBusy]);
+
+  const signOut = useCallback(
+    async (reason?: string) => {
+      // 1. Best-effort server-side token revocation + UserSignedOut audit record
+      try {
+        if (typeof adminApiClient.logoutSession === "function" && isMsalAuthenticated) {
+          await adminApiClient.logoutSession();
+        }
+      } catch {
+        // Never block client-side token wipe or Entra logout if network/token already expired.
+      }
+
+      // 2. Purge all client tokens, React Query caches, hospital context, and mark logged out
+      const accountToLogout = activeAccount ?? undefined;
+      purgeLocalSessionState(reason ?? null);
+
+      // 3. Synchronize sign-out across all other open tabs
+      broadcastSessionEvent(reason ? "idle_timeout" : "logout", reason);
+
+      // 4. Replace current history entry with /login so Back button cannot return to dashboard
+      lockHistoryToLogin();
+
+      // 5. End Microsoft Entra ID SSO session cleanly
+      try {
+        await instance.logoutRedirect({
+          account: accountToLogout,
+          postLogoutRedirectUri:
+            typeof window !== "undefined" ? `${window.location.origin}/login` : undefined,
+        });
+      } catch {
+        setAuthActionError("Unable to complete sign-out. Please refresh and try again.");
+      }
+    },
+    [activeAccount, instance, isMsalAuthenticated, purgeLocalSessionState],
+  );
 
   const retryVerification = useCallback(() => {
     setAuthActionError(null);
     setSessionExpired(false);
+    setExplicitlyLoggedOut(false);
+    clearLoggedOutFlag();
     void identityQuery.refetch();
   }, [identityQuery]);
 
@@ -129,7 +348,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         | "availableWorkspaces"
         | "activeWorkspace"
         | "selectWorkspace"
+        | "authError"
+        | "hasMultipleCachedAccounts"
         | "signIn"
+        | "switchAccount"
+        | "clearAuthError"
         | "signOut"
         | "retryVerification"
       >,
@@ -146,7 +369,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       availableWorkspaces: flags?.availableWorkspaces ?? [],
       activeWorkspace: flags?.activeWorkspace ?? null,
       selectWorkspace: setSelectedWorkspace,
+      authError: authErrorInfo,
+      hasMultipleCachedAccounts,
       signIn,
+      switchAccount,
+      clearAuthError,
       signOut,
       retryVerification,
     });
@@ -161,7 +388,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (!isMsalAuthenticated || sessionExpired) {
+    if (!isMsalAuthenticated || sessionExpired || explicitlyLoggedOut) {
       return makeValue({
         status: "unauthenticated",
         principal: null,
@@ -306,6 +533,10 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   }, [
     activeAccount,
     authActionError,
+    authErrorInfo,
+    clearAuthError,
+    explicitlyLoggedOut,
+    hasMultipleCachedAccounts,
     identityQuery.data,
     identityQuery.error,
     identityQuery.isError,
@@ -318,6 +549,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     sessionExpired,
     signIn,
     signOut,
+    switchAccount,
   ]);
 
   const handleActiveHospitalChange = useCallback((hospitalId: number | null) => {
@@ -330,10 +562,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       void queryClient.cancelQueries({ queryKey: ["admin-dashboard"] });
       void queryClient.cancelQueries({ queryKey: ["hospital-configuration"] });
       void queryClient.cancelQueries({ queryKey: ["admin", "hospital"] });
+      void queryClient.cancelQueries({ queryKey: ["hospital"] });
       if (prevHospitalId !== null) {
         queryClient.removeQueries({ queryKey: ["admin-dashboard", prevHospitalId] });
         queryClient.removeQueries({ queryKey: ["hospital-configuration", prevHospitalId] });
         queryClient.removeQueries({ queryKey: ["admin", "hospital", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["hospital", prevHospitalId] });
       }
     },
     [queryClient],
