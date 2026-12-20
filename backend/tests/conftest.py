@@ -255,6 +255,7 @@ def test_settings() -> Settings:
         db_auto_migrate=False,
         db_auto_seed=False,
         mediconnect_bootstrap_admin_enabled=False,
+        token_revocation_backend="memory",
     )
 
 

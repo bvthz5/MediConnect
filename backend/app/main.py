@@ -7,6 +7,7 @@ Exposes:
 - `/docs` & `/api/v1/openapi.json`: OpenAPI documentation.
 """
 
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -14,14 +15,16 @@ from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy.orm import sessionmaker
 
 from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.core.token_revocation import configure_token_revocation_store
 from app.database import models as _registered_models  # noqa: F401
 from app.database.bootstrap import initialize_database_on_startup, verify_database_initialization
-from app.database.connection import dispose_engine
+from app.database.connection import create_database_engine, dispose_engine
 from app.database.health import check_database_health
 from app.shared.constants.headers import HOSPITAL_ID_HEADER
 from app.shared.middleware.correlation_id import CorrelationIdMiddleware
@@ -77,6 +80,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             or cfg.mediconnect_bootstrap_admin_enabled
         ):
             initialize_database_on_startup(cfg)
+        if cfg.token_revocation_backend == "redis" or (  # noqa: S105
+            cfg.token_revocation_backend == "auto" and (cfg.redis_url or "").strip()  # noqa: S105
+        ):
+            configure_token_revocation_store(cfg)
+        elif cfg.token_revocation_backend == "database" or (  # noqa: S105
+            cfg.token_revocation_backend == "auto"  # noqa: S105
+            and (
+                cfg.environment in ("staging", "production")
+                or not os.getenv("PYTEST_CURRENT_TEST")
+            )
+        ):
+            try:
+                session_factory = sessionmaker(
+                    bind=create_database_engine(cfg), autoflush=False, autocommit=False
+                )
+            except Exception:
+                session_factory = None
+            configure_token_revocation_store(cfg, session_factory=session_factory)
+        else:
+            configure_token_revocation_store(cfg)
         yield
         dispose_engine()
         logger.info("mediconnect_api_stopped")

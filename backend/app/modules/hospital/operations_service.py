@@ -9,6 +9,7 @@ MedicalDocument).
 from __future__ import annotations
 
 import math
+import threading
 import uuid
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time, timedelta
@@ -127,6 +128,20 @@ def _ensure_hospital_admin_context(context: HospitalContext) -> HospitalContext:
     if context.effective_role != RoleName.HOSPITAL_ADMIN:
         raise AuthorizationError("HospitalAdmin role and verified hospital context are required.")
     return context
+
+
+_STAFF_INVITE_EMAIL_LOCKS_GUARD = threading.Lock()
+_STAFF_INVITE_EMAIL_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_staff_invite_email_lock(email: str) -> threading.Lock:
+    key = email.strip().lower()
+    with _STAFF_INVITE_EMAIL_LOCKS_GUARD:
+        lock = _STAFF_INVITE_EMAIL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _STAFF_INVITE_EMAIL_LOCKS[key] = lock
+        return lock
 
 
 class HospitalOperationsService:
@@ -1326,6 +1341,15 @@ class HospitalOperationsService:
             raise AuthorizationError(
                 "HospitalAdmin may only assign HospitalAdmin or Doctor roles."
             )
+        with _get_staff_invite_email_lock(payload.email):
+            return self._invite_staff_locked(context, payload, correlation_id)
+
+    def _invite_staff_locked(
+        self,
+        context: HospitalContext,
+        payload: HospitalStaffInviteRequest,
+        correlation_id: str | None,
+    ) -> HospitalStaffInviteResponse:
         hid = context.hospital_id
         hosp = self._get_hospital(hid)
         role = self._session.execute(

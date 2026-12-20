@@ -20,7 +20,10 @@ from app.core.config import Settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.logging import get_logger
 from app.core.telemetry import SecurityEventName, emit_security_event
-from app.core.token_revocation import get_token_revocation_store
+from app.core.token_revocation import (
+    TokenRevocationUnavailableError,
+    get_token_revocation_store,
+)
 from app.integrations.entra.jwks import EntraJwksProvider
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import IdentityProvider
@@ -91,7 +94,14 @@ class TokenVerifier:
         if not token or not token.strip():
             raise AuthenticationError("Missing bearer token.")
 
-        if get_token_revocation_store().is_token_revoked(token):
+        revocation_store = get_token_revocation_store()
+        try:
+            revoked = revocation_store.is_token_revoked(token)
+        except TokenRevocationUnavailableError as exc:
+            raise AuthenticationError(
+                "Authentication service cannot verify session revocation state."
+            ) from exc
+        if revoked:
             emit_security_event(
                 SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
                 severity="HIGH",
@@ -279,10 +289,16 @@ class TokenVerifier:
         raw_iat = verified.get("iat")
         token_iat = float(raw_iat) if isinstance(raw_iat, (int, float)) else None
         revocation_store = get_token_revocation_store()
-        if (
-            (token_jti and revocation_store.is_token_revoked(token, jti=token_jti))
-            or revocation_store.is_subject_revoked(subject, issued_at=token_iat)
-        ):
+        try:
+            is_revoked = (
+                (token_jti and revocation_store.is_token_revoked(token, jti=token_jti))
+                or revocation_store.is_subject_revoked(subject, issued_at=token_iat)
+            )
+        except TokenRevocationUnavailableError as exc:
+            raise AuthenticationError(
+                "Authentication service cannot verify session revocation state."
+            ) from exc
+        if is_revoked:
             emit_security_event(
                 SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
                 severity="HIGH",

@@ -24,6 +24,7 @@ AuthMode = Literal["entra", "dev_mock"]
 EmailProviderName = Literal["none", "microsoft_graph", "azure_communication_services"]
 EmailHtmlTransport = Literal["auto", "acs", "graph_mail"]
 GraphAuthMode = Literal["managed_identity", "certificate", "client_secret"]
+TokenRevocationBackend = Literal["auto", "memory", "database", "redis"]
 
 _SAFE_DB_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 
@@ -151,6 +152,9 @@ class Settings(BaseSettings):
     rate_limit_requests_per_minute: int = Field(default=300, ge=1, le=10000)
     rate_limit_sensitive_requests_per_minute: int = Field(default=60, ge=1, le=5000)
     max_request_body_bytes: int = Field(default=2_097_152, ge=1024, le=52_428_800)
+    token_revocation_backend: TokenRevocationBackend = "auto"  # noqa: S105
+    token_revocation_fail_closed: bool = True
+    redis_url: str | None = Field(default=None, repr=False)
 
     # Email Delivery & Microsoft Graph B2B Invitations
     email_provider: EmailProviderName = "none"
@@ -228,6 +232,20 @@ class Settings(BaseSettings):
                     "Entra External ID patient issuer and audience must be configured "
                     "in staging/production."
                 )
+            if self.token_revocation_backend == "memory":  # noqa: S105
+                raise ValueError(
+                    "TOKEN_REVOCATION_BACKEND=memory is prohibited in staging/production; "
+                    "use 'database' or 'redis'."
+                )
+            if not self.token_revocation_fail_closed:
+                raise ValueError(
+                    "TOKEN_REVOCATION_FAIL_CLOSED must be true in staging/production."
+                )
+
+        if self.token_revocation_backend == "redis" and not (self.redis_url or "").strip():  # noqa: S105
+            raise ValueError(
+                "REDIS_URL must be configured when TOKEN_REVOCATION_BACKEND=redis."
+            )
 
         if (
             self.resolved_staff_issuer

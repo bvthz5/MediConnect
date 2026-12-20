@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 import uuid
 from collections import Counter
@@ -114,6 +115,18 @@ from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, HospitalStatus, IdentityProvider
 
 PENDING_INVITE_PREFIX = "pending-invite:"
+_INVITE_EMAIL_LOCKS_GUARD = threading.Lock()
+_INVITE_EMAIL_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_invite_email_lock(email: str) -> threading.Lock:
+    key = email.strip().lower()
+    with _INVITE_EMAIL_LOCKS_GUARD:
+        lock = _INVITE_EMAIL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _INVITE_EMAIL_LOCKS[key] = lock
+        return lock
 
 ROLE_CANONICAL_ORDER: dict[str, int] = {
     RoleName.SUPER_ADMIN.value: 0,
@@ -2881,6 +2894,15 @@ class PlatformService:
         correlation_id: str | None,
     ) -> PlatformHospitalAdminInviteResponse:
         _require_super_admin(principal)
+        with _get_invite_email_lock(payload.work_email):
+            return self._invite_hospital_admin_locked(principal, payload, correlation_id)
+
+    def _invite_hospital_admin_locked(
+        self,
+        principal: AuthenticatedPrincipal,
+        payload: PlatformHospitalAdminInviteRequest,
+        correlation_id: str | None,
+    ) -> PlatformHospitalAdminInviteResponse:
         hospital = self.repository.get_hospital(payload.hospital_id)
         role = self.repository.session.execute(
             select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
