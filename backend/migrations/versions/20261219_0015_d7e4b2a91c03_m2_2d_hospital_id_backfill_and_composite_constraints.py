@@ -473,6 +473,17 @@ WHERE pi.HospitalID IS NULL;
     op.execute(sa.text(offline_sql))
 
 
+def _has_any_null_hospital_id_rows(conn: sa.engine.Connection) -> bool:
+    """Return True if any of the 20 hospital-scoped tables contain rows needing backfill."""
+    for tbl in ALL_HOSPITAL_ID_TABLES:
+        count = conn.execute(
+            sa.text(f"SELECT COUNT(*) FROM dbo.[{tbl}] WHERE HospitalID IS NULL")  # noqa: S608
+        ).scalar_one()
+        if int(count) > 0:
+            return True
+    return False
+
+
 def upgrade() -> None:
     hospital_code = resolve_target_hospital_code()
 
@@ -480,10 +491,11 @@ def upgrade() -> None:
         _emit_offline_backfill_sql(hospital_code)
     else:
         conn = op.get_bind()
-        default_hospital_id = resolve_active_hospital_id(conn, hospital_code)
         assert_no_orphan_hospital_ids(conn)
         assert_parent_child_consistency(conn)
-        run_online_backfill(conn, default_hospital_id)
+        if _has_any_null_hospital_id_rows(conn):
+            default_hospital_id = resolve_active_hospital_id(conn, hospital_code)
+            run_online_backfill(conn, default_hospital_id)
         assert_no_orphans_or_nulls(conn)
         assert_parent_child_consistency(conn)
         assert_no_composite_duplicates(conn)

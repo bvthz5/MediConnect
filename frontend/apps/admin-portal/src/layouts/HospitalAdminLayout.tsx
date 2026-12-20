@@ -1,7 +1,7 @@
 import { useTenantContext } from "@mediconnect/ui";
 import { useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { useAdminAuth } from "../auth/AdminAuthContext";
+import { useAdminAuth } from "../auth/useAdminAuth";
 import { AdminRouteGuard } from "../routes/AdminRouteGuard";
 import { AdminHeader } from "./AdminHeader";
 import { HospitalAdminSidebar } from "./HospitalAdminSidebar";

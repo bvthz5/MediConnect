@@ -155,6 +155,7 @@ export function PlatformCatalogPage() {
         />
       ) : (
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
             <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
               <tr>
@@ -209,6 +210,7 @@ export function PlatformCatalogPage() {
               ))}
             </tbody>
           </table>
+          </div>
           <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
             <span>
               Page {data.page} of {data.total_pages} ({data.total} total)

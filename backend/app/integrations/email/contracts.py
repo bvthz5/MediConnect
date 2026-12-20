@@ -1,0 +1,91 @@
+"""Contracts for MediConnect Entra B2B invitations and transactional email delivery."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+GraphInvitationOutcome = Literal[
+    "invitation_created",
+    "already_redeemed",
+    "not_configured",
+    "permission_denied",
+    "throttled",
+    "delivery_failed",
+]
+
+TransactionalEmailType = Literal[
+    "appointment_confirmation",
+    "onboarding_notification",
+    "appointment_reminder",
+    "account_notification",
+    "administrative_alert",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class GraphInvitationRequest:
+    """Parameters sent to Microsoft Graph B2B Invitations API."""
+
+    invited_email: str
+    display_name: str
+    hospital_name: str
+    hospital_code: str
+    redirect_url: str
+    from_name: str = "MediConnect"
+
+
+@dataclass(frozen=True, slots=True)
+class GraphInvitationResult:
+    """Structured outcome from Microsoft Graph B2B invitation creation."""
+
+    outcome: GraphInvitationOutcome
+    graph_invitation_id: str | None = None
+    invited_user_oid: str | None = None
+    invite_redeem_url: str | None = None
+    graph_status: str | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
+    retry_after_seconds: int | None = None
+
+
+class EntraB2BInvitationProvider(Protocol):
+    """Abstraction for creating/resending Microsoft Entra B2B guest invitations."""
+
+    def send_invitation(self, request: GraphInvitationRequest) -> GraphInvitationResult:
+        """Create or resend a Microsoft Entra B2B guest invitation."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionalEmailMessage:
+    """Domain-facing transactional email payload (future appointment & alert emails)."""
+
+    email_type: TransactionalEmailType
+    recipient_email: str
+    recipient_name: str
+    subject: str
+    plain_body: str
+    html_body: str | None = None
+    hospital_id: int | None = None
+    correlation_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionalEmailReceipt:
+    """Provider acknowledgement for transactional email (accepted != inbox delivered)."""
+
+    accepted: bool
+    provider: str
+    provider_message_ref: str | None = None
+    status: Literal["accepted", "not_configured", "failed"] = "not_configured"
+    error_code: str | None = None
+    error_detail: str | None = None
+
+
+class TransactionalEmailProvider(Protocol):
+    """Optional provider abstraction for transactional MediConnect emails."""
+
+    def send_email(self, message: TransactionalEmailMessage) -> TransactionalEmailReceipt:
+        """Submit a transactional email to the configured provider."""
+        ...

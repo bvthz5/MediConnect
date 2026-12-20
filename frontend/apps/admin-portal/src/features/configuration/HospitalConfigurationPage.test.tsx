@@ -27,7 +27,7 @@ const TEST_PRINCIPAL: CurrentPrincipal = {
   ],
 };
 
-vi.mock("../../auth/AdminAuthContext", () => ({
+vi.mock("../../auth/useAdminAuth", () => ({
   useAdminAuth: () => ({
     principal: TEST_PRINCIPAL,
   }),

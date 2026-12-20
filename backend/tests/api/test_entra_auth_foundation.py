@@ -428,7 +428,8 @@ def test_provider_confusion_and_cross_provider_collision_rejected(
     resp = entra_client.get(
         "/api/v1/identity/me", headers={"Authorization": f"Bearer {cross_provider}"}
     )
-    assert resp.status_code == 401
+    assert resp.status_code == 403
+    assert resp.json()["error"] == "ACCOUNT_NOT_PROVISIONED"
     assert any(e["event_type"] == "AuthIdentityNotFound" for e in entra_repo.audit_events)
 
 
@@ -444,12 +445,11 @@ def test_unknown_inactive_and_missing_role_accounts(
         audience=PATIENT_AUDIENCE,
         subject="unknown-999",
     )
-    assert (
-        entra_client.get(
-            "/api/v1/identity/me", headers={"Authorization": f"Bearer {unknown_token}"}
-        ).status_code
-        == 401
+    unknown_resp = entra_client.get(
+        "/api/v1/identity/me", headers={"Authorization": f"Bearer {unknown_token}"}
     )
+    assert unknown_resp.status_code == 403
+    assert unknown_resp.json()["error"] == "ACCOUNT_NOT_PROVISIONED"
 
     # Disabled account -> 403
     entra_repo.users[(IdentityProvider.ENTRA_EXTERNAL_ID.value, "pat-disabled")] = (

@@ -11,11 +11,12 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import case, func, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 import app.database.models  # noqa: F401
+from app.api.v1.health import REGISTERED_MODULES
 from app.core.config import get_settings
 from app.core.exceptions import (
     AuthorizationError,
@@ -23,14 +24,31 @@ from app.core.exceptions import (
     DomainValidationError,
     NotFoundError,
 )
+from app.database.bootstrap import (
+    CANONICAL_ROLES,
+    REQUIRED_PROCEDURES,
+    REQUIRED_SCHEMAS,
+    REQUIRED_TABLES,
+    DatabaseInitializationError,
+    get_alembic_head_revision,
+)
+from app.integrations.email import (
+    EntraB2BInvitationProvider,
+    GraphInvitationRequest,
+    GraphInvitationResult,
+    MicrosoftGraphInvitationProvider,
+)
+from app.modules.appointment.models import Appointment
 from app.modules.audit.models import AuditEvent
-from app.modules.doctor.models import Doctor
+from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
 from app.modules.hospital.models import (
     Department,
     Hospital,
+    HospitalAdminInvitation,
     HospitalConfiguration,
     HospitalDoctor,
     HospitalMembership,
+    HospitalPatient,
     HospitalSpecialization,
     Specialization,
 )
@@ -40,16 +58,24 @@ from app.modules.patient.models import Patient
 from app.modules.platform.schemas import (
     AuditLogItem,
     AuditLogListResponse,
+    AuditOutcomeValue,
+    AuthProviderHealth,
+    HealthStateValue,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
+    PlatformHealthSnapshot,
     PlatformHospitalAdminInviteRequest,
     PlatformHospitalAdminInviteResponse,
     PlatformHospitalAdminListResponse,
     PlatformHospitalAdminMembershipItem,
+    PlatformHospitalConfigurationItem,
     PlatformHospitalCreateRequest,
     PlatformHospitalDepartmentItem,
+    PlatformHospitalDependencySummary,
     PlatformHospitalDetailResponse,
+    PlatformHospitalDoctorItem,
     PlatformHospitalListResponse,
+    PlatformHospitalOperationalStats,
     PlatformHospitalSpecializationItem,
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
@@ -57,35 +83,96 @@ from app.modules.platform.schemas import (
     PlatformNotificationItem,
     PlatformNotificationsResponse,
     PlatformReportsResponse,
+    PlatformRoleAssignmentItem,
     PlatformRolesResponse,
     PlatformSettingsResponse,
     PlatformSpecializationCreateRequest,
+    PlatformSpecializationHospitalUsage,
     PlatformSpecializationItem,
     PlatformSpecializationListResponse,
     PlatformSpecializationUpdateRequest,
     PlatformSystemHealthResponse,
     PlatformUserDetailResponse,
+    PlatformUserHospitalMembershipItem,
     PlatformUserListResponse,
     PlatformUserSummary,
     RoleCatalogItem,
+    SafeEnvironmentInfo,
+    SchemaVerificationStatus,
+    ServiceHealthItem,
     SortDirection,
     StatusBreakdownItem,
     TimeSeriesPoint,
 )
+from app.modules.scheduling.models import AppointmentSlot
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, IdentityProvider
 
 PENDING_INVITE_PREFIX = "pending-invite:"
 
+ROLE_CANONICAL_ORDER: dict[str, int] = {
+    RoleName.SUPER_ADMIN.value: 0,
+    RoleName.HOSPITAL_ADMIN.value: 1,
+    RoleName.DOCTOR.value: 2,
+    RoleName.PATIENT.value: 3,
+}
+
+ROLE_POLICY_DETAILS: dict[str, dict[str, Any]] = {
+    RoleName.SUPER_ADMIN.value: {
+        "scope": "Platform",
+        "identity_provider": "Microsoft Entra ID (Workforce)",
+        "mfa_required": True,
+        "portal": "Admin Portal (/platform/*)",
+        "restrictions": (
+            "Platform-scoped governance and clinical directory administration only. Blocked from "
+            "patient clinical PHI (consultation notes, prescriptions, medical documents — SDR-19). "
+            "Cannot self-assign or self-escalate roles."
+        ),
+    },
+    RoleName.HOSPITAL_ADMIN.value: {
+        "scope": "Hospital",
+        "identity_provider": "Microsoft Entra ID (Workforce)",
+        "mfa_required": True,
+        "portal": "Admin Portal (/hospital/*)",
+        "restrictions": (
+            "Strictly scoped to assigned active HospitalMembership via X-Hospital-ID. "
+            "Blocked from /platform/* and clinical notes/prescriptions (SDR-19)."
+        ),
+    },
+    RoleName.DOCTOR.value: {
+        "scope": "Hospital",
+        "identity_provider": "Microsoft Entra ID (Workforce)",
+        "mfa_required": True,
+        "portal": "Doctor Portal",
+        "restrictions": (
+            "Requires verified MFA and active hospital assignment. Restricted to assigned "
+            "clinical schedule, consultations, and prescriptions."
+        ),
+    },
+    RoleName.PATIENT.value: {
+        "scope": "Self-Service",
+        "identity_provider": "Microsoft Entra External ID (CIAM)",
+        "mfa_required": False,
+        "portal": "Patient Portal",
+        "restrictions": (
+            "Self-service ownership only (PatientID == caller). Cannot access workforce, "
+            "hospital admin, or platform administration APIs."
+        ),
+    },
+}
+
 ROLE_CATALOG_METADATA: dict[str, tuple[str, list[str]]] = {
     RoleName.SUPER_ADMIN.value: (
-        "Platform-wide governance, hospital onboarding, admin membership lifecycle, "
-        "and system audit.",
+        "Platform-wide governance, hospital onboarding, people & access lifecycle, "
+        "clinical directory administration, and platform audit.",
         [
             "platform:dashboard:read",
             "platform:hospitals:manage",
             "platform:hospital_admins:manage",
             "platform:users:manage",
+            "platform:roles:manage",
+            "platform:clinical:departments:manage",
+            "platform:clinical:doctors:manage",
             "platform:specializations:manage",
             "platform:audit:read",
             "platform:reports:read",
@@ -94,7 +181,7 @@ ROLE_CATALOG_METADATA: dict[str, tuple[str, list[str]]] = {
     ),
     RoleName.HOSPITAL_ADMIN.value: (
         "Hospital-scoped administration for departments, specializations, doctors, "
-        "slots, and local audit.",
+        "slots, configuration, and local audit.",
         [
             "hospital:dashboard:read",
             "hospital:departments:manage",
@@ -130,8 +217,34 @@ SECURITY_EVENT_PREFIXES = (
     "PlatformUser",
     "PlatformHospital",
     "PlatformAdmin",
+    "PlatformRole",
+    "PlatformDoctor",
+    "PlatformDepartment",
     "HospitalAdmin",
+    "StaffAccount",
 )
+
+DENIED_EVENT_TOKENS = (
+    "Denied",
+    "Blocked",
+    "MfaRequired",
+    "NoActiveRoles",
+    "AccountInactive",
+    "NotFound",
+    "Revoked",
+)
+
+
+def derive_audit_outcome(event_type: str) -> AuditOutcomeValue:
+    """Derive a structured audit outcome from canonical event naming without extra columns."""
+    if any(token in event_type for token in ("Failed", "Error")):
+        return "Failure"
+    if any(
+        token in event_type
+        for token in ("Denied", "MfaRequired", "NoActiveRoles", "AccountInactive", "NotFound")
+    ):
+        return "Denied"
+    return "Success"
 
 
 def _as_utc_date(value: datetime) -> date:
@@ -153,20 +266,65 @@ def _build_daily_series(timestamps: list[datetime], days: int) -> list[TimeSerie
     ]
 
 
-def _audit_to_item(event: AuditEvent) -> AuditLogItem:
-    return AuditLogItem(
-        audit_event_id=event.audit_event_id,
-        actor_user_id=event.actor_user_id,
-        event_type=event.event_type,
-        entity_name=event.entity_name,
-        entity_id=event.entity_id,
-        event_summary=event.event_summary,
-        occurred_at=event.occurred_at,
-        hospital_id=event.hospital_id,
-    )
+def enrich_audit_events(session: Session, events: list[AuditEvent]) -> list[AuditLogItem]:
+    """Convert AuditEvent ORM rows into enriched AuditLogItems with actor and hospital metadata."""
+    if not events:
+        return []
+
+    actor_ids = {e.actor_user_id for e in events if e.actor_user_id is not None}
+    hospital_ids = {e.hospital_id for e in events if e.hospital_id is not None}
+
+    actor_map: dict[int, tuple[str, str | None]] = {}
+    if actor_ids:
+        for uid, name, email in session.execute(
+            select(UserAccount.user_id, UserAccount.display_name, UserAccount.email).where(
+                UserAccount.user_id.in_(actor_ids)
+            )
+        ).all():
+            actor_map[int(uid)] = (str(name), str(email) if email else None)
+
+    hospital_map: dict[int, tuple[str, str]] = {}
+    if hospital_ids:
+        for hid, code, name in session.execute(
+            select(Hospital.hospital_id, Hospital.hospital_code, Hospital.hospital_name).where(
+                Hospital.hospital_id.in_(hospital_ids)
+            )
+        ).all():
+            hospital_map[int(hid)] = (str(code), str(name))
+
+    result: list[AuditLogItem] = []
+    for ev in events:
+        actor_info = actor_map.get(ev.actor_user_id) if ev.actor_user_id is not None else None
+        hosp_info = hospital_map.get(ev.hospital_id) if ev.hospital_id is not None else None
+        result.append(
+            AuditLogItem(
+                audit_event_id=ev.audit_event_id,
+                actor_user_id=ev.actor_user_id,
+                actor_display_name=actor_info[0] if actor_info else None,
+                actor_email=actor_info[1] if actor_info else None,
+                event_type=ev.event_type,
+                entity_name=ev.entity_name,
+                entity_id=ev.entity_id,
+                event_summary=ev.event_summary,
+                occurred_at=ev.occurred_at,
+                hospital_id=ev.hospital_id,
+                hospital_code=hosp_info[0] if hosp_info else None,
+                hospital_name=hosp_info[1] if hosp_info else None,
+                correlation_id=str(ev.correlation_id) if ev.correlation_id else None,
+                outcome=derive_audit_outcome(ev.event_type),
+            )
+        )
+    return result
 
 
-def _hospital_to_summary(row: Hospital) -> PlatformHospitalSummary:
+def _hospital_to_summary(
+    row: Hospital,
+    *,
+    active_admin_count: int = 0,
+    department_count: int = 0,
+    doctor_count: int = 0,
+    specialization_count: int = 0,
+) -> PlatformHospitalSummary:
     return PlatformHospitalSummary(
         hospital_id=row.hospital_id,
         hospital_code=row.hospital_code,
@@ -175,18 +333,80 @@ def _hospital_to_summary(row: Hospital) -> PlatformHospitalSummary:
         hospital_status=row.hospital_status,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        active_admin_count=active_admin_count,
+        department_count=department_count,
+        doctor_count=doctor_count,
+        specialization_count=specialization_count,
     )
 
 
 def _derive_membership_status(
-    user: UserAccount, membership: HospitalMembership
+    user: UserAccount,
+    membership: HospitalMembership,
+    invitation: HospitalAdminInvitation | None = None,
 ) -> tuple[str, bool]:
     linked = not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+    if invitation is not None:
+        if invitation.invitation_status == "Revoked":
+            return "Revoked", linked
+        if invitation.invitation_status == "Failed" and not linked:
+            return "Failed", linked
+        if invitation.invitation_status == "Expired" and not linked:
+            return "Expired", linked
+        if (
+            invitation.invitation_status == "Pending"
+            and invitation.expires_at is not None
+            and not linked
+        ):
+            exp = (
+                invitation.expires_at.replace(tzinfo=UTC)
+                if invitation.expires_at.tzinfo is None
+                else invitation.expires_at
+            )
+            if exp <= datetime.now(UTC):
+                return "Expired", linked
     if not linked or user.account_status == AccountStatus.PENDING.value:
         return "PendingInvitation", linked
     if membership.is_active and user.account_status == AccountStatus.ACTIVE.value:
         return "Active", linked
     return "Suspended", linked
+
+
+def _build_admin_membership_item(
+    membership: HospitalMembership,
+    hospital: Hospital,
+    user: UserAccount,
+    invitation: HospitalAdminInvitation | None = None,
+) -> PlatformHospitalAdminMembershipItem:
+    inv_status, linked = _derive_membership_status(user, membership, invitation)
+    if invitation is not None:
+        delivery_status = invitation.delivery_status
+        if inv_status == "Active" and delivery_status in ("invitation_created", "not_configured"):
+            delivery_status = "membership_active"
+    else:
+        delivery_status = "membership_active" if inv_status == "Active" else "not_configured"
+    return PlatformHospitalAdminMembershipItem(
+        membership_id=membership.membership_id,
+        hospital_id=hospital.hospital_id,
+        hospital_code=hospital.hospital_code,
+        hospital_name=hospital.hospital_name,
+        user_id=user.user_id,
+        email=user.email or "",
+        display_name=user.display_name,
+        account_status=user.account_status,
+        invitation_status=inv_status,  # type: ignore[arg-type]
+        delivery_status=delivery_status,  # type: ignore[arg-type]
+        delivery_detail=invitation.delivery_detail if invitation else None,
+        graph_invitation_id=invitation.graph_invitation_id if invitation else None,
+        expires_at=invitation.expires_at if invitation else None,
+        send_count=invitation.send_count if invitation else 0,
+        last_sent_at=invitation.last_sent_at if invitation else None,
+        redeemed_at=invitation.redeemed_at if invitation else None,
+        revoked_at=invitation.revoked_at if invitation else None,
+        identity_linked=linked,
+        is_active=bool(membership.is_active),
+        created_at=membership.created_at,
+    )
 
 
 def _require_super_admin(principal: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
@@ -213,6 +433,54 @@ class PlatformRepository:
     """SQLAlchemy repository for SuperAdmin platform governance queries."""
 
     session: Session
+
+    def _hospital_metrics_map(
+        self, hospital_ids: list[int]
+    ) -> dict[int, tuple[int, int, int, int]]:
+        if not hospital_ids:
+            return {}
+        admin_rows = self.session.execute(
+            select(HospitalMembership.hospital_id, func.count(HospitalMembership.membership_id))
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(
+                HospitalMembership.hospital_id.in_(hospital_ids),
+                HospitalMembership.is_active == True,  # noqa: E712
+                Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+            )
+            .group_by(HospitalMembership.hospital_id)
+        ).all()
+        dept_rows = self.session.execute(
+            select(Department.hospital_id, func.count(Department.department_id))
+            .where(Department.hospital_id.in_(hospital_ids))
+            .group_by(Department.hospital_id)
+        ).all()
+        doc_rows = self.session.execute(
+            select(HospitalDoctor.hospital_id, func.count(HospitalDoctor.hospital_doctor_id))
+            .where(HospitalDoctor.hospital_id.in_(hospital_ids))
+            .group_by(HospitalDoctor.hospital_id)
+        ).all()
+        spec_rows = self.session.execute(
+            select(
+                HospitalSpecialization.hospital_id,
+                func.count(HospitalSpecialization.hospital_specialization_id),
+            )
+            .where(HospitalSpecialization.hospital_id.in_(hospital_ids))
+            .group_by(HospitalSpecialization.hospital_id)
+        ).all()
+
+        admins = {int(h): int(c) for h, c in admin_rows}
+        depts = {int(h): int(c) for h, c in dept_rows}
+        docs = {int(h): int(c) for h, c in doc_rows}
+        specs = {int(h): int(c) for h, c in spec_rows}
+        return {
+            hid: (
+                admins.get(hid, 0),
+                depts.get(hid, 0),
+                docs.get(hid, 0),
+                specs.get(hid, 0),
+            )
+            for hid in hospital_ids
+        }
 
     def get_dashboard_counts(self, *, days: int = 30) -> PlatformDashboardResponse:
         h_row = self.session.execute(
@@ -244,9 +512,11 @@ class PlatformRepository:
             self.session.execute(
                 select(func.count(func.distinct(UserRole.user_id)))
                 .join(Role, Role.role_id == UserRole.role_id)
+                .join(UserAccount, UserAccount.user_id == UserRole.user_id)
                 .where(
                     Role.role_name == RoleName.SUPER_ADMIN.value,
                     UserRole.is_active == True,  # noqa: E712
+                    UserAccount.account_status == AccountStatus.ACTIVE.value,
                 )
             ).scalar_one()
         )
@@ -264,13 +534,43 @@ class PlatformRepository:
             self.session.execute(
                 select(func.count(HospitalMembership.membership_id))
                 .join(Role, Role.role_id == HospitalMembership.role_id)
+                .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
                 .where(
                     Role.role_name == RoleName.HOSPITAL_ADMIN.value,
                     HospitalMembership.is_active == True,  # noqa: E712
+                    UserAccount.account_status == AccountStatus.ACTIVE.value,
                 )
             ).scalar_one()
         )
-        doctor_count = int(self.session.execute(select(func.count(Doctor.doctor_id))).scalar_one())
+        pending_admin_invitations = int(
+            self.session.execute(
+                select(func.count(HospitalMembership.membership_id))
+                .join(Role, Role.role_id == HospitalMembership.role_id)
+                .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+                .where(
+                    Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                    UserAccount.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+                    | (UserAccount.account_status == AccountStatus.PENDING.value),
+                )
+            ).scalar_one()
+        )
+        doc_row = self.session.execute(
+            select(
+                func.count(Doctor.doctor_id),
+                func.coalesce(
+                    func.sum(case((Doctor.doctor_status == "Active", 1), else_=0)), 0
+                ),
+            )
+        ).one()
+        dept_row = self.session.execute(
+            select(
+                func.count(Department.department_id),
+                func.coalesce(
+                    func.sum(case((Department.is_active == True, 1), else_=0)),  # noqa: E712
+                    0,
+                ),
+            )
+        ).one()
         patient_count = int(
             self.session.execute(select(func.count(Patient.patient_id))).scalar_one()
         )
@@ -297,14 +597,16 @@ class PlatformRepository:
             self.session.execute(
                 select(Hospital)
                 .order_by(Hospital.created_at.desc(), Hospital.hospital_id.desc())
-                .limit(5)
+                .limit(6)
             ).scalars()
         )
+        metrics_map = self._hospital_metrics_map([h.hospital_id for h in recent_hospitals])
+
         recent_audits = list(
             self.session.execute(
                 select(AuditEvent)
                 .order_by(AuditEvent.occurred_at.desc(), AuditEvent.audit_event_id.desc())
-                .limit(8)
+                .limit(10)
             ).scalars()
         )
         security_events = [
@@ -312,10 +614,35 @@ class PlatformRepository:
             for e in self.session.execute(
                 select(AuditEvent)
                 .order_by(AuditEvent.occurred_at.desc(), AuditEvent.audit_event_id.desc())
-                .limit(40)
+                .limit(50)
             ).scalars()
             if e.event_type.startswith(SECURITY_EVENT_PREFIXES)
-        ][:5]
+        ][:6]
+
+        # Lightweight live operational health snapshot
+        settings = get_settings()
+        db_latency_ms: float | None = None
+        db_ok = True
+        started = time.perf_counter()
+        try:
+            self.session.execute(text("SELECT 1"))
+            db_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        except Exception:
+            db_ok = False
+        email_configured = (
+            settings.is_graph_invitation_configured or settings.is_acs_email_configured
+        )
+        health_snapshot = PlatformHealthSnapshot(
+            overall_status="healthy" if db_ok else "unavailable",
+            api_status="healthy" if db_ok else "degraded",
+            database_status="healthy" if db_ok else "unavailable",
+            database_latency_ms=db_latency_ms,
+            auth_mode=settings.auth_mode,
+            mfa_enforced=True,
+            db_rls_enabled=settings.db_rls_enabled,
+            email_delivery_status="configured" if email_configured else "not_configured",
+            checked_at_utc=datetime.now(UTC),
+        )
 
         total_h = int(h_row[0] or 0)
         active_h = int(h_row[1] or 0)
@@ -334,7 +661,11 @@ class PlatformRepository:
             super_admin_count=super_admin_count,
             hospital_admin_count=admin_count,
             active_hospital_memberships=active_memberships_count,
-            total_doctors=doctor_count,
+            pending_admin_invitations=pending_admin_invitations,
+            total_doctors=int(doc_row[0] or 0),
+            active_doctors=int(doc_row[1] or 0),
+            total_departments=int(dept_row[0] or 0),
+            active_departments=int(dept_row[1] or 0),
             total_patients=patient_count,
             global_specializations_count=spec_count,
             recent_audit_events_count=audit_count,
@@ -346,9 +677,19 @@ class PlatformRepository:
             ],
             hospital_growth=_build_daily_series(hospital_dates, days),
             user_registrations=_build_daily_series(user_dates, days),
-            recent_hospitals=[_hospital_to_summary(h) for h in recent_hospitals],
-            recent_audit_events=[_audit_to_item(e) for e in recent_audits],
-            recent_security_events=[_audit_to_item(e) for e in security_events],
+            recent_hospitals=[
+                _hospital_to_summary(
+                    h,
+                    active_admin_count=metrics_map.get(h.hospital_id, (0, 0, 0, 0))[0],
+                    department_count=metrics_map.get(h.hospital_id, (0, 0, 0, 0))[1],
+                    doctor_count=metrics_map.get(h.hospital_id, (0, 0, 0, 0))[2],
+                    specialization_count=metrics_map.get(h.hospital_id, (0, 0, 0, 0))[3],
+                )
+                for h in recent_hospitals
+            ],
+            recent_audit_events=enrich_audit_events(self.session, recent_audits),
+            recent_security_events=enrich_audit_events(self.session, security_events),
+            operational_health=health_snapshot,
         )
 
     def list_hospitals(
@@ -362,7 +703,7 @@ class PlatformRepository:
         date_to: datetime | None = None,
         page: int = 1,
         page_size: int = 20,
-    ) -> tuple[list[Hospital], int]:
+    ) -> tuple[list[PlatformHospitalSummary], int]:
         filters: list[ColumnElement[bool]] = []
         if search:
             term = search.strip().lower()
@@ -394,16 +735,30 @@ class PlatformRepository:
                 select(func.count(Hospital.hospital_id)).where(*filters)
             ).scalar_one()
         )
+        order_clauses = [order_expr]
+        if sort_col is not Hospital.hospital_id:
+            order_clauses.append(Hospital.hospital_id.asc())
         rows = list(
             self.session.execute(
                 select(Hospital)
                 .where(*filters)
-                .order_by(order_expr, Hospital.hospital_id.asc())
+                .order_by(*order_clauses)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             ).scalars()
         )
-        return rows, total
+        metrics_map = self._hospital_metrics_map([r.hospital_id for r in rows])
+        summaries = [
+            _hospital_to_summary(
+                r,
+                active_admin_count=metrics_map.get(r.hospital_id, (0, 0, 0, 0))[0],
+                department_count=metrics_map.get(r.hospital_id, (0, 0, 0, 0))[1],
+                doctor_count=metrics_map.get(r.hospital_id, (0, 0, 0, 0))[2],
+                specialization_count=metrics_map.get(r.hospital_id, (0, 0, 0, 0))[3],
+            )
+            for r in rows
+        ]
+        return summaries, total
 
     def get_hospital(self, hospital_id: int) -> Hospital:
         row = self.session.execute(
@@ -414,47 +769,30 @@ class PlatformRepository:
         return row
 
     def get_hospital_counts(self, hospital_id: int) -> tuple[int, int, int, int]:
-        admin_count = int(
-            self.session.execute(
-                select(func.count(HospitalMembership.membership_id))
-                .join(Role, Role.role_id == HospitalMembership.role_id)
-                .where(
-                    HospitalMembership.hospital_id == hospital_id,
-                    HospitalMembership.is_active == True,  # noqa: E712
-                    Role.role_name == RoleName.HOSPITAL_ADMIN.value,
-                )
-            ).scalar_one()
-        )
-        dept_count = int(
-            self.session.execute(
-                select(func.count(Department.department_id)).where(
-                    Department.hospital_id == hospital_id
-                )
-            ).scalar_one()
-        )
-        spec_count = int(
-            self.session.execute(
-                select(func.count(HospitalSpecialization.hospital_specialization_id)).where(
-                    HospitalSpecialization.hospital_id == hospital_id
-                )
-            ).scalar_one()
-        )
-        doctor_count = int(
-            self.session.execute(
-                select(func.count(HospitalDoctor.hospital_doctor_id)).where(
-                    HospitalDoctor.hospital_id == hospital_id
-                )
-            ).scalar_one()
-        )
-        return admin_count, dept_count, spec_count, doctor_count
+        metrics = self._hospital_metrics_map([hospital_id])
+        return metrics.get(hospital_id, (0, 0, 0, 0))
 
-    def get_hospital_configuration_summary(self, hospital_id: int) -> dict[str, str]:
-        rows = self.session.execute(
-            select(HospitalConfiguration.config_key, HospitalConfiguration.config_value)
-            .where(HospitalConfiguration.hospital_id == hospital_id)
-            .order_by(HospitalConfiguration.config_key.asc())
-        ).all()
-        return {str(key): str(val) for key, val in rows}
+    def get_hospital_configuration_items(
+        self, hospital_id: int
+    ) -> tuple[dict[str, str], list[PlatformHospitalConfigurationItem]]:
+        rows = list(
+            self.session.execute(
+                select(HospitalConfiguration)
+                .where(HospitalConfiguration.hospital_id == hospital_id)
+                .order_by(HospitalConfiguration.config_key.asc())
+            ).scalars()
+        )
+        summary = {str(r.config_key): str(r.config_value) for r in rows}
+        items = [
+            PlatformHospitalConfigurationItem(
+                config_key=str(r.config_key),
+                config_value=str(r.config_value),
+                description=r.description,
+                updated_at=r.updated_at,
+            )
+            for r in rows
+        ]
+        return summary, items
 
     def list_hospital_departments(self, hospital_id: int) -> list[PlatformHospitalDepartmentItem]:
         rows = list(
@@ -464,12 +802,29 @@ class PlatformRepository:
                 .order_by(Department.department_name.asc())
             ).scalars()
         )
+        if not rows:
+            return []
+        dept_ids = [d.department_id for d in rows]
+        doc_counts: dict[int, int] = {}
+        try:
+            count_rows = self.session.execute(
+                select(DoctorDepartment.department_id, func.count(DoctorDepartment.doctor_id))
+                .where(
+                    DoctorDepartment.hospital_id == hospital_id,
+                    DoctorDepartment.department_id.in_(dept_ids),
+                )
+                .group_by(DoctorDepartment.department_id)
+            ).all()
+            doc_counts = {int(did): int(cnt) for did, cnt in count_rows}
+        except SQLAlchemyError:
+            doc_counts = {}
         return [
             PlatformHospitalDepartmentItem(
                 department_id=d.department_id,
                 department_name=d.department_name,
                 description=d.description,
                 is_active=bool(d.is_active),
+                doctor_count=doc_counts.get(d.department_id, 0),
             )
             for d in rows
         ]
@@ -482,6 +837,7 @@ class PlatformRepository:
                 Specialization.specialization_id,
                 Specialization.specialization_name,
                 HospitalSpecialization.is_active,
+                Specialization.is_active,
             )
             .join(
                 HospitalSpecialization,
@@ -495,9 +851,220 @@ class PlatformRepository:
                 specialization_id=int(spec_id),
                 specialization_name=str(spec_name),
                 is_active=bool(is_active),
+                global_is_active=bool(global_active),
             )
-            for spec_id, spec_name, is_active in rows
+            for spec_id, spec_name, is_active, global_active in rows
         ]
+
+    def list_hospital_doctors(self, hospital_id: int) -> list[PlatformHospitalDoctorItem]:
+        rows = self.session.execute(
+            select(HospitalDoctor, Doctor, UserAccount)
+            .join(Doctor, Doctor.doctor_id == HospitalDoctor.doctor_id)
+            .join(UserAccount, UserAccount.user_id == Doctor.user_id)
+            .where(HospitalDoctor.hospital_id == hospital_id)
+            .order_by(Doctor.last_name.asc(), Doctor.first_name.asc())
+        ).all()
+        if not rows:
+            return []
+
+        doc_ids = [d.doctor_id for _hd, d, _u in rows]
+        user_ids = [u.user_id for _hd, _d, u in rows]
+
+        membership_rows = self.session.execute(
+            select(HospitalMembership.user_id, HospitalMembership.is_active)
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(
+                HospitalMembership.hospital_id == hospital_id,
+                HospitalMembership.user_id.in_(user_ids),
+                Role.role_name == RoleName.DOCTOR.value,
+            )
+        ).all()
+        membership_map = {int(uid): bool(active) for uid, active in membership_rows}
+
+        dept_map: dict[int, list[str]] = {did: [] for did in doc_ids}
+        try:
+            for did, dname in self.session.execute(
+                select(DoctorDepartment.doctor_id, Department.department_name)
+                .join(Department, Department.department_id == DoctorDepartment.department_id)
+                .where(
+                    DoctorDepartment.hospital_id == hospital_id,
+                    DoctorDepartment.doctor_id.in_(doc_ids),
+                )
+                .order_by(Department.department_name.asc())
+            ).all():
+                dept_map[int(did)].append(str(dname))
+        except SQLAlchemyError:
+            pass
+
+        spec_map: dict[int, list[str]] = {did: [] for did in doc_ids}
+        try:
+            for did, sname in self.session.execute(
+                select(DoctorSpecialization.doctor_id, Specialization.specialization_name)
+                .join(
+                    Specialization,
+                    Specialization.specialization_id == DoctorSpecialization.specialization_id,
+                )
+                .where(DoctorSpecialization.doctor_id.in_(doc_ids))
+                .order_by(Specialization.specialization_name.asc())
+            ).all():
+                spec_map[int(did)].append(str(sname))
+        except SQLAlchemyError:
+            pass
+
+        return [
+            PlatformHospitalDoctorItem(
+                doctor_id=d.doctor_id,
+                user_id=u.user_id,
+                first_name=d.first_name,
+                last_name=d.last_name,
+                display_name=u.display_name,
+                email=u.email or "",
+                professional_registration_no=d.professional_registration_no,
+                doctor_status=hd.doctor_status,
+                global_doctor_status=d.doctor_status,
+                account_status=u.account_status,
+                is_online_enabled=bool(hd.is_online_enabled),
+                membership_active=membership_map.get(u.user_id, False),
+                joined_at=hd.joined_at,
+                departments=dept_map.get(d.doctor_id, []),
+                specializations=spec_map.get(d.doctor_id, []),
+            )
+            for hd, d, u in rows
+        ]
+
+    def get_hospital_operational_stats_and_dependencies(
+        self,
+        hospital_id: int,
+        *,
+        admins: list[PlatformHospitalAdminMembershipItem],
+        departments: list[PlatformHospitalDepartmentItem],
+        doctors: list[PlatformHospitalDoctorItem],
+        specializations: list[PlatformHospitalSpecializationItem],
+    ) -> tuple[PlatformHospitalOperationalStats, PlatformHospitalDependencySummary]:
+        active_admins = sum(1 for a in admins if a.invitation_status == "Active")
+        pending_admins = sum(1 for a in admins if a.invitation_status == "PendingInvitation")
+        active_depts = sum(1 for d in departments if d.is_active)
+        inactive_depts = len(departments) - active_depts
+        active_docs = sum(1 for d in doctors if d.doctor_status == "Active")
+        pending_docs = sum(1 for d in doctors if d.doctor_status == "Pending")
+        inactive_docs = sum(1 for d in doctors if d.doctor_status == "Inactive")
+        active_specs = sum(1 for s in specializations if s.is_active)
+
+        enrolled_patients = 0
+        total_appointments = 0
+        upcoming_appointments = 0
+        available_slots = 0
+        reserved_slots = 0
+
+        try:
+            enrolled_patients = int(
+                self.session.execute(
+                    select(func.count(HospitalPatient.hospital_patient_id)).where(
+                        HospitalPatient.hospital_id == hospital_id
+                    )
+                ).scalar_one()
+            )
+        except SQLAlchemyError:
+            enrolled_patients = 0
+
+        try:
+            appt_row = self.session.execute(
+                select(
+                    func.count(Appointment.appointment_id),
+                    func.coalesce(
+                        func.sum(case((Appointment.appointment_status == "Booked", 1), else_=0)), 0
+                    ),
+                ).where(Appointment.hospital_id == hospital_id)
+            ).one()
+            total_appointments = int(appt_row[0] or 0)
+            upcoming_appointments = int(appt_row[1] or 0)
+        except SQLAlchemyError:
+            total_appointments = 0
+            upcoming_appointments = 0
+
+        try:
+            slot_row = self.session.execute(
+                select(
+                    func.coalesce(
+                        func.sum(case((AppointmentSlot.slot_status == "Available", 1), else_=0)), 0
+                    ),
+                    func.coalesce(
+                        func.sum(case((AppointmentSlot.slot_status == "Reserved", 1), else_=0)), 0
+                    ),
+                ).where(AppointmentSlot.hospital_id == hospital_id)
+            ).one()
+            available_slots = int(slot_row[0] or 0)
+            reserved_slots = int(slot_row[1] or 0)
+        except SQLAlchemyError:
+            available_slots = 0
+            reserved_slots = 0
+
+        total_memberships = int(
+            self.session.execute(
+                select(func.count(HospitalMembership.membership_id)).where(
+                    HospitalMembership.hospital_id == hospital_id
+                )
+            ).scalar_one()
+        )
+        audit_events_count = int(
+            self.session.execute(
+                select(func.count(AuditEvent.audit_event_id)).where(
+                    AuditEvent.hospital_id == hospital_id
+                )
+            ).scalar_one()
+        )
+
+        blockers: list[str] = []
+        if len(departments) > 0:
+            blockers.append(f"{len(departments)} department(s)")
+        if len(doctors) > 0:
+            blockers.append(f"{len(doctors)} doctor affiliation(s)")
+        if total_memberships > 0:
+            blockers.append(f"{total_memberships} hospital membership(s)")
+        if enrolled_patients > 0:
+            blockers.append(f"{enrolled_patients} enrolled patient(s)")
+        if total_appointments > 0:
+            blockers.append(f"{total_appointments} appointment(s)")
+        if audit_events_count > 0:
+            blockers.append(f"{audit_events_count} immutable audit record(s)")
+
+        can_delete = len(blockers) == 0
+        reason = (
+            None
+            if can_delete
+            else (
+                "Hospital has dependent records ("
+                + ", ".join(blockers)
+                + "). Use Suspend or Deactivate lifecycle actions instead of deletion."
+            )
+        )
+
+        stats = PlatformHospitalOperationalStats(
+            active_admins=active_admins,
+            pending_admins=pending_admins,
+            active_departments=active_depts,
+            inactive_departments=inactive_depts,
+            active_doctors=active_docs,
+            pending_doctors=pending_docs,
+            inactive_doctors=inactive_docs,
+            active_specializations=active_specs,
+            enrolled_patients=enrolled_patients,
+            total_appointments=total_appointments,
+            upcoming_appointments=upcoming_appointments,
+            available_slots=available_slots,
+            reserved_slots=reserved_slots,
+        )
+        deps = PlatformHospitalDependencySummary(
+            can_delete=can_delete,
+            departments=len(departments),
+            doctors=len(doctors),
+            memberships=total_memberships,
+            patients=enrolled_patients,
+            appointments=total_appointments,
+            audit_events=audit_events_count,
+            reason=reason,
+        )
+        return stats, deps
 
     def list_users(
         self,
@@ -507,18 +1074,40 @@ class PlatformRepository:
         account_status: str | None = None,
         identity_provider: str | None = None,
         hospital_id: int | None = None,
+        identity_linked: bool | None = None,
         sort_by: str = "user_id",
         sort_dir: SortDirection = "asc",
         page: int = 1,
         page_size: int = 20,
-    ) -> tuple[list[tuple[UserAccount, list[str]]], int]:
+    ) -> tuple[list[PlatformUserSummary], int]:
         filters: list[ColumnElement[bool]] = []
         if search:
             term = search.strip().lower()
             if term:
+                role_match_subq = (
+                    select(UserRole.user_id)
+                    .join(Role, Role.role_id == UserRole.role_id)
+                    .where(
+                        UserRole.is_active == True,  # noqa: E712
+                        func.lower(Role.role_name).contains(term, autoescape=True),
+                    )
+                )
+                hosp_match_subq = (
+                    select(HospitalMembership.user_id)
+                    .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+                    .where(
+                        func.lower(Hospital.hospital_name).contains(term, autoescape=True)
+                        | func.lower(Hospital.hospital_code).contains(term, autoescape=True)
+                    )
+                )
                 filters.append(
-                    func.lower(UserAccount.email).contains(term, autoescape=True)
+                    func.lower(func.coalesce(UserAccount.email, "")).contains(
+                        term, autoescape=True
+                    )
                     | func.lower(UserAccount.display_name).contains(term, autoescape=True)
+                    | func.lower(UserAccount.external_subject_id).contains(term, autoescape=True)
+                    | UserAccount.user_id.in_(role_match_subq)
+                    | UserAccount.user_id.in_(hosp_match_subq)
                 )
         if role:
             role_subq = (
@@ -536,6 +1125,10 @@ class PlatformRepository:
                 HospitalMembership.hospital_id == hospital_id
             )
             filters.append(UserAccount.user_id.in_(hosp_subq))
+        if identity_linked is True:
+            filters.append(~UserAccount.external_subject_id.startswith(PENDING_INVITE_PREFIX))
+        elif identity_linked is False:
+            filters.append(UserAccount.external_subject_id.startswith(PENDING_INVITE_PREFIX))
 
         sort_column_map: dict[str, Any] = {
             "user_id": UserAccount.user_id,
@@ -552,11 +1145,14 @@ class PlatformRepository:
                 select(func.count(UserAccount.user_id)).where(*filters)
             ).scalar_one()
         )
+        order_clauses = [order_expr]
+        if sort_col is not UserAccount.user_id:
+            order_clauses.append(UserAccount.user_id.asc())
         users = list(
             self.session.execute(
                 select(UserAccount)
                 .where(*filters)
-                .order_by(order_expr, UserAccount.user_id.asc())
+                .order_by(*order_clauses)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             ).scalars()
@@ -572,9 +1168,59 @@ class PlatformRepository:
         ).all()
         role_map: dict[int, list[str]] = {uid: [] for uid in user_ids}
         for uid, role_name in role_rows:
-            role_map[uid].append(str(role_name))
+            role_map[int(uid)].append(str(role_name))
 
-        return [(u, sorted(role_map.get(u.user_id, []))) for u in users], total
+        hosp_count_rows = self.session.execute(
+            select(
+                HospitalMembership.user_id,
+                func.count(func.distinct(HospitalMembership.hospital_id)),
+            )
+            .where(HospitalMembership.user_id.in_(user_ids))
+            .group_by(HospitalMembership.user_id)
+        ).all()
+        hosp_count_map = {int(uid): int(cnt) for uid, cnt in hosp_count_rows}
+
+        doc_user_ids = {
+            int(uid)
+            for uid in self.session.execute(
+                select(Doctor.user_id).where(Doctor.user_id.in_(user_ids))
+            ).scalars()
+        }
+        pat_user_ids = {
+            int(uid)
+            for uid in self.session.execute(
+                select(Patient.user_id).where(Patient.user_id.in_(user_ids))
+            ).scalars()
+        }
+        last_activity_rows = self.session.execute(
+            select(AuditEvent.actor_user_id, func.max(AuditEvent.occurred_at))
+            .where(AuditEvent.actor_user_id.in_(user_ids))
+            .group_by(AuditEvent.actor_user_id)
+        ).all()
+        last_activity_map = {int(uid): ts for uid, ts in last_activity_rows if uid is not None}
+
+        items = [
+            PlatformUserSummary(
+                user_id=u.user_id,
+                email=u.email or "",
+                display_name=u.display_name,
+                identity_provider=u.identity_provider,
+                external_subject_id=u.external_subject_id,
+                account_status=u.account_status,
+                identity_linked=not u.external_subject_id.startswith(PENDING_INVITE_PREFIX),
+                is_active=u.account_status == AccountStatus.ACTIVE.value,
+                roles=sorted(
+                    role_map.get(u.user_id, []), key=lambda r: ROLE_CANONICAL_ORDER.get(r, 99)
+                ),
+                hospital_count=hosp_count_map.get(u.user_id, 0),
+                has_doctor_profile=u.user_id in doc_user_ids,
+                has_patient_profile=u.user_id in pat_user_ids,
+                last_activity_at=last_activity_map.get(u.user_id),
+                created_at=u.created_at,
+            )
+            for u in users
+        ]
+        return items, total
 
     def get_user_with_roles(self, user_id: int) -> tuple[UserAccount, list[str]]:
         user = self.session.execute(
@@ -590,7 +1236,46 @@ class PlatformRepository:
                 .order_by(Role.role_name.asc())
             ).scalars()
         )
-        return user, [str(r) for r in role_names]
+        return user, sorted(
+            [str(r) for r in role_names], key=lambda r: ROLE_CANONICAL_ORDER.get(r, 99)
+        )
+
+    def list_all_user_memberships(self, user_id: int) -> list[PlatformUserHospitalMembershipItem]:
+        rows = self.session.execute(
+            select(HospitalMembership, Hospital, Role)
+            .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(HospitalMembership.user_id == user_id)
+            .order_by(Hospital.hospital_name.asc(), Role.role_name.asc())
+        ).all()
+        return [
+            PlatformUserHospitalMembershipItem(
+                membership_id=m.membership_id,
+                hospital_id=h.hospital_id,
+                hospital_code=h.hospital_code,
+                hospital_name=h.hospital_name,
+                hospital_status=h.hospital_status,
+                role_name=r.role_name,
+                is_active=bool(m.is_active),
+                created_at=m.created_at,
+            )
+            for m, h, r in rows
+        ]
+
+    def count_other_active_super_admins(self, exclude_user_id: int) -> int:
+        return int(
+            self.session.execute(
+                select(func.count(func.distinct(UserRole.user_id)))
+                .join(Role, Role.role_id == UserRole.role_id)
+                .join(UserAccount, UserAccount.user_id == UserRole.user_id)
+                .where(
+                    Role.role_name == RoleName.SUPER_ADMIN.value,
+                    UserRole.is_active == True,  # noqa: E712
+                    UserAccount.account_status == AccountStatus.ACTIVE.value,
+                    UserAccount.user_id != exclude_user_id,
+                )
+            ).scalar_one()
+        )
 
     def list_hospital_admin_memberships(
         self,
@@ -638,9 +1323,12 @@ class PlatformRepository:
             term = search.strip().lower()
             if term:
                 filters.append(
-                    func.lower(UserAccount.email).contains(term, autoescape=True)
+                    func.lower(func.coalesce(UserAccount.email, "")).contains(
+                        term, autoescape=True
+                    )
                     | func.lower(UserAccount.display_name).contains(term, autoescape=True)
                     | func.lower(Hospital.hospital_name).contains(term, autoescape=True)
+                    | func.lower(Hospital.hospital_code).contains(term, autoescape=True)
                 )
 
         sort_column_map: dict[str, Any] = {
@@ -668,31 +1356,30 @@ class PlatformRepository:
                 .where(*filters)
             ).scalar_one()
         )
+        order_clauses = [order_expr]
+        if sort_col is not UserAccount.display_name:
+            order_clauses.append(UserAccount.display_name.asc())
         rows = self.session.execute(
-            base_stmt.order_by(order_expr, UserAccount.display_name.asc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
+            base_stmt.order_by(*order_clauses).offset((page - 1) * page_size).limit(page_size)
         ).all()
 
-        items: list[PlatformHospitalAdminMembershipItem] = []
-        for m, h, u in rows:
-            inv_status, linked = _derive_membership_status(u, m)
-            items.append(
-                PlatformHospitalAdminMembershipItem(
-                    membership_id=m.membership_id,
-                    hospital_id=h.hospital_id,
-                    hospital_code=h.hospital_code,
-                    hospital_name=h.hospital_name,
-                    user_id=u.user_id,
-                    email=u.email or "",
-                    display_name=u.display_name,
-                    account_status=u.account_status,
-                    invitation_status=inv_status,  # type: ignore[arg-type]
-                    identity_linked=linked,
-                    is_active=bool(m.is_active),
-                    created_at=m.created_at,
-                )
+        membership_ids = [m.membership_id for m, _h, _u in rows]
+        inv_map: dict[int, HospitalAdminInvitation] = {}
+        if membership_ids:
+            inv_rows = list(
+                self.session.execute(
+                    select(HospitalAdminInvitation)
+                    .where(HospitalAdminInvitation.membership_id.in_(membership_ids))
+                    .order_by(HospitalAdminInvitation.invitation_id.desc())
+                ).scalars()
             )
+            for inv in inv_rows:
+                inv_map.setdefault(inv.membership_id, inv)
+
+        items: list[PlatformHospitalAdminMembershipItem] = [
+            _build_admin_membership_item(m, h, u, inv_map.get(m.membership_id))
+            for m, h, u in rows
+        ]
         return items, total
 
     def list_global_specializations(
@@ -704,7 +1391,7 @@ class PlatformRepository:
         sort_dir: SortDirection = "asc",
         page: int = 1,
         page_size: int = 20,
-    ) -> tuple[list[tuple[Specialization, int]], int]:
+    ) -> tuple[list[PlatformSpecializationItem], int]:
         filters: list[ColumnElement[bool]] = []
         if search:
             term = search.strip().lower()
@@ -728,11 +1415,14 @@ class PlatformRepository:
                 select(func.count(Specialization.specialization_id)).where(*filters)
             ).scalar_one()
         )
+        order_clauses = [order_expr]
+        if sort_col is not Specialization.specialization_id:
+            order_clauses.append(Specialization.specialization_id.asc())
         rows = list(
             self.session.execute(
                 select(Specialization)
                 .where(*filters)
-                .order_by(order_expr, Specialization.specialization_id.asc())
+                .order_by(*order_clauses)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             ).scalars()
@@ -743,13 +1433,57 @@ class PlatformRepository:
         usage_rows = self.session.execute(
             select(
                 HospitalSpecialization.specialization_id,
-                func.count(func.distinct(HospitalSpecialization.hospital_id)),
+                Hospital.hospital_id,
+                Hospital.hospital_code,
+                Hospital.hospital_name,
+                HospitalSpecialization.is_active,
             )
+            .join(Hospital, Hospital.hospital_id == HospitalSpecialization.hospital_id)
             .where(HospitalSpecialization.specialization_id.in_(spec_ids))
-            .group_by(HospitalSpecialization.specialization_id)
+            .order_by(Hospital.hospital_name.asc())
         ).all()
-        usage_map = {int(sid): int(cnt) for sid, cnt in usage_rows}
-        return [(s, usage_map.get(s.specialization_id, 0)) for s in rows], total
+        usage_map: dict[int, list[PlatformSpecializationHospitalUsage]] = {
+            sid: [] for sid in spec_ids
+        }
+        for sid, hid, hcode, hname, hactive in usage_rows:
+            usage_map[int(sid)].append(
+                PlatformSpecializationHospitalUsage(
+                    hospital_id=int(hid),
+                    hospital_code=str(hcode),
+                    hospital_name=str(hname),
+                    is_active=bool(hactive),
+                )
+            )
+
+        doc_count_map: dict[int, int] = {}
+        try:
+            doc_rows = self.session.execute(
+                select(
+                    DoctorSpecialization.specialization_id,
+                    func.count(func.distinct(DoctorSpecialization.doctor_id)),
+                )
+                .where(DoctorSpecialization.specialization_id.in_(spec_ids))
+                .group_by(DoctorSpecialization.specialization_id)
+            ).all()
+            doc_count_map = {int(sid): int(cnt) for sid, cnt in doc_rows}
+        except SQLAlchemyError:
+            doc_count_map = {}
+
+        items: list[PlatformSpecializationItem] = []
+        for s in rows:
+            hospitals = usage_map.get(s.specialization_id, [])
+            items.append(
+                PlatformSpecializationItem(
+                    specialization_id=s.specialization_id,
+                    specialization_name=s.specialization_name,
+                    is_active=bool(s.is_active),
+                    hospital_count=len(hospitals),
+                    active_hospital_count=sum(1 for h in hospitals if h.is_active),
+                    doctor_count=doc_count_map.get(s.specialization_id, 0),
+                    hospitals=hospitals,
+                )
+            )
+        return items, total
 
     def list_audit_logs(
         self,
@@ -758,13 +1492,14 @@ class PlatformRepository:
         actor_user_id: int | None = None,
         event_type: str | None = None,
         entity_name: str | None = None,
+        outcome: AuditOutcomeValue | None = None,
         search: str | None = None,
         date_from: datetime | None = None,
         date_to: datetime | None = None,
         sort_dir: SortDirection = "desc",
         page: int = 1,
         page_size: int = 20,
-    ) -> tuple[list[AuditEvent], int]:
+    ) -> tuple[list[AuditEvent], int, list[str], list[str]]:
         filters: list[ColumnElement[bool]] = []
         if hospital_id is not None:
             filters.append(AuditEvent.hospital_id == hospital_id)
@@ -774,6 +1509,29 @@ class PlatformRepository:
             filters.append(AuditEvent.event_type == event_type.strip())
         if entity_name:
             filters.append(AuditEvent.entity_name == entity_name.strip())
+        if outcome == "Failure":
+            filters.append(
+                AuditEvent.event_type.contains("Failed", autoescape=True)
+                | AuditEvent.event_type.contains("Error", autoescape=True)
+            )
+        elif outcome == "Denied":
+            filters.append(
+                AuditEvent.event_type.contains("Denied", autoescape=True)
+                | AuditEvent.event_type.contains("MfaRequired", autoescape=True)
+                | AuditEvent.event_type.contains("NoActiveRoles", autoescape=True)
+                | AuditEvent.event_type.contains("AccountInactive", autoescape=True)
+                | AuditEvent.event_type.contains("NotFound", autoescape=True)
+            )
+        elif outcome == "Success":
+            filters.append(
+                ~AuditEvent.event_type.contains("Failed", autoescape=True)
+                & ~AuditEvent.event_type.contains("Error", autoescape=True)
+                & ~AuditEvent.event_type.contains("Denied", autoescape=True)
+                & ~AuditEvent.event_type.contains("MfaRequired", autoescape=True)
+                & ~AuditEvent.event_type.contains("NoActiveRoles", autoescape=True)
+                & ~AuditEvent.event_type.contains("AccountInactive", autoescape=True)
+                & ~AuditEvent.event_type.contains("NotFound", autoescape=True)
+            )
         if date_from is not None:
             filters.append(AuditEvent.occurred_at >= date_from)
         if date_to is not None:
@@ -781,11 +1539,22 @@ class PlatformRepository:
         if search:
             term = search.strip().lower()
             if term:
+                actor_match_subq = select(UserAccount.user_id).where(
+                    func.lower(UserAccount.display_name).contains(term, autoescape=True)
+                    | func.lower(func.coalesce(UserAccount.email, "")).contains(
+                        term, autoescape=True
+                    )
+                )
                 filters.append(
                     func.lower(AuditEvent.event_type).contains(term, autoescape=True)
                     | func.lower(AuditEvent.entity_name).contains(term, autoescape=True)
+                    | func.lower(func.coalesce(AuditEvent.entity_id, "")).contains(
+                        term, autoescape=True
+                    )
                     | func.lower(AuditEvent.event_summary).contains(term, autoescape=True)
+                    | AuditEvent.actor_user_id.in_(actor_match_subq)
                 )
+
         total = int(
             self.session.execute(
                 select(func.count(AuditEvent.audit_event_id)).where(*filters)
@@ -808,7 +1577,25 @@ class PlatformRepository:
                 .limit(page_size)
             ).scalars()
         )
-        return rows, total
+        distinct_event_types = sorted(
+            {
+                str(val)
+                for val in self.session.execute(
+                    select(AuditEvent.event_type).distinct()
+                ).scalars()
+                if val
+            }
+        )
+        distinct_entities = sorted(
+            {
+                str(val)
+                for val in self.session.execute(
+                    select(AuditEvent.entity_name).distinct()
+                ).scalars()
+                if val
+            }
+        )
+        return rows, total, distinct_event_types, distinct_entities
 
     def add_audit(
         self,
@@ -849,8 +1636,19 @@ class PlatformRepository:
 class PlatformService:
     """Application service for SuperAdmin platform operations."""
 
-    def __init__(self, repository: PlatformRepository) -> None:
+    def __init__(
+        self,
+        repository: PlatformRepository,
+        invitation_provider: EntraB2BInvitationProvider | None = None,
+    ) -> None:
         self.repository = repository
+        self._invitation_provider = invitation_provider
+
+    @property
+    def invitation_provider(self) -> EntraB2BInvitationProvider:
+        if self._invitation_provider is None:
+            self._invitation_provider = MicrosoftGraphInvitationProvider(get_settings())
+        return self._invitation_provider
 
     def get_dashboard(
         self, principal: AuthenticatedPrincipal, *, days: int = 30
@@ -872,7 +1670,7 @@ class PlatformService:
         page_size: int = 20,
     ) -> PlatformHospitalListResponse:
         _require_super_admin(principal)
-        rows, total = self.repository.list_hospitals(
+        items, total = self.repository.list_hospitals(
             search=search,
             status=status,
             sort_by=sort_by,
@@ -884,7 +1682,7 @@ class PlatformService:
         )
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
         return PlatformHospitalListResponse(
-            items=[_hospital_to_summary(r) for r in rows],
+            items=items,
             total=total,
             page=page,
             page_size=page_size,
@@ -896,17 +1694,27 @@ class PlatformService:
     ) -> PlatformHospitalDetailResponse:
         _require_super_admin(principal)
         row = self.repository.get_hospital(hospital_id)
-        admin_count, dept_count, spec_count, doctor_count = self.repository.get_hospital_counts(
+        admin_count, dept_count, doctor_count, spec_count = self.repository.get_hospital_counts(
             hospital_id
         )
         admins, _ = self.repository.list_hospital_admin_memberships(
             hospital_id=hospital_id, page=1, page_size=50
         )
         departments = self.repository.list_hospital_departments(hospital_id)
+        doctors = self.repository.list_hospital_doctors(hospital_id)
         specializations = self.repository.list_hospital_specializations(hospital_id)
-        config_summary = self.repository.get_hospital_configuration_summary(hospital_id)
-        audit_rows, _ = self.repository.list_audit_logs(
-            hospital_id=hospital_id, page=1, page_size=20
+        config_summary, config_items = self.repository.get_hospital_configuration_items(
+            hospital_id
+        )
+        audit_rows, _, _, _ = self.repository.list_audit_logs(
+            hospital_id=hospital_id, page=1, page_size=25
+        )
+        stats, deps = self.repository.get_hospital_operational_stats_and_dependencies(
+            hospital_id,
+            admins=admins,
+            departments=departments,
+            doctors=doctors,
+            specializations=specializations,
         )
         return PlatformHospitalDetailResponse(
             hospital_id=row.hospital_id,
@@ -921,10 +1729,14 @@ class PlatformService:
             specialization_count=spec_count,
             doctor_count=doctor_count,
             configuration_summary=config_summary,
+            configuration_items=config_items,
             administrators=admins,
             departments=departments,
+            doctors=doctors,
             specializations=specializations,
-            audit_history=[_audit_to_item(e) for e in audit_rows],
+            operational_stats=stats,
+            dependencies=deps,
+            audit_history=enrich_audit_events(self.repository.session, audit_rows),
         )
 
     def create_hospital(
@@ -961,15 +1773,7 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(row)
-        return PlatformHospitalSummary(
-            hospital_id=row.hospital_id,
-            hospital_code=row.hospital_code,
-            hospital_name=row.hospital_name,
-            registration_number=row.registration_number,
-            hospital_status=row.hospital_status,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
-        )
+        return _hospital_to_summary(row)
 
     def update_hospital(
         self,
@@ -981,8 +1785,19 @@ class PlatformService:
         _require_super_admin(principal)
         row = self.repository.get_hospital(hospital_id)
         changes = payload.model_dump(exclude_unset=True)
+        if "registration_number" in changes and changes["registration_number"] is not None:
+            dup = self.repository.session.execute(
+                select(Hospital.hospital_id).where(
+                    func.lower(Hospital.registration_number)
+                    == str(changes["registration_number"]).lower(),
+                    Hospital.hospital_id != hospital_id,
+                )
+            ).scalar_one_or_none()
+            if dup is not None:
+                raise ConflictError("Another hospital already uses this registration number.")
         for field, value in changes.items():
             setattr(row, field, value)
+        row.updated_at = datetime.now(UTC)
         self.repository.add_audit(
             actor_user_id=principal.user_id,
             event_type="PlatformHospitalUpdated",
@@ -994,14 +1809,13 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(row)
-        return PlatformHospitalSummary(
-            hospital_id=row.hospital_id,
-            hospital_code=row.hospital_code,
-            hospital_name=row.hospital_name,
-            registration_number=row.registration_number,
-            hospital_status=row.hospital_status,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
+        a_cnt, d_cnt, doc_cnt, s_cnt = self.repository.get_hospital_counts(hospital_id)
+        return _hospital_to_summary(
+            row,
+            active_admin_count=a_cnt,
+            department_count=d_cnt,
+            doctor_count=doc_cnt,
+            specialization_count=s_cnt,
         )
 
     def set_hospital_status(
@@ -1010,29 +1824,76 @@ class PlatformService:
         hospital_id: int,
         status_value: str,
         correlation_id: str | None,
+        *,
+        is_reactivation: bool = False,
     ) -> PlatformHospitalSummary:
         _require_super_admin(principal)
         row = self.repository.get_hospital(hospital_id)
+        previous_status = row.hospital_status
         row.hospital_status = status_value
-        event_type = (
-            "PlatformHospitalActivated"
-            if status_value == "Active"
-            else "PlatformHospitalSuspended"
-            if status_value == "Suspended"
-            else "PlatformHospitalDeactivated"
-        )
+        row.updated_at = datetime.now(UTC)
+        if status_value == "Active":
+            event_type = (
+                "PlatformHospitalReactivated"
+                if (is_reactivation or previous_status in ("Suspended", "Inactive"))
+                else "PlatformHospitalActivated"
+            )
+        elif status_value == "Suspended":
+            event_type = "PlatformHospitalSuspended"
+        else:
+            event_type = "PlatformHospitalDeactivated"
         self.repository.add_audit(
             actor_user_id=principal.user_id,
             event_type=event_type,
             entity_name="Hospital",
             entity_id=str(hospital_id),
-            summary=f"Set hospital '{row.hospital_name}' status to {status_value}.",
+            summary=(
+                f"Changed hospital '{row.hospital_name}' status from "
+                f"{previous_status} to {status_value}."
+            ),
             correlation_id=correlation_id,
             hospital_id=hospital_id,
         )
         self.repository.commit()
         self.repository.session.refresh(row)
-        return _hospital_to_summary(row)
+        a_cnt, d_cnt, doc_cnt, s_cnt = self.repository.get_hospital_counts(hospital_id)
+        return _hospital_to_summary(
+            row,
+            active_admin_count=a_cnt,
+            department_count=d_cnt,
+            doctor_count=doc_cnt,
+            specialization_count=s_cnt,
+        )
+
+    def delete_hospital(
+        self,
+        principal: AuthenticatedPrincipal,
+        hospital_id: int,
+        correlation_id: str | None,
+    ) -> None:
+        """Dependency-aware hospital deletion guard (prefers lifecycle changes over deletion)."""
+        _require_super_admin(principal)
+        detail = self.get_hospital_detail(principal, hospital_id)
+        if not detail.dependencies.can_delete:
+            raise ConflictError(
+                detail.dependencies.reason
+                or "Hospital has dependent clinical, operational, or audit records "
+                "and cannot be deleted."
+            )
+        row = self.repository.get_hospital(hospital_id)
+        name = row.hospital_name
+        code = row.hospital_code
+        self.repository.session.delete(row)
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="PlatformHospitalDeleted",
+            entity_name="Hospital",
+            entity_id=str(hospital_id),
+            summary=f"Deleted unused hospital '{name}' ({code}) with zero dependent records.",
+            correlation_id=correlation_id,
+            hospital_id=None,
+        )
+        self.repository.commit()
 
     def list_users(
         self,
@@ -1043,18 +1904,20 @@ class PlatformService:
         account_status: str | None = None,
         identity_provider: str | None = None,
         hospital_id: int | None = None,
+        identity_linked: bool | None = None,
         sort_by: str = "user_id",
         sort_dir: SortDirection = "asc",
         page: int = 1,
         page_size: int = 20,
     ) -> PlatformUserListResponse:
         _require_super_admin(principal)
-        rows, total = self.repository.list_users(
+        items, total = self.repository.list_users(
             search=search,
             role=role,
             account_status=account_status,
             identity_provider=identity_provider,
             hospital_id=hospital_id,
+            identity_linked=identity_linked,
             sort_by=sort_by,
             sort_dir=sort_dir,
             page=page,
@@ -1062,20 +1925,7 @@ class PlatformService:
         )
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
         return PlatformUserListResponse(
-            items=[
-                PlatformUserSummary(
-                    user_id=u.user_id,
-                    email=u.email or "",
-                    display_name=u.display_name,
-                    identity_provider=u.identity_provider,
-                    account_status=u.account_status,
-                    identity_linked=not u.external_subject_id.startswith(PENDING_INVITE_PREFIX),
-                    is_active=u.account_status == "Active",
-                    roles=roles,
-                    created_at=u.created_at,
-                )
-                for u, roles in rows
-            ],
+            items=items,
             total=total,
             page=page,
             page_size=page_size,
@@ -1090,20 +1940,76 @@ class PlatformService:
         memberships, _ = self.repository.list_hospital_admin_memberships(
             user_id=user_id, page=1, page_size=50
         )
-        audit_rows, _ = self.repository.list_audit_logs(actor_user_id=user_id, page=1, page_size=20)
+        all_memberships = self.repository.list_all_user_memberships(user_id)
+        audit_rows, _, _, _ = self.repository.list_audit_logs(
+            actor_user_id=user_id, page=1, page_size=20
+        )
+        target_audit_rows = list(
+            self.repository.session.execute(
+                select(AuditEvent)
+                .where(
+                    AuditEvent.entity_name.in_(["UserAccount", "UserRole", "HospitalMembership"]),
+                    AuditEvent.entity_id == str(user_id),
+                )
+                .order_by(AuditEvent.occurred_at.desc(), AuditEvent.audit_event_id.desc())
+                .limit(20)
+            ).scalars()
+        )
+        merged_by_id = {ev.audit_event_id: ev for ev in [*audit_rows, *target_audit_rows]}
+        merged_audits = sorted(
+            merged_by_id.values(),
+            key=lambda e: (e.occurred_at, e.audit_event_id),
+            reverse=True,
+        )[:25]
+
+        doctor_id = self.repository.session.execute(
+            select(Doctor.doctor_id).where(Doctor.user_id == user_id)
+        ).scalar_one_or_none()
+        patient_id = self.repository.session.execute(
+            select(Patient.patient_id).where(Patient.user_id == user_id)
+        ).scalar_one_or_none()
+        last_activity_at = self.repository.session.execute(
+            select(func.max(AuditEvent.occurred_at)).where(AuditEvent.actor_user_id == user_id)
+        ).scalar_one_or_none()
+
+        distinct_hosp_ids = {m.hospital_id for m in all_memberships}
         return PlatformUserDetailResponse(
             user_id=user.user_id,
             email=user.email or "",
             display_name=user.display_name,
             identity_provider=user.identity_provider,
+            external_subject_id=user.external_subject_id,
             account_status=user.account_status,
             identity_linked=not user.external_subject_id.startswith(PENDING_INVITE_PREFIX),
-            is_active=user.account_status == "Active",
+            is_active=user.account_status == AccountStatus.ACTIVE.value,
             roles=roles,
+            hospital_count=len(distinct_hosp_ids),
+            has_doctor_profile=doctor_id is not None,
+            has_patient_profile=patient_id is not None,
+            doctor_id=int(doctor_id) if doctor_id is not None else None,
+            patient_id=int(patient_id) if patient_id is not None else None,
+            last_activity_at=last_activity_at,
+            last_sign_in_supported=False,
             created_at=user.created_at,
             memberships=memberships,
-            audit_history=[_audit_to_item(e) for e in audit_rows],
+            all_memberships=all_memberships,
+            audit_history=enrich_audit_events(self.repository.session, merged_audits),
         )
+
+    def _guard_user_disable_or_demote(
+        self, principal: AuthenticatedPrincipal, user_id: int, roles: list[str], action_label: str
+    ) -> None:
+        if user_id == principal.user_id:
+            raise DomainValidationError(
+                f"You cannot {action_label} your own active SuperAdmin account."
+            )
+        if RoleName.SUPER_ADMIN.value in roles:
+            remaining = self.repository.count_other_active_super_admins(user_id)
+            if remaining < 1:
+                raise DomainValidationError(
+                    "Cannot disable or demote the last active SuperAdmin account without an "
+                    "approved recovery administrator."
+                )
 
     def set_user_account_status(
         self,
@@ -1111,16 +2017,49 @@ class PlatformService:
         user_id: int,
         target_status: str,
         correlation_id: str | None,
+        *,
+        event_override: str | None = None,
+        deactivate_memberships: bool = False,
+        reason: str | None = None,
     ) -> PlatformUserSummary:
         _require_super_admin(principal)
-        if user_id == principal.user_id and target_status != AccountStatus.ACTIVE.value:
-            raise DomainValidationError("You cannot disable your own active SuperAdmin account.")
         user, roles = self.repository.get_user_with_roles(user_id)
+        if target_status != AccountStatus.ACTIVE.value:
+            self._guard_user_disable_or_demote(
+                principal, user_id, roles, "disable or suspend"
+            )
+        if (
+            target_status == AccountStatus.ACTIVE.value
+            and user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+        ):
+            raise DomainValidationError(
+                "Cannot activate account before a verified immutable Entra Object ID is linked."
+            )
         user.account_status = target_status
-        event_type = (
+        deactivated_count = 0
+        if deactivate_memberships:
+            active_memberships = list(
+                self.repository.session.execute(
+                    select(HospitalMembership).where(
+                        HospitalMembership.user_id == user_id,
+                        HospitalMembership.is_active == True,  # noqa: E712
+                    )
+                ).scalars()
+            )
+            for m in active_memberships:
+                m.is_active = False
+                deactivated_count += 1
+
+        event_type = event_override or (
             "PlatformUserActivated"
             if target_status == AccountStatus.ACTIVE.value
             else "PlatformUserDeactivated"
+        )
+        reason_suffix = f" Reason: {reason}." if reason else ""
+        membership_suffix = (
+            f" Deactivated {deactivated_count} active hospital membership(s)."
+            if deactivated_count > 0
+            else ""
         )
         self.repository.add_audit(
             actor_user_id=principal.user_id,
@@ -1129,6 +2068,7 @@ class PlatformService:
             entity_id=str(user_id),
             summary=(
                 f"Set user '{user.email or user.display_name}' account status to {target_status}."
+                f"{membership_suffix}{reason_suffix}"
             ),
             correlation_id=correlation_id,
             hospital_id=None,
@@ -1140,10 +2080,208 @@ class PlatformService:
             email=user.email or "",
             display_name=user.display_name,
             identity_provider=user.identity_provider,
+            external_subject_id=user.external_subject_id,
             account_status=user.account_status,
             identity_linked=not user.external_subject_id.startswith(PENDING_INVITE_PREFIX),
-            is_active=user.account_status == "Active",
+            is_active=user.account_status == AccountStatus.ACTIVE.value,
             roles=roles,
+            created_at=user.created_at,
+        )
+
+    def link_user_identity(
+        self,
+        principal: AuthenticatedPrincipal,
+        user_id: int,
+        payload: PlatformLinkAdminIdentityRequest,
+        correlation_id: str | None,
+    ) -> PlatformUserSummary:
+        _require_super_admin(principal)
+        user, roles = self.repository.get_user_with_roles(user_id)
+        dup = self.repository.session.execute(
+            select(UserAccount.user_id).where(
+                UserAccount.identity_provider == user.identity_provider,
+                UserAccount.external_subject_id == payload.external_subject_id,
+                UserAccount.user_id != user_id,
+            )
+        ).scalar_one_or_none()
+        if dup is not None:
+            raise ConflictError(
+                "This external identity identifier is already linked to another user account."
+            )
+        user.external_subject_id = payload.external_subject_id
+        if user.account_status == AccountStatus.PENDING.value:
+            user.account_status = AccountStatus.ACTIVE.value
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="PlatformUserIdentityLinked",
+            entity_name="UserAccount",
+            entity_id=str(user_id),
+            summary=(
+                f"Linked immutable {user.identity_provider} subject ID "
+                f"'{payload.external_subject_id}' to '{user.email or user.display_name}'."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=None,
+        )
+        self.repository.commit()
+        self.repository.session.refresh(user)
+        return PlatformUserSummary(
+            user_id=user.user_id,
+            email=user.email or "",
+            display_name=user.display_name,
+            identity_provider=user.identity_provider,
+            external_subject_id=user.external_subject_id,
+            account_status=user.account_status,
+            identity_linked=True,
+            is_active=user.account_status == AccountStatus.ACTIVE.value,
+            roles=roles,
+            created_at=user.created_at,
+        )
+
+    def assign_user_role(
+        self,
+        principal: AuthenticatedPrincipal,
+        user_id: int,
+        role_name: str,
+        correlation_id: str | None,
+    ) -> PlatformUserSummary:
+        _require_super_admin(principal)
+        if user_id == principal.user_id:
+            raise AuthorizationError("Administrators cannot modify or escalate their own roles.")
+        user, _existing_roles = self.repository.get_user_with_roles(user_id)
+
+        if role_name == RoleName.PATIENT.value:
+            if user.identity_provider != IdentityProvider.ENTRA_EXTERNAL_ID.value:
+                raise DomainValidationError(
+                    "Patient role requires an EntraExternalID (CIAM) account."
+                )
+        else:
+            if user.identity_provider != IdentityProvider.ENTRA_ID.value:
+                raise DomainValidationError(
+                    f"{role_name} role requires a Microsoft EntraID workforce account."
+                )
+
+        role = self.repository.session.execute(
+            select(Role).where(Role.role_name == role_name)
+        ).scalar_one_or_none()
+        if role is None:
+            raise NotFoundError(f"Canonical role '{role_name}' was not found.")
+
+        existing_link = self.repository.session.execute(
+            select(UserRole).where(
+                UserRole.user_id == user_id, UserRole.role_id == role.role_id
+            )
+        ).scalar_one_or_none()
+        if existing_link is None:
+            self.repository.session.add(
+                UserRole(user_id=user_id, role_id=role.role_id, is_active=True)
+            )
+        elif existing_link.is_active:
+            raise ConflictError(f"User already holds the active '{role_name}' role.")
+        else:
+            existing_link.is_active = True
+
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="PlatformUserRoleAssigned",
+            entity_name="UserRole",
+            entity_id=str(user_id),
+            summary=(
+                f"Assigned role '{role_name}' to user '{user.email or user.display_name}' "
+                f"(user_id={user_id})."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=None,
+        )
+        self.repository.commit()
+        user, updated_roles = self.repository.get_user_with_roles(user_id)
+        return PlatformUserSummary(
+            user_id=user.user_id,
+            email=user.email or "",
+            display_name=user.display_name,
+            identity_provider=user.identity_provider,
+            external_subject_id=user.external_subject_id,
+            account_status=user.account_status,
+            identity_linked=not user.external_subject_id.startswith(PENDING_INVITE_PREFIX),
+            is_active=user.account_status == AccountStatus.ACTIVE.value,
+            roles=updated_roles,
+            created_at=user.created_at,
+        )
+
+    def revoke_user_role(
+        self,
+        principal: AuthenticatedPrincipal,
+        user_id: int,
+        role_name: str,
+        correlation_id: str | None,
+    ) -> PlatformUserSummary:
+        _require_super_admin(principal)
+        if user_id == principal.user_id:
+            raise AuthorizationError("Administrators cannot modify their own roles.")
+        user, existing_roles = self.repository.get_user_with_roles(user_id)
+        if role_name == RoleName.SUPER_ADMIN.value:
+            remaining = self.repository.count_other_active_super_admins(user_id)
+            if remaining < 1:
+                raise DomainValidationError(
+                    "Cannot revoke SuperAdmin from the last active platform administrator "
+                    "without an approved recovery administrator."
+                )
+
+        role = self.repository.session.execute(
+            select(Role).where(Role.role_name == role_name)
+        ).scalar_one_or_none()
+        if role is None:
+            raise NotFoundError(f"Canonical role '{role_name}' was not found.")
+
+        link = self.repository.session.execute(
+            select(UserRole).where(
+                UserRole.user_id == user_id,
+                UserRole.role_id == role.role_id,
+                UserRole.is_active == True,  # noqa: E712
+            )
+        ).scalar_one_or_none()
+        if link is None or role_name not in existing_roles:
+            raise NotFoundError(f"User does not hold an active '{role_name}' role.")
+        link.is_active = False
+
+        # Deactivate scoped memberships for the revoked hospital role so permissions stay consistent
+        if role_name in (RoleName.HOSPITAL_ADMIN.value, RoleName.DOCTOR.value):
+            scoped = list(
+                self.repository.session.execute(
+                    select(HospitalMembership).where(
+                        HospitalMembership.user_id == user_id,
+                        HospitalMembership.role_id == role.role_id,
+                        HospitalMembership.is_active == True,  # noqa: E712
+                    )
+                ).scalars()
+            )
+            for membership in scoped:
+                membership.is_active = False
+
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="PlatformUserRoleRevoked",
+            entity_name="UserRole",
+            entity_id=str(user_id),
+            summary=(
+                f"Revoked role '{role_name}' from user '{user.email or user.display_name}' "
+                f"(user_id={user_id})."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=None,
+        )
+        self.repository.commit()
+        user, updated_roles = self.repository.get_user_with_roles(user_id)
+        return PlatformUserSummary(
+            user_id=user.user_id,
+            email=user.email or "",
+            display_name=user.display_name,
+            identity_provider=user.identity_provider,
+            external_subject_id=user.external_subject_id,
+            account_status=user.account_status,
+            identity_linked=not user.external_subject_id.startswith(PENDING_INVITE_PREFIX),
+            is_active=user.account_status == AccountStatus.ACTIVE.value,
+            roles=updated_roles,
             created_at=user.created_at,
         )
 
@@ -1283,12 +2421,22 @@ class PlatformService:
         if role is None:
             raise NotFoundError("HospitalAdmin role record was not found.")
 
-        existing_user = self.repository.session.execute(
-            select(UserAccount).where(
-                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
-                func.lower(UserAccount.email) == payload.work_email,
-            )
-        ).scalar_one_or_none()
+        existing_user = None
+        if payload.external_subject_id:
+            existing_user = self.repository.session.execute(
+                select(UserAccount).where(
+                    UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                    UserAccount.external_subject_id == payload.external_subject_id.strip(),
+                )
+            ).scalar_one_or_none()
+
+        if existing_user is None:
+            existing_user = self.repository.session.execute(
+                select(UserAccount).where(
+                    UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                    func.lower(UserAccount.email) == payload.work_email,
+                )
+            ).scalar_one_or_none()
 
         if existing_user is None:
             oid = (
@@ -1312,6 +2460,17 @@ class PlatformService:
             user = existing_user
             linked = not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
             if payload.external_subject_id and not linked:
+                dup = self.repository.session.execute(
+                    select(UserAccount.user_id).where(
+                        UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                        UserAccount.external_subject_id == payload.external_subject_id.strip(),
+                        UserAccount.user_id != user.user_id,
+                    )
+                ).scalar_one_or_none()
+                if dup is not None:
+                    raise ConflictError(
+                        "This Entra Object ID is already linked to another user account."
+                    )
                 user.external_subject_id = payload.external_subject_id.strip()
                 user.account_status = AccountStatus.ACTIVE.value
                 linked = True
@@ -1355,15 +2514,105 @@ class PlatformService:
         self.repository.session.add(membership)
         self.repository.session.flush()
 
-        inv_status, _ = _derive_membership_status(user, membership)
+        settings = get_settings()
+        now = datetime.now(UTC)
+        expires_at = now + timedelta(days=settings.invitation_expiry_days)
+        redirect_url = settings.mediconnect_invitation_redirect_url.strip()
+
+        if membership_active:
+            inv_record = HospitalAdminInvitation(
+                hospital_id=hospital.hospital_id,
+                membership_id=membership.membership_id,
+                user_id=user.user_id,
+                invited_email=payload.work_email,
+                display_name=payload.full_name,
+                invitation_status="Accepted",
+                delivery_status="membership_active",
+                delivery_detail="Existing verified Microsoft Entra identity activated.",
+                invited_user_entra_oid=user.external_subject_id,
+                redirect_url=redirect_url,
+                send_count=0,
+                expires_at=expires_at,
+                redeemed_at=now,
+                invited_by_user_id=principal.user_id,
+            )
+            delivery_note = (
+                "Existing verified Microsoft Entra ID account linked and HospitalAdmin "
+                "membership activated."
+            )
+        else:
+            graph_res: GraphInvitationResult = self.invitation_provider.send_invitation(
+                GraphInvitationRequest(
+                    invited_email=payload.work_email,
+                    display_name=payload.full_name,
+                    hospital_name=hospital.hospital_name,
+                    hospital_code=hospital.hospital_code,
+                    redirect_url=redirect_url,
+                    from_name=settings.email_from_name,
+                )
+            )
+            if graph_res.outcome in ("invitation_created", "already_redeemed"):
+                inv_db_status = "Pending"
+                deliv_status = "invitation_created"
+                delivery_note = (
+                    "Microsoft Graph B2B invitation created and submitted to Microsoft Entra ID. "
+                    "Membership will activate after the invitee redeems the invitation and "
+                    "completes Entra verification."
+                )
+            elif graph_res.outcome == "not_configured":
+                inv_db_status = "Pending"
+                deliv_status = "not_configured"
+                delivery_note = (
+                    "Invitation recorded in database. Microsoft Graph email delivery is not "
+                    "configured in this environment; configure EMAIL_PROVIDER=microsoft_graph "
+                    "to dispatch Entra B2B invitations."
+                )
+            else:
+                inv_db_status = "Failed"
+                deliv_status = "delivery_failed"
+                delivery_note = graph_res.error_detail or (
+                    "Microsoft Graph invitation submission failed."
+                )
+
+            inv_record = HospitalAdminInvitation(
+                hospital_id=hospital.hospital_id,
+                membership_id=membership.membership_id,
+                user_id=user.user_id,
+                invited_email=payload.work_email,
+                display_name=payload.full_name,
+                invitation_status=inv_db_status,
+                delivery_status=deliv_status,
+                delivery_detail=graph_res.error_detail or delivery_note,
+                graph_invitation_id=graph_res.graph_invitation_id,
+                invited_user_entra_oid=graph_res.invited_user_oid,
+                redirect_url=redirect_url,
+                send_count=1 if deliv_status == "invitation_created" else 0,
+                last_sent_at=now if deliv_status == "invitation_created" else None,
+                expires_at=expires_at,
+                invited_by_user_id=principal.user_id,
+            )
+
+        self.repository.session.add(inv_record)
+        self.repository.session.flush()
+
+        item = _build_admin_membership_item(membership, hospital, user, inv_record)
         self.repository.add_audit(
             actor_user_id=principal.user_id,
-            event_type="HospitalAdminInvited" if not linked else "HospitalAdminMembershipAssigned",
+            event_type=(
+                "HospitalAdminMembershipAssigned"
+                if membership_active
+                else (
+                    "HospitalAdminInvitationDeliveryFailed"
+                    if inv_record.invitation_status == "Failed"
+                    else "HospitalAdminInvitationCreated"
+                )
+            ),
             entity_name="HospitalMembership",
             entity_id=str(membership.membership_id),
             summary=(
-                f"Invited HospitalAdmin '{payload.work_email}' for '{hospital.hospital_code}' "
-                f"(status={inv_status}, invited_by={principal.user_id})."
+                f"HospitalAdmin invitation for '{payload.work_email}' at "
+                f"'{hospital.hospital_code}' (status={item.invitation_status}, "
+                f"delivery={item.delivery_status})."
             ),
             correlation_id=correlation_id,
             hospital_id=hospital.hospital_id,
@@ -1371,27 +2620,10 @@ class PlatformService:
         self.repository.commit()
         self.repository.session.refresh(membership)
         return PlatformHospitalAdminInviteResponse(
-            membership=PlatformHospitalAdminMembershipItem(
-                membership_id=membership.membership_id,
-                hospital_id=hospital.hospital_id,
-                hospital_code=hospital.hospital_code,
-                hospital_name=hospital.hospital_name,
-                user_id=user.user_id,
-                email=user.email or "",
-                display_name=user.display_name,
-                account_status=user.account_status,
-                invitation_status=inv_status,  # type: ignore[arg-type]
-                identity_linked=linked,
-                is_active=bool(membership.is_active),
-                created_at=membership.created_at,
-            ),
-            invitation_status="Active" if membership_active else "PendingInvitation",
-            email_delivery_status="not_configured",
-            email_delivery_note=(
-                "Invitation recorded in database. Automated email delivery is not configured in "
-                "this environment; share the Microsoft Entra ID sign-in link and link the verified "
-                "Entra Object ID before activating hospital access."
-            ),
+            membership=item,
+            invitation_status=item.invitation_status,
+            email_delivery_status=item.delivery_status,
+            email_delivery_note=delivery_note,
         )
 
     def link_hospital_admin_identity(
@@ -1427,6 +2659,18 @@ class PlatformService:
         user.external_subject_id = payload.external_subject_id
         user.account_status = AccountStatus.ACTIVE.value
         membership.is_active = True
+        now = datetime.now(UTC)
+        latest_inv = self.repository.session.execute(
+            select(HospitalAdminInvitation)
+            .where(HospitalAdminInvitation.membership_id == membership_id)
+            .order_by(HospitalAdminInvitation.invitation_id.desc())
+        ).scalar_one_or_none()
+        if latest_inv is not None and latest_inv.invitation_status in ("Pending", "Failed"):
+            latest_inv.invitation_status = "Accepted"
+            latest_inv.delivery_status = "membership_active"
+            latest_inv.invited_user_entra_oid = payload.external_subject_id
+            latest_inv.redeemed_at = now
+            latest_inv.updated_at = now
         self.repository.add_audit(
             actor_user_id=principal.user_id,
             event_type="HospitalAdminIdentityLinked",
@@ -1441,20 +2685,7 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(membership)
-        return PlatformHospitalAdminMembershipItem(
-            membership_id=membership.membership_id,
-            hospital_id=hospital.hospital_id,
-            hospital_code=hospital.hospital_code,
-            hospital_name=hospital.hospital_name,
-            user_id=user.user_id,
-            email=user.email or "",
-            display_name=user.display_name,
-            account_status=user.account_status,
-            invitation_status="Active",
-            identity_linked=True,
-            is_active=True,
-            created_at=membership.created_at,
-        )
+        return _build_admin_membership_item(membership, hospital, user, latest_inv)
 
     def resend_hospital_admin_invitation(
         self,
@@ -1476,38 +2707,104 @@ class PlatformService:
         if row is None:
             raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
         membership, hospital, user, _role = row
-        inv_status, linked = _derive_membership_status(user, membership)
+        latest_inv = self.repository.session.execute(
+            select(HospitalAdminInvitation)
+            .where(HospitalAdminInvitation.membership_id == membership_id)
+            .order_by(HospitalAdminInvitation.invitation_id.desc())
+        ).scalar_one_or_none()
+        if latest_inv is not None and latest_inv.invitation_status == "Revoked":
+            raise DomainValidationError(
+                "Cannot resend a revoked invitation. Create a new invitation instead."
+            )
+        if not user.external_subject_id.startswith(PENDING_INVITE_PREFIX) and membership.is_active:
+            raise ConflictError("This HospitalAdmin membership is already active.")
+
+        settings = get_settings()
+        now = datetime.now(UTC)
+        expires_at = now + timedelta(days=settings.invitation_expiry_days)
+        redirect_url = settings.mediconnect_invitation_redirect_url.strip()
+        graph_res = self.invitation_provider.send_invitation(
+            GraphInvitationRequest(
+                invited_email=user.email or "",
+                display_name=user.display_name,
+                hospital_name=hospital.hospital_name,
+                hospital_code=hospital.hospital_code,
+                redirect_url=redirect_url,
+                from_name=settings.email_from_name,
+            )
+        )
+        if graph_res.outcome in ("invitation_created", "already_redeemed"):
+            inv_db_status = "Pending"
+            deliv_status = "invitation_created"
+            delivery_note = "Microsoft Graph B2B invitation resent."
+        elif graph_res.outcome == "not_configured":
+            inv_db_status = "Pending"
+            deliv_status = "not_configured"
+            delivery_note = (
+                "Invitation resend audited. Microsoft Graph email delivery is not configured in "
+                "this environment."
+            )
+        else:
+            inv_db_status = "Failed"
+            deliv_status = "delivery_failed"
+            delivery_note = graph_res.error_detail or "Microsoft Graph resend failed."
+
+        if latest_inv is None:
+            latest_inv = HospitalAdminInvitation(
+                hospital_id=hospital.hospital_id,
+                membership_id=membership.membership_id,
+                user_id=user.user_id,
+                invited_email=user.email or "",
+                display_name=user.display_name,
+                invitation_status=inv_db_status,
+                delivery_status=deliv_status,
+                delivery_detail=graph_res.error_detail or delivery_note,
+                graph_invitation_id=graph_res.graph_invitation_id,
+                invited_user_entra_oid=graph_res.invited_user_oid,
+                redirect_url=redirect_url,
+                send_count=1 if deliv_status == "invitation_created" else 0,
+                last_sent_at=now if deliv_status == "invitation_created" else None,
+                expires_at=expires_at,
+                invited_by_user_id=principal.user_id,
+            )
+            self.repository.session.add(latest_inv)
+        else:
+            latest_inv.invitation_status = inv_db_status
+            latest_inv.delivery_status = deliv_status
+            latest_inv.delivery_detail = graph_res.error_detail or delivery_note
+            if graph_res.graph_invitation_id:
+                latest_inv.graph_invitation_id = graph_res.graph_invitation_id
+            if graph_res.invited_user_oid:
+                latest_inv.invited_user_entra_oid = graph_res.invited_user_oid
+            if deliv_status == "invitation_created":
+                latest_inv.send_count = int(latest_inv.send_count or 0) + 1
+                latest_inv.last_sent_at = now
+            latest_inv.expires_at = expires_at
+            latest_inv.updated_at = now
+
         self.repository.add_audit(
             actor_user_id=principal.user_id,
-            event_type="HospitalAdminInvitationResent",
+            event_type=(
+                "HospitalAdminInvitationDeliveryFailed"
+                if inv_db_status == "Failed"
+                else "HospitalAdminInvitationResent"
+            ),
             entity_name="HospitalMembership",
             entity_id=str(membership_id),
-            summary=f"Recorded invitation resend for '{user.email}' at '{hospital.hospital_code}'.",
+            summary=(
+                f"Resent invitation for '{user.email}' at '{hospital.hospital_code}' "
+                f"(delivery={deliv_status})."
+            ),
             correlation_id=correlation_id,
             hospital_id=hospital.hospital_id,
         )
         self.repository.commit()
+        item = _build_admin_membership_item(membership, hospital, user, latest_inv)
         return PlatformHospitalAdminInviteResponse(
-            membership=PlatformHospitalAdminMembershipItem(
-                membership_id=membership.membership_id,
-                hospital_id=hospital.hospital_id,
-                hospital_code=hospital.hospital_code,
-                hospital_name=hospital.hospital_name,
-                user_id=user.user_id,
-                email=user.email or "",
-                display_name=user.display_name,
-                account_status=user.account_status,
-                invitation_status=inv_status,  # type: ignore[arg-type]
-                identity_linked=linked,
-                is_active=bool(membership.is_active),
-                created_at=membership.created_at,
-            ),
-            invitation_status="Active" if membership.is_active else "PendingInvitation",
-            email_delivery_status="not_configured",
-            email_delivery_note=(
-                "Invitation resend audited. Automated email delivery is not configured in this "
-                "environment."
-            ),
+            membership=item,
+            invitation_status=item.invitation_status,
+            email_delivery_status=item.delivery_status,
+            email_delivery_note=delivery_note,
         )
 
     def set_hospital_admin_membership_active(
@@ -1587,13 +2884,23 @@ class PlatformService:
             raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
         membership, hospital, user = row
         membership.is_active = False
+        now = datetime.now(UTC)
+        latest_inv = self.repository.session.execute(
+            select(HospitalAdminInvitation)
+            .where(HospitalAdminInvitation.membership_id == membership_id)
+            .order_by(HospitalAdminInvitation.invitation_id.desc())
+        ).scalar_one_or_none()
+        if latest_inv is not None and latest_inv.invitation_status != "Revoked":
+            latest_inv.invitation_status = "Revoked"
+            latest_inv.revoked_at = now
+            latest_inv.updated_at = now
         self.repository.add_audit(
             actor_user_id=principal.user_id,
-            event_type="HospitalAdminMembershipRevoked",
+            event_type="HospitalAdminInvitationRevoked",
             entity_name="HospitalMembership",
             entity_id=str(membership_id),
             summary=(
-                f"Revoked HospitalAdmin membership for '{user.email}' "
+                f"Revoked HospitalAdmin invitation/membership for '{user.email}' "
                 f"at '{hospital.hospital_code}'."
             ),
             correlation_id=correlation_id,
@@ -1601,21 +2908,7 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(membership)
-        inv_status, linked = _derive_membership_status(user, membership)
-        return PlatformHospitalAdminMembershipItem(
-            membership_id=membership.membership_id,
-            hospital_id=hospital.hospital_id,
-            hospital_code=hospital.hospital_code,
-            hospital_name=hospital.hospital_name,
-            user_id=user.user_id,
-            email=user.email or "",
-            display_name=user.display_name,
-            account_status=user.account_status,
-            invitation_status=inv_status,  # type: ignore[arg-type]
-            identity_linked=linked,
-            is_active=bool(membership.is_active),
-            created_at=membership.created_at,
-        )
+        return _build_admin_membership_item(membership, hospital, user, latest_inv)
 
     def list_global_specializations(
         self,
@@ -1629,7 +2922,7 @@ class PlatformService:
         page_size: int = 20,
     ) -> PlatformSpecializationListResponse:
         _require_super_admin(principal)
-        rows, total = self.repository.list_global_specializations(
+        items, total = self.repository.list_global_specializations(
             search=search,
             is_active=is_active,
             sort_by=sort_by,
@@ -1639,15 +2932,7 @@ class PlatformService:
         )
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
         return PlatformSpecializationListResponse(
-            items=[
-                PlatformSpecializationItem(
-                    specialization_id=s.specialization_id,
-                    specialization_name=s.specialization_name,
-                    is_active=bool(s.is_active),
-                    hospital_count=usage_count,
-                )
-                for s, usage_count in rows
-            ],
+            items=items,
             total=total,
             page=page,
             page_size=page_size,
@@ -1743,6 +3028,7 @@ class PlatformService:
         actor_user_id: int | None = None,
         event_type: str | None = None,
         entity_name: str | None = None,
+        outcome: AuditOutcomeValue | None = None,
         search: str | None = None,
         date_from: datetime | None = None,
         date_to: datetime | None = None,
@@ -1751,11 +3037,12 @@ class PlatformService:
         page_size: int = 20,
     ) -> AuditLogListResponse:
         _require_super_admin(principal)
-        rows, total = self.repository.list_audit_logs(
+        rows, total, event_types, entity_names = self.repository.list_audit_logs(
             hospital_id=hospital_id,
             actor_user_id=actor_user_id,
             event_type=event_type,
             entity_name=entity_name,
+            outcome=outcome,
             search=search,
             date_from=date_from,
             date_to=date_to,
@@ -1765,21 +3052,28 @@ class PlatformService:
         )
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
         return AuditLogListResponse(
-            items=[_audit_to_item(r) for r in rows],
+            items=enrich_audit_events(self.repository.session, rows),
             total=total,
             page=page,
             page_size=page_size,
             total_pages=total_pages,
+            available_event_types=event_types,
+            available_entity_names=entity_names,
         )
 
     def get_roles_catalog(self, principal: AuthenticatedPrincipal) -> PlatformRolesResponse:
         _require_super_admin(principal)
-        role_rows = list(
-            self.repository.session.execute(select(Role).order_by(Role.role_id.asc())).scalars()
+        role_rows = sorted(
+            self.repository.session.execute(select(Role).order_by(Role.role_id.asc())).scalars(),
+            key=lambda r: (ROLE_CANONICAL_ORDER.get(r.role_name, 99), r.role_id),
         )
         count_rows = self.repository.session.execute(
             select(UserRole.role_id, func.count(func.distinct(UserRole.user_id)))
-            .where(UserRole.is_active == True)  # noqa: E712
+            .join(UserAccount, UserAccount.user_id == UserRole.user_id)
+            .where(
+                UserRole.is_active == True,  # noqa: E712
+                UserAccount.account_status == AccountStatus.ACTIVE.value,
+            )
             .group_by(UserRole.role_id)
         ).all()
         counts = {int(rid): int(cnt) for rid, cnt in count_rows}
@@ -1790,6 +3084,7 @@ class PlatformService:
                 r.role_name,
                 ("Platform RBAC role.", []),
             )
+            policy = ROLE_POLICY_DETAILS.get(r.role_name, {})
             catalog.append(
                 RoleCatalogItem(
                     role_id=r.role_id,
@@ -1797,20 +3092,81 @@ class PlatformService:
                     description=desc,
                     user_count=counts.get(r.role_id, 0),
                     permissions=perms,
+                    scope=policy.get("scope", "Hospital"),
+                    identity_provider=policy.get(
+                        "identity_provider", "Microsoft Entra ID (Workforce)"
+                    ),
+                    mfa_required=bool(policy.get("mfa_required", True)),
+                    portal=policy.get("portal", "Admin Portal"),
+                    restrictions=str(policy.get("restrictions", "")),
                 )
             )
-        role_events = [
-            _audit_to_item(e)
-            for e in self.repository.session.execute(
+
+        # Build user-to-role assignments overview (up to 100 recent/active users)
+        users = list(
+            self.repository.session.execute(
+                select(UserAccount).order_by(UserAccount.user_id.asc()).limit(100)
+            ).scalars()
+        )
+        user_ids = [u.user_id for u in users]
+        user_role_map: dict[int, list[str]] = {uid: [] for uid in user_ids}
+        user_scope_map: dict[int, list[str]] = {uid: [] for uid in user_ids}
+        if user_ids:
+            for uid, rname in self.repository.session.execute(
+                select(UserRole.user_id, Role.role_name)
+                .join(Role, Role.role_id == UserRole.role_id)
+                .where(UserRole.user_id.in_(user_ids), UserRole.is_active == True)  # noqa: E712
+            ).all():
+                user_role_map[int(uid)].append(str(rname))
+
+            for uid, hname, hcode, rname in self.repository.session.execute(
+                select(
+                    HospitalMembership.user_id,
+                    Hospital.hospital_name,
+                    Hospital.hospital_code,
+                    Role.role_name,
+                )
+                .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+                .join(Role, Role.role_id == HospitalMembership.role_id)
+                .where(
+                    HospitalMembership.user_id.in_(user_ids),
+                    HospitalMembership.is_active == True,  # noqa: E712
+                )
+            ).all():
+                user_scope_map[int(uid)].append(f"{hname} ({hcode}) · {rname}")
+
+        role_assignments = [
+            PlatformRoleAssignmentItem(
+                user_id=u.user_id,
+                display_name=u.display_name,
+                email=u.email or "",
+                identity_provider=u.identity_provider,
+                account_status=u.account_status,
+                roles=sorted(
+                    user_role_map.get(u.user_id, []),
+                    key=lambda rn: ROLE_CANONICAL_ORDER.get(rn, 99),
+                ),
+                hospital_scopes=sorted(set(user_scope_map.get(u.user_id, []))),
+                is_current_user=u.user_id == principal.user_id,
+            )
+            for u in users
+        ]
+
+        raw_role_events = list(
+            self.repository.session.execute(
                 select(AuditEvent)
                 .where(
                     AuditEvent.entity_name.in_(["HospitalMembership", "UserAccount", "UserRole"])
                 )
                 .order_by(AuditEvent.occurred_at.desc(), AuditEvent.audit_event_id.desc())
-                .limit(15)
+                .limit(20)
             ).scalars()
-        ]
-        return PlatformRolesResponse(roles=catalog, recent_role_events=role_events)
+        )
+        return PlatformRolesResponse(
+            roles=catalog,
+            role_assignments=role_assignments,
+            recent_role_events=enrich_audit_events(self.repository.session, raw_role_events),
+        )
 
     def get_reports(
         self, principal: AuthenticatedPrincipal, *, days: int = 30
@@ -1851,7 +3207,7 @@ class PlatformService:
             db_auth_mode=settings.db_auth_mode,
             db_rls_enabled=settings.db_rls_enabled,
             mfa_required_for_admin_and_doctor=True,
-            email_delivery_configured=False,
+            email_delivery_configured=bool(settings.azure_communication_endpoint.strip()),
             self_assign_superadmin_allowed=False,
         )
 
@@ -1892,15 +3248,20 @@ class PlatformService:
                         f"{m.email} for {m.hospital_name} has not linked an Entra Object ID yet."
                     ),
                     occurred_at=m.created_at,
-                    target_path="/platform/hospital-admins",
+                    target_path="/platform/people?tab=admins",
                 )
             )
-        recent_events, _ = self.repository.list_audit_logs(page=1, page_size=15)
+        recent_events, _, _, _ = self.repository.list_audit_logs(page=1, page_size=15)
         for ev in recent_events:
             if not ev.event_type.startswith(SECURITY_EVENT_PREFIXES):
                 continue
             severity = (
-                "critical" if "Denied" in ev.event_type or "Revoked" in ev.event_type else "info"
+                "critical"
+                if any(
+                    tok in ev.event_type
+                    for tok in ("Denied", "Revoked", "Blocked", "Suspended")
+                )
+                else "info"
             )
             items.append(
                 PlatformNotificationItem(
@@ -1919,6 +3280,9 @@ class PlatformService:
     def get_system_health(self, principal: AuthenticatedPrincipal) -> PlatformSystemHealthResponse:
         _require_super_admin(principal)
         settings = get_settings()
+        bind = self.repository.session.get_bind()
+        dialect_name = bind.dialect.name if bind is not None else "unknown"
+
         db_status: str = "connected"
         latency_ms: float | None = None
         started = time.perf_counter()
@@ -1927,14 +3291,295 @@ class PlatformService:
             latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
         except Exception:
             db_status = "unavailable"
+
+        alembic_head: str | None = None
+        try:
+            alembic_head = get_alembic_head_revision()
+        except DatabaseInitializationError:
+            alembic_head = None
+
+        alembic_revision: str | None = None
+        schemas_verified = False
+        tables_verified = False
+        procedures_verified = False
+        roles_verified = False
+        schema_detail: str | None = None
+
+        if db_status == "connected":
+            if dialect_name == "mssql":
+                try:
+                    rev = self.repository.session.execute(
+                        text("SELECT version_num FROM dbo.alembic_version")
+                    ).scalar()
+                    alembic_revision = str(rev) if rev is not None else None
+                except SQLAlchemyError:
+                    alembic_revision = None
+
+                try:
+                    existing_schemas = {
+                        str(r[0])
+                        for r in self.repository.session.execute(
+                            text("SELECT name FROM sys.schemas WHERE name IN ('dbo', 'sec')")
+                        ).fetchall()
+                    }
+                    schemas_verified = all(s in existing_schemas for s in REQUIRED_SCHEMAS)
+
+                    existing_tables = {
+                        str(r[0])
+                        for r in self.repository.session.execute(
+                            text("SELECT name FROM sys.tables WHERE is_ms_shipped = 0")
+                        ).fetchall()
+                    }
+                    tables_verified = all(t in existing_tables for t in REQUIRED_TABLES)
+
+                    procedures_verified = all(
+                        self.repository.session.execute(
+                            text("SELECT OBJECT_ID(:obj, N'P')"), {"obj": f"{sch}.{proc}"}
+                        ).scalar()
+                        is not None
+                        for sch, proc in REQUIRED_PROCEDURES
+                    )
+
+                    existing_roles = {
+                        str(r[0])
+                        for r in self.repository.session.execute(
+                            text("SELECT RoleName FROM dbo.Role")
+                        ).fetchall()
+                    }
+                    roles_verified = all(r in existing_roles for r in CANONICAL_ROLES)
+                except SQLAlchemyError as exc:
+                    schema_detail = f"Schema inspection error ({type(exc).__name__})."
+            else:
+                # Non-MSSQL dialect (e.g. SQLite disposable test database)
+                try:
+                    existing_tables = {
+                        str(r[0])
+                        for r in self.repository.session.execute(
+                            text("SELECT name FROM sqlite_master WHERE type='table'")
+                        ).fetchall()
+                    }
+                    tables_verified = all(t in existing_tables for t in REQUIRED_TABLES)
+                    schemas_verified = True
+                    procedures_verified = False
+                    if "alembic_version" in existing_tables:
+                        rev = self.repository.session.execute(
+                            text("SELECT version_num FROM alembic_version")
+                        ).scalar()
+                        alembic_revision = str(rev) if rev is not None else None
+                    existing_roles = {
+                        str(r[0])
+                        for r in self.repository.session.execute(
+                            text("SELECT RoleName FROM Role")
+                        ).fetchall()
+                    }
+                    roles_verified = all(r in existing_roles for r in CANONICAL_ROLES)
+                    schema_detail = f"Verified against {dialect_name} test engine."
+                except SQLAlchemyError as exc:
+                    schema_detail = f"Schema inspection error ({type(exc).__name__})."
+
+        migration_status: HealthStateValue
+        if db_status != "connected":
+            migration_status = "unavailable"
+        elif alembic_revision is None:
+            migration_status = "not_configured" if dialect_name != "mssql" else "degraded"
+        elif alembic_head is not None and alembic_revision == alembic_head:
+            migration_status = "healthy"
+        else:
+            migration_status = "degraded"
+
+        schema_status: HealthStateValue
+        if db_status != "connected":
+            schema_status = "unavailable"
+            schema_detail = "Database is unavailable."
+        elif dialect_name == "mssql":
+            all_schema_ok = (
+                schemas_verified and tables_verified and procedures_verified and roles_verified
+            )
+            schema_status = "healthy" if all_schema_ok else "degraded"
+            if not all_schema_ok and not schema_detail:
+                missing: list[str] = []
+                if not schemas_verified:
+                    missing.append("schemas")
+                if not tables_verified:
+                    missing.append("tables")
+                if not procedures_verified:
+                    missing.append("stored procedures")
+                if not roles_verified:
+                    missing.append("canonical roles")
+                schema_detail = f"Missing required database objects: {', '.join(missing)}."
+            elif all_schema_ok:
+                schema_detail = (
+                    "All required schemas, tables, stored procedures, "
+                    "and canonical roles verified."
+                )
+        else:
+            schema_status = "healthy" if tables_verified and roles_verified else "degraded"
+
+        staff_entra_configured = bool(
+            settings.resolved_staff_issuer and settings.entra_staff_audience
+        )
+        patient_entra_configured = bool(
+            settings.resolved_patient_issuer and settings.entra_patient_audience
+        )
+        if settings.auth_mode == "entra":
+            auth_status: HealthStateValue = (
+                "healthy" if staff_entra_configured else "degraded"
+            )
+            auth_detail = (
+                "Microsoft Entra ID workforce issuer configured with mandatory MFA verification."
+                if staff_entra_configured
+                else (
+                    "AUTH_MODE=entra is active, but staff issuer/tenant configuration "
+                    "is incomplete."
+                )
+            )
+        else:
+            auth_status = "degraded"
+            auth_detail = (
+                "Development mock auth mode is active (local/development only; "
+                "prohibited in staging/production)."
+            )
+
+        email_configured = (
+            settings.is_graph_invitation_configured or settings.is_acs_email_configured
+        )
+        blob_configured = bool(settings.azure_storage_account_url.strip())
+        queue_configured = bool(settings.azure_queue_account_url.strip())
+        kv_configured = bool(settings.azure_key_vault_url.strip())
+        telemetry_configured = bool(settings.applicationinsights_connection_string.strip())
+
+        services: list[ServiceHealthItem] = [
+            ServiceHealthItem(
+                name="FastAPI Application Runtime",
+                category="core",
+                status="healthy" if db_status == "connected" else "degraded",
+                detail=(
+                    f"Serving {len(REGISTERED_MODULES)} modular monolith domains "
+                    f"(v{settings.app_version})."
+                ),
+            ),
+            ServiceHealthItem(
+                name="Microsoft SQL Server",
+                category="core",
+                status="healthy" if db_status == "connected" else "unavailable",
+                detail=(
+                    f"Connected via {settings.db_auth_mode} ({latency_ms} ms SELECT 1)."
+                    if db_status == "connected"
+                    else "Database connectivity check failed."
+                ),
+            ),
+            ServiceHealthItem(
+                name="Email & SMS Delivery (Azure Communication Services)",
+                category="messaging",
+                status="healthy" if email_configured else "not_configured",
+                detail=(
+                    "Azure Communication Services endpoint configured."
+                    if email_configured
+                    else (
+                        "No Azure Communication Services endpoint configured; "
+                        "invitations are recorded in SQL only."
+                    )
+                ),
+            ),
+            ServiceHealthItem(
+                name="Document Storage (Azure Blob Storage)",
+                category="integration",
+                status="healthy" if blob_configured else "not_configured",
+                detail=(
+                    "Private hospital-prefixed blob storage endpoint configured."
+                    if blob_configured
+                    else "Azure Blob Storage account URL is not configured in this environment."
+                ),
+            ),
+            ServiceHealthItem(
+                name="Background Workers (Azure Queue / Functions)",
+                category="background",
+                status="healthy" if queue_configured else "not_configured",
+                detail=(
+                    "Azure Queue Storage endpoint configured for asynchronous dispatch."
+                    if queue_configured
+                    else (
+                        "Queue dispatch endpoint is not configured; "
+                        "asynchronous worker pipelines are inactive."
+                    )
+                ),
+            ),
+            ServiceHealthItem(
+                name="Key Management (Azure Key Vault)",
+                category="integration",
+                status="healthy" if kv_configured else "not_configured",
+                detail=(
+                    "Azure Key Vault integration configured."
+                    if kv_configured
+                    else "Key Vault URL is not configured in this environment."
+                ),
+            ),
+            ServiceHealthItem(
+                name="Observability (Application Insights)",
+                category="integration",
+                status="healthy" if telemetry_configured else "not_configured",
+                detail=(
+                    "Application Insights telemetry export configured."
+                    if telemetry_configured
+                    else (
+                        "Application Insights telemetry is not configured; "
+                        "structured local logging is active."
+                    )
+                ),
+            ),
+        ]
+
+        if db_status != "connected":
+            overall_status: str = "unavailable"
+        elif (
+            schema_status == "degraded"
+            or migration_status == "degraded"
+            or auth_status == "degraded"
+        ):
+            overall_status = "degraded"
+        else:
+            overall_status = "healthy"
+
         return PlatformSystemHealthResponse(
+            overall_status=overall_status,  # type: ignore[arg-type]
             api_status="ok" if db_status == "connected" else "degraded",
             database_status=db_status,  # type: ignore[arg-type]
             database_latency_ms=latency_ms,
+            alembic_revision=alembic_revision,
+            alembic_head=alembic_head,
+            migration_status=migration_status,
+            schema_verification=SchemaVerificationStatus(
+                status=schema_status,
+                schemas_verified=schemas_verified,
+                tables_verified=tables_verified,
+                procedures_verified=procedures_verified,
+                roles_verified=roles_verified,
+                detail=schema_detail,
+            ),
+            auth_provider=AuthProviderHealth(
+                status=auth_status,
+                auth_mode=settings.auth_mode,
+                staff_entra_configured=staff_entra_configured,
+                patient_entra_configured=patient_entra_configured,
+                mfa_required_for_workforce=True,
+                self_assign_superadmin_allowed=False,
+                detail=auth_detail,
+            ),
+            email_delivery_status="configured" if email_configured else "not_configured",
+            services=services,
+            safe_environment=SafeEnvironmentInfo(
+                app_name=settings.app_name,
+                app_version=settings.app_version,
+                environment=settings.environment,
+                db_auth_mode=settings.db_auth_mode,
+                db_rls_enabled=settings.db_rls_enabled,
+                default_hospital_timezone=settings.default_hospital_timezone,
+                registered_modules_count=len(REGISTERED_MODULES),
+                registered_modules=[mod.MODULE_NAME for mod in REGISTERED_MODULES],
+            ),
             app_version=settings.app_version,
             environment=settings.environment,
             auth_mode=settings.auth_mode,
             db_rls_enabled=settings.db_rls_enabled,
-            email_delivery_status="not_configured",
             checked_at_utc=datetime.now(UTC),
         )

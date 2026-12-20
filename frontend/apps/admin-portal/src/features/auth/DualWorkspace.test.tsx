@@ -1,3 +1,4 @@
+import { ApiRequestError } from "@mediconnect/api-client";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
@@ -5,6 +6,7 @@ import App from "../../App";
 const msalState = vi.hoisted(() => ({
   isAuthenticated: true,
   accounts: [{ homeAccountId: "user-1", name: "Test Admin", username: "admin@mediconnect.local" }],
+  accessToken: "mock-entra-access-token" as string | null,
 }));
 
 const apiMocks = vi.hoisted(() => ({
@@ -35,6 +37,10 @@ const apiMocks = vi.hoisted(() => ({
     recent_hospitals: [],
     recent_audit_events: [],
     recent_security_events: [],
+  }),
+  getPlatformNotifications: vi.fn().mockResolvedValue({
+    items: [],
+    total: 0,
   }),
   getAdminDashboard: vi.fn().mockResolvedValue({
     generated_at_utc: "2026-12-19T00:00:00Z",
@@ -88,6 +94,14 @@ vi.mock("@azure/msal-react", () => ({
   }),
 }));
 
+vi.mock("../../auth/msalConfig", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../auth/msalConfig")>();
+  return {
+    ...actual,
+    acquireAdminApiAccessToken: vi.fn(async () => msalState.accessToken),
+  };
+});
+
 vi.mock("../../lib/api", () => ({
   registerAdminUnauthorizedHandler: vi.fn(),
   registerAdminHospitalIdProvider: vi.fn(),
@@ -95,6 +109,7 @@ vi.mock("../../lib/api", () => ({
     getApiHealth: apiMocks.getApiHealth,
     getCurrentPrincipal: apiMocks.getCurrentPrincipal,
     getPlatformDashboard: apiMocks.getPlatformDashboard,
+    getPlatformNotifications: apiMocks.getPlatformNotifications,
     getAdminDashboard: apiMocks.getAdminDashboard,
   },
 }));
@@ -103,6 +118,7 @@ describe("Dual-Workspace RBAC & Routing", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     msalState.isAuthenticated = true;
+    msalState.accessToken = "mock-entra-access-token";
   });
 
   it("routes SuperAdmin-only users to Platform Workspace and blocks Hospital routes", async () => {
@@ -120,10 +136,24 @@ describe("Dual-Workspace RBAC & Routing", () => {
 
     window.history.pushState({}, "", "/");
     const { unmount } = render(<App />);
-    expect(
-      await screen.findByText("MediConnect Multi-Tenant Control Plane"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Platform Overview")).toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: /hospital/i })).not.toBeInTheDocument();
+    // Verify simplified 8-area SuperAdmin navigation and absence of removed legacy items
+    for (const label of [
+      "Overview",
+      "Hospitals",
+      "People & Access",
+      "Clinical Directory",
+      "Reports & Analytics",
+      "Roles & Permissions",
+      "Audit & Security Logs",
+      "System Health",
+    ]) {
+      expect(screen.getByRole("link", { name: new RegExp(`^${label}$`, "i") })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole("link", { name: /Global Master Data/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Platform Settings/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Notifications/i })).toBeInTheDocument();
     unmount();
 
     // Direct navigation to HospitalAdmin route must be blocked
@@ -202,9 +232,7 @@ describe("Dual-Workspace RBAC & Routing", () => {
 
     // Enter Platform Workspace
     fireEvent.click(screen.getByRole("button", { name: "Enter Platform Workspace" }));
-    expect(
-      await screen.findByText("MediConnect Multi-Tenant Control Plane"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Platform Overview")).toBeInTheDocument();
 
     // Switch back to Workspace Selection
     fireEvent.click(screen.getByRole("button", { name: "Switch Workspace" }));
@@ -231,5 +259,29 @@ describe("Dual-Workspace RBAC & Routing", () => {
     window.history.pushState({}, "", "/");
     render(<App />);
     expect(await screen.findByText("Administrator Access Required")).toBeInTheDocument();
+  });
+
+  it("shows MediConnect Account Not Provisioned on 403 ACCOUNT_NOT_PROVISIONED", async () => {
+    apiMocks.getCurrentPrincipal.mockRejectedValue(
+      new ApiRequestError({
+        message: "Your Microsoft Entra ID account is authenticated, but no MediConnect user account is provisioned for it yet.",
+        statusCode: 403,
+        errorCode: "ACCOUNT_NOT_PROVISIONED",
+        correlationId: "corr-1",
+      }),
+    );
+
+    window.history.pushState({}, "", "/platform/dashboard");
+    render(<App />);
+    expect(await screen.findByText("MediConnect Account Not Provisioned")).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+  });
+
+  it("does not call /api/v1/identity/me when access token acquisition returns null", async () => {
+    msalState.accessToken = null;
+    window.history.pushState({}, "", "/platform/dashboard");
+    render(<App />);
+    await screen.findByText("Identity Verification Failed");
+    expect(apiMocks.getCurrentPrincipal).not.toHaveBeenCalled();
   });
 });

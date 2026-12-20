@@ -1,13 +1,10 @@
 import { InteractionStatus } from "@azure/msal-browser";
 import { useIsAuthenticated, useMsal } from "@azure/msal-react";
 import { ApiRequestError } from "@mediconnect/api-client";
-import type { CurrentPrincipal } from "@mediconnect/shared-types";
 import { TenantProvider } from "@mediconnect/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -19,36 +16,15 @@ import {
   registerAdminHospitalIdProvider,
   registerAdminUnauthorizedHandler,
 } from "../lib/api";
-import { adminLoginRequest } from "./msalConfig";
+import {
+  AdminAuthContext,
+  type AdminAuthContextValue,
+  type AdminAuthStatus,
+  type AdminWorkspace,
+} from "./useAdminAuth";
+import { acquireAdminApiAccessToken, adminLoginRequest } from "./msalConfig";
 
-export type AdminAuthStatus =
-  | "loading"
-  | "unauthenticated"
-  | "authorized"
-  | "forbidden_role"
-  | "mfa_required"
-  | "inactive_account"
-  | "error";
-
-export type AdminWorkspace = "platform" | "hospital";
-
-export interface AdminAuthContextValue {
-  status: AdminAuthStatus;
-  principal: CurrentPrincipal | null;
-  displayName: string | null;
-  isHospitalAdmin: boolean;
-  isSuperAdmin: boolean;
-  availableWorkspaces: readonly AdminWorkspace[];
-  activeWorkspace: AdminWorkspace | null;
-  selectWorkspace: (workspace: AdminWorkspace | null) => void;
-  errorMessage: string | null;
-  isSigningIn: boolean;
-  signIn: () => Promise<void>;
-  signOut: () => Promise<void>;
-  retryVerification: () => void;
-}
-
-const AdminAuthContext = createContext<AdminAuthContextValue | null>(null);
+export type { AdminAuthContextValue, AdminAuthStatus, AdminWorkspace };
 
 const ADMIN_TENANT_ROLES = ["HospitalAdmin"] as const;
 
@@ -84,7 +60,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       activeHospitalIdRef.current = null;
       setSelectedWorkspace(null);
       setSessionExpired(true);
-      setAuthActionError("Your session has expired or is not provisioned. Please sign in again.");
+      setAuthActionError("Your Microsoft Entra session has expired. Please sign in again.");
       queryClient.clear();
     });
     return () => {
@@ -94,8 +70,19 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   const identityQuery = useQuery({
     queryKey: ["admin-identity-me", activeAccount?.homeAccountId ?? "none"],
-    queryFn: () => adminApiClient.getCurrentPrincipal(),
-    enabled: isMsalAuthenticated && !isMsalBusy && !sessionExpired,
+    queryFn: async () => {
+      const token = await acquireAdminApiAccessToken();
+      if (!token) {
+        throw new ApiRequestError({
+          message: "Waiting for Microsoft Entra access token acquisition.",
+          statusCode: 401,
+          errorCode: "token_unavailable",
+          correlationId: null,
+        });
+      }
+      return adminApiClient.getCurrentPrincipal();
+    },
+    enabled: isMsalAuthenticated && !isMsalBusy && !sessionExpired && activeAccount !== null,
     retry: false,
   });
 
@@ -200,6 +187,15 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       const lower = message.toLowerCase();
 
       if (err instanceof ApiRequestError && err.statusCode === 403) {
+        if (err.errorCode === "ACCOUNT_NOT_PROVISIONED") {
+          return makeValue({
+            status: "not_provisioned",
+            principal: null,
+            displayName,
+            errorMessage: message,
+            isSigningIn: false,
+          });
+        }
         if (lower.includes("mfa")) {
           return makeValue({
             status: "mfa_required",
@@ -355,12 +351,4 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       </TenantProvider>
     </AdminAuthContext.Provider>
   );
-}
-
-export function useAdminAuth(): AdminAuthContextValue {
-  const ctx = useContext(AdminAuthContext);
-  if (!ctx) {
-    throw new Error("useAdminAuth must be used within AdminAuthProvider.");
-  }
-  return ctx;
 }

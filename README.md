@@ -116,7 +116,28 @@ If using Docker for SQL Server & Azurite:
 docker compose up -d mssql azurite
 ```
 
-If using an existing local SQL Server 2022 instance, ensure Mixed Mode Authentication is enabled and `MediConnectDev` exists, then install backend dependencies and run Alembic migrations:
+If using an existing local SQL Server 2022 instance, ensure Mixed Mode Authentication is enabled. You can either let MediConnect **automatically create, migrate, and initialize** the local database on backend startup (zero manual SSMS setup), or run Alembic manually:
+
+**Option A — Automatic Local Database Provisioning (Zero SSMS Setup):**
+
+Configure these variables in your local `.env` (never enable in `staging` or `production`):
+
+```env
+ENVIRONMENT=local
+DB_AUTO_CREATE=true
+DB_AUTO_MIGRATE=true
+DB_AUTO_SEED=true
+DB_BOOTSTRAP_AUTH_MODE=windows_integrated   # or sql_password with DB_BOOTSTRAP_USER & DB_BOOTSTRAP_PASSWORD
+```
+
+On startup, `backend/app/database/bootstrap.py`:
+1. Connects to `master` using the **separate bootstrap identity** (leaving `mediconnect_app` least-privilege without `sysadmin`).
+2. Creates the configured database if missing and maps `mediconnect_migrator` (`db_owner`) and `mediconnect_app` (`db_datareader`, `db_datawriter`).
+3. Acquires a SQL Server `sp_getapplock` so concurrent workers serialize Alembic upgrades to HEAD.
+4. Verifies `ONLINE` state, Alembic HEAD, required schemas (`dbo`, `sec`), tables, `sec.usp_record_global_audit_event`, and all 4 canonical roles (`SuperAdmin`, `HospitalAdmin`, `Doctor`, `Patient`).
+5. Exposes secret-free initialization verification at `GET /health/db`.
+
+**Option B — Manual Migration:**
 
 ```powershell
 cd backend
@@ -146,6 +167,29 @@ uv run python -m app.modules.identity.staff_cli `
   --email "<WORKFORCE_EMAIL>" `
   --role Admin
 ```
+
+#### Bootstrapping Your Own Initial SuperAdmin (Team-Safe Local Onboarding)
+
+Each developer keeps their own personal `.env` (git-ignored; **never** commit real Object IDs, emails, or secrets):
+
+1. Obtain your immutable **Object ID (`oid`)** from **Microsoft Entra admin center -> Users -> Your User -> Object ID** (or from a decoded Entra ID token's `oid` claim).
+2. Provision your account via the one-time CLI **or** optional local startup config:
+   - **Option 1 — One-time CLI:**
+     ```powershell
+     cd backend
+     uv run python -m app.modules.identity.bootstrap_superadmin `
+       --oid "<YOUR_ENTRA_OBJECT_ID>" `
+       --email "<YOUR_WORKFORCE_EMAIL>" `
+       --display-name "<YOUR_NAME>"
+     ```
+   - **Option 2 — Automatic Local Startup Bootstrap (prohibited in `staging`/`production`):**
+     ```env
+     MEDICONNECT_BOOTSTRAP_ADMIN_ENABLED=true
+     MEDICONNECT_BOOTSTRAP_ADMIN_OID=<your-entra-object-id-guid>
+     MEDICONNECT_BOOTSTRAP_ADMIN_EMAIL=<your-workforce-email>
+     MEDICONNECT_BOOTSTRAP_ADMIN_NAME=<your-display-name>
+     ```
+3. **Shared development database safety:** Keep `MEDICONNECT_BOOTSTRAP_ADMIN_ENABLED=false` by default in shared environments so only explicitly configured developer identities are provisioned, and existing accounts/roles are never overwritten. Once provisioned, normal sign-in always resolves from `dbo.UserAccount` and `dbo.UserRole` — never from bootstrap env vars.
 
 ### Step 4 — Start the Backend API & Frontend Portals
 

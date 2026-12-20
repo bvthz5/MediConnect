@@ -44,7 +44,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode using the dedicated migration account / Azure SQL engine."""
-    settings = get_settings()
+    settings = config.attributes.get("settings") or get_settings()
     connectable = create_database_engine(
         settings,
         use_migration_credentials=True,

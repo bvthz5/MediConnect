@@ -24,6 +24,7 @@ from app.modules.documents.models import MedicalDocument
 from app.modules.hospital.models import (
     Department,
     Hospital,
+    HospitalAdminInvitation,
     HospitalConfiguration,
     HospitalDoctor,
     HospitalMembership,
@@ -66,6 +67,7 @@ __all__ = [
     "DoctorSpecialization",
     "DoctorWorkingHour",
     "Hospital",
+    "HospitalAdminInvitation",
     "HospitalConfiguration",
     "HospitalDoctor",
     "HospitalHoliday",

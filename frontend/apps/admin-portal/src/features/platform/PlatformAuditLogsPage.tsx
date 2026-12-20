@@ -1,15 +1,48 @@
 import type { AuditLogItem } from "@mediconnect/shared-types";
-import { StatePanel, StatusBadge } from "@mediconnect/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { extractPlatformError, fetchPlatformAuditLogs, platformKeys } from "./platformApi";
+import { useSearchParams } from "react-router-dom";
+import { AdminIcon } from "../../components/AdminIcon";
+import {
+  DetailDrawer,
+  EmptyState,
+  ErrorState,
+  FilterBar,
+  formatDateTime,
+  formatNumber,
+  PageHeader,
+  PaginationBar,
+  SemanticBadge,
+  TableSkeleton,
+} from "./components/PlatformPrimitives";
+import { useToast } from "./components/ToastProvider";
+import {
+  extractPlatformError,
+  fetchPlatformAuditLogs,
+  fetchPlatformHospitals,
+  platformKeys,
+} from "./platformApi";
 
 export function PlatformAuditLogsPage() {
+  const { pushToast } = useToast();
+  const [searchParams] = useSearchParams();
+
   const [search, setSearch] = useState("");
+  const [eventType, setEventType] = useState("");
   const [entityName, setEntityName] = useState("");
+  const [hospitalId, setHospitalId] = useState(searchParams.get("hospital_id") ?? "");
+  const [outcome, setOutcome] = useState(searchParams.get("outcome") ?? "");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
   const [page, setPage] = useState(1);
   const [selectedEvent, setSelectedEvent] = useState<AuditLogItem | null>(null);
+
+  const hospitalsQuery = useQuery({
+    queryKey: platformKeys.hospitals({ page: "1", page_size: "100", sort_by: "hospital_name", sort_dir: "asc" }),
+    queryFn: () =>
+      fetchPlatformHospitals({ page: "1", page_size: "100", sort_by: "hospital_name", sort_dir: "asc" }),
+  });
 
   const params: Record<string, string> = {
     page: String(page),
@@ -17,7 +50,12 @@ export function PlatformAuditLogsPage() {
     sort_dir: sortDir,
   };
   if (search.trim()) params.search = search.trim();
+  if (eventType) params.event_type = eventType;
   if (entityName) params.entity_name = entityName;
+  if (hospitalId) params.hospital_id = hospitalId;
+  if (outcome) params.outcome = outcome;
+  if (dateFrom) params.date_from = `${dateFrom}T00:00:00Z`;
+  if (dateTo) params.date_to = `${dateTo}T23:59:59Z`;
 
   const query = useQuery({
     queryKey: platformKeys.auditLogs(params),
@@ -25,21 +63,29 @@ export function PlatformAuditLogsPage() {
   });
 
   const data = query.data;
+  const hospitals = hospitalsQuery.data?.items ?? [];
+  const hasFilters = Boolean(
+    search.trim() || eventType || entityName || hospitalId || outcome || dateFrom || dateTo,
+  );
 
   const exportCsv = () => {
     if (!data) return;
     const escape = (val: string) => `"${val.replace(/"/g, '""')}"`;
     const rows = [
-      "AuditEventID,OccurredAt,EventType,EntityName,EntityID,HospitalID,ActorUserID,Summary",
+      "AuditEventID,OccurredAt,Outcome,EventType,EntityName,EntityID,HospitalID,HospitalCode,ActorUserID,ActorName,CorrelationID,Summary",
       ...data.items.map((item) =>
         [
           item.audit_event_id,
           item.occurred_at,
+          item.outcome ?? "Success",
           escape(item.event_type),
           escape(item.entity_name),
           escape(item.entity_id ?? ""),
           item.hospital_id ?? "",
+          escape(item.hospital_code ?? "GLOBAL"),
           item.actor_user_id ?? "",
+          escape(item.actor_display_name ?? "System"),
+          escape(item.correlation_id ?? ""),
           escape(item.event_summary),
         ].join(","),
       ),
@@ -51,118 +97,276 @@ export function PlatformAuditLogsPage() {
     link.download = `mediconnect-audit-logs-page-${data.page}.csv`;
     link.click();
     URL.revokeObjectURL(url);
+    pushToast({
+      tone: "success",
+      title: "Audit log CSV exported",
+      description: `Exported ${data.items.length} immutable audit records.`,
+    });
+  };
+
+  const exportJson = () => {
+    if (!data) return;
+    const blob = new Blob([JSON.stringify(data.items, null, 2)], {
+      type: "application/json;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `mediconnect-audit-logs-page-${data.page}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    pushToast({
+      tone: "success",
+      title: "Audit log JSON exported",
+      description: `Exported ${data.items.length} immutable audit records.`,
+    });
+  };
+
+  const copyCorrelation = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      pushToast({ tone: "info", title: "Correlation ID copied" });
+    } catch {
+      pushToast({ tone: "warning", title: "Unable to copy to clipboard" });
+    }
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-900">Platform Audit Trail</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Append-only security and administrative audit events across MediConnect.
-          </p>
-        </div>
-        <button
-          type="button"
-          disabled={!data || data.items.length === 0}
-          onClick={exportCsv}
-          className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-        >
-          Export CSV
-        </button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Security & Compliance Investigation"
+        title="Audit & Security Logs"
+        description="Append-only security, access control, lifecycle, and clinical administration audit trail. Records cannot be edited or deleted."
+        meta={
+          data ? (
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+              {formatNumber(data.total)} events
+            </span>
+          ) : null
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => void query.refetch()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <AdminIcon name="refresh" className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+            <button
+              type="button"
+              disabled={!data || data.items.length === 0}
+              onClick={exportJson}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+            >
+              <AdminIcon name="download" className="h-3.5 w-3.5" />
+              JSON
+            </button>
+            <button
+              type="button"
+              disabled={!data || data.items.length === 0}
+              onClick={exportCsv}
+              className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-800 disabled:opacity-45"
+            >
+              <AdminIcon name="download" className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
+          </>
+        }
+      />
 
-      <div className="flex flex-wrap gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <input
-          type="search"
-          aria-label="Search platform audit logs"
-          value={search}
+      <FilterBar
+        searchValue={search}
+        onSearchChange={(val) => {
+          setSearch(val);
+          setPage(1);
+        }}
+        searchLabel="Search audit logs"
+        searchPlaceholder="Search by event type, actor name/email, entity, or summary..."
+        hasActiveFilters={hasFilters}
+        onReset={() => {
+          setSearch("");
+          setEventType("");
+          setEntityName("");
+          setHospitalId("");
+          setOutcome("");
+          setDateFrom("");
+          setDateTo("");
+          setPage(1);
+        }}
+      >
+        <select
+          aria-label="Filter by outcome"
+          value={outcome}
           onChange={(e) => {
-            setSearch(e.target.value);
+            setOutcome(e.target.value);
             setPage(1);
           }}
-          placeholder="Search by event type, entity, or summary..."
-          className="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
+          className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+        >
+          <option value="">All outcomes</option>
+          <option value="Success">Success</option>
+          <option value="Denied">Denied</option>
+          <option value="Failure">Failure</option>
+        </select>
+
         <select
-          aria-label="Filter audit logs by entity"
+          aria-label="Filter by event type"
+          value={eventType}
+          onChange={(e) => {
+            setEventType(e.target.value);
+            setPage(1);
+          }}
+          className="max-w-[180px] rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+        >
+          <option value="">All event types</option>
+          {(data?.available_event_types ?? []).map((et) => (
+            <option key={et} value={et}>
+              {et}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Filter by entity"
           value={entityName}
           onChange={(e) => {
             setEntityName(e.target.value);
             setPage(1);
           }}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+          className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
         >
           <option value="">All entities</option>
-          <option value="Hospital">Hospital</option>
-          <option value="HospitalMembership">HospitalMembership</option>
-          <option value="UserAccount">UserAccount</option>
-          <option value="Specialization">Specialization</option>
+          {(data?.available_entity_names?.length
+            ? data.available_entity_names
+            : ["Hospital", "HospitalMembership", "UserAccount", "UserRole", "Department", "Doctor", "Specialization"]
+          ).map((ent) => (
+            <option key={ent} value={ent}>
+              {ent}
+            </option>
+          ))}
         </select>
+
+        <select
+          aria-label="Filter by hospital scope"
+          value={hospitalId}
+          onChange={(e) => {
+            setHospitalId(e.target.value);
+            setPage(1);
+          }}
+          className="max-w-[180px] rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+        >
+          <option value="">All scopes</option>
+          {hospitals.map((h) => (
+            <option key={h.hospital_id} value={String(h.hospital_id)}>
+              {h.hospital_name}
+            </option>
+          ))}
+        </select>
+
+        <input
+          type="date"
+          aria-label="Date from"
+          value={dateFrom}
+          onChange={(e) => {
+            setDateFrom(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700"
+        />
+        <input
+          type="date"
+          aria-label="Date to"
+          value={dateTo}
+          onChange={(e) => {
+            setDateTo(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700"
+        />
+
         <button
           type="button"
           onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
         >
-          {sortDir === "desc" ? "↓ Newest first" : "↑ Oldest first"}
+          {sortDir === "desc" ? "↓ Newest" : "↑ Oldest"}
         </button>
-      </div>
+      </FilterBar>
 
       {query.isLoading ? (
-        <StatePanel
-          variant="loading"
-          title="Loading audit logs"
-          description="Fetching audit events..."
-        />
+        <TableSkeleton rows={8} cols={6} />
       ) : query.isError ? (
-        <StatePanel
-          variant="error"
+        <ErrorState
           title="Unable to load audit logs"
-          description={extractPlatformError(query.error, "Failed to load audit logs.")}
+          description={extractPlatformError(query.error, "Failed to retrieve audit events.")}
+          onRetry={() => void query.refetch()}
         />
       ) : !data || data.items.length === 0 ? (
-        <StatePanel
-          variant="empty"
-          title="No audit events"
-          description="No matching audit records."
+        <EmptyState
+          icon="shieldCheck"
+          title="No matching audit events"
+          description="Try broadening your search, date range, or scope filters."
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="overflow-hidden rounded-lg border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-              <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
+            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+              <thead className="bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Timestamp (UTC)</th>
-                  <th className="px-4 py-3">Event</th>
-                  <th className="px-4 py-3">Entity</th>
-                  <th className="px-4 py-3">Hospital</th>
+                  <th className="px-4 py-3">Timestamp</th>
+                  <th className="px-4 py-3">Outcome</th>
+                  <th className="px-4 py-3">Event Type</th>
+                  <th className="px-4 py-3">Actor</th>
+                  <th className="px-4 py-3">Target &amp; Scope</th>
                   <th className="px-4 py-3">Summary</th>
-                  <th className="px-4 py-3 text-right">Inspect</th>
+                  <th className="px-4 py-3 text-right">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {data.items.map((item) => (
-                  <tr key={item.audit_event_id} className="hover:bg-slate-50/70">
-                    <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
-                      {new Date(item.occurred_at).toLocaleString()}
+                  <tr key={item.audit_event_id} className="transition-colors hover:bg-slate-50/70">
+                    <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500">
+                      {formatDateTime(item.occurred_at)}
                     </td>
                     <td className="px-4 py-3">
-                      <StatusBadge tone="info">{item.event_type}</StatusBadge>
+                      <SemanticBadge>{item.outcome ?? "Success"}</SemanticBadge>
                     </td>
-                    <td className="px-4 py-3 text-xs text-slate-600">
-                      {item.entity_name} {item.entity_id ? `#${item.entity_id}` : ""}
+                    <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-900">
+                      {item.event_type}
                     </td>
-                    <td className="px-4 py-3 text-xs text-slate-600">
-                      {item.hospital_id ? `Hospital #${item.hospital_id}` : "Global"}
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-slate-800">
+                        {item.actor_display_name ??
+                          (item.actor_user_id ? `User #${item.actor_user_id}` : "System")}
+                      </p>
+                      {item.actor_email && (
+                        <p className="text-[11px] text-slate-400">{item.actor_email}</p>
+                      )}
                     </td>
-                    <td className="px-4 py-3 text-slate-700">{item.event_summary}</td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-slate-800">
+                        {item.entity_name} {item.entity_id ? `#${item.entity_id}` : ""}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {item.hospital_name
+                          ? `${item.hospital_name} (${item.hospital_code})`
+                          : item.hospital_id
+                            ? `Hospital #${item.hospital_id}`
+                            : "Platform Global"}
+                      </p>
+                    </td>
+                    <td className="max-w-md px-4 py-3 text-slate-700">
+                      <p className="line-clamp-2">{item.event_summary}</p>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
                       <button
                         type="button"
                         onClick={() => setSelectedEvent(item)}
-                        className="rounded px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                        className="rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
                       >
-                        View
+                        Inspect
                       </button>
                     </td>
                   </tr>
@@ -170,82 +374,106 @@ export function PlatformAuditLogsPage() {
               </tbody>
             </table>
           </div>
-          <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
-            <span>
-              Page {data.page} of {data.total_pages} ({data.total} total)
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={data.page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="rounded border border-slate-300 bg-white px-2.5 py-1 disabled:opacity-50"
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                disabled={data.page >= data.total_pages}
-                onClick={() => setPage((p) => p + 1)}
-                className="rounded border border-slate-300 bg-white px-2.5 py-1 disabled:opacity-50"
-              >
-                Next
-              </button>
-            </div>
-          </div>
+          <PaginationBar
+            page={data.page}
+            totalPages={data.total_pages}
+            total={data.total}
+            pageSize={data.page_size}
+            onPageChange={setPage}
+          />
         </div>
       )}
 
-      {selectedEvent && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
-        >
-          <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl">
-            <div className="flex items-start justify-between">
-              <h3 className="text-lg font-semibold text-slate-900">
-                Audit Event #{selectedEvent.audit_event_id}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSelectedEvent(null)}
-                className="rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
-              >
-                Close
-              </button>
-            </div>
-            <dl className="mt-4 grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <dt className="text-slate-500">Event Type</dt>
-                <dd className="font-semibold text-slate-900">{selectedEvent.event_type}</dd>
-              </div>
+      {/* Event Inspector Slide-Over Drawer */}
+      <DetailDrawer
+        open={selectedEvent !== null}
+        title={selectedEvent ? `Audit Event #${selectedEvent.audit_event_id}` : ""}
+        subtitle={selectedEvent?.event_type}
+        badge={
+          selectedEvent ? (
+            <SemanticBadge>{selectedEvent.outcome ?? "Success"}</SemanticBadge>
+          ) : undefined
+        }
+        onClose={() => setSelectedEvent(null)}
+      >
+        {selectedEvent && (
+          <div className="space-y-4 text-xs">
+            <dl className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2">
               <div>
                 <dt className="text-slate-500">Occurred At</dt>
-                <dd className="text-slate-900">
-                  {new Date(selectedEvent.occurred_at).toLocaleString()}
+                <dd className="mt-0.5 font-semibold tabular-nums text-slate-900">
+                  {formatDateTime(selectedEvent.occurred_at)}
                 </dd>
               </div>
               <div>
-                <dt className="text-slate-500">Entity</dt>
-                <dd className="text-slate-900">
-                  {selectedEvent.entity_name} ({selectedEvent.entity_id ?? "—"})
+                <dt className="text-slate-500">Outcome</dt>
+                <dd className="mt-0.5">
+                  <SemanticBadge>{selectedEvent.outcome ?? "Success"}</SemanticBadge>
                 </dd>
               </div>
               <div>
-                <dt className="text-slate-500">Scope / Actor</dt>
-                <dd className="text-slate-900">
-                  {selectedEvent.hospital_id ? `Hospital #${selectedEvent.hospital_id}` : "Global"}{" "}
-                  · Actor #{selectedEvent.actor_user_id ?? "System"}
+                <dt className="text-slate-500">Actor</dt>
+                <dd className="mt-0.5 font-semibold text-slate-900">
+                  {selectedEvent.actor_display_name ??
+                    (selectedEvent.actor_user_id ? `User #${selectedEvent.actor_user_id}` : "System")}
+                </dd>
+                {selectedEvent.actor_email && (
+                  <p className="text-[11px] text-slate-500">{selectedEvent.actor_email}</p>
+                )}
+              </div>
+              <div>
+                <dt className="text-slate-500">Target Entity</dt>
+                <dd className="mt-0.5 font-semibold text-slate-900">
+                  {selectedEvent.entity_name}{" "}
+                  {selectedEvent.entity_id ? `#${selectedEvent.entity_id}` : ""}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Hospital Scope</dt>
+                <dd className="mt-0.5 font-medium text-slate-900">
+                  {selectedEvent.hospital_name
+                    ? `${selectedEvent.hospital_name} (${selectedEvent.hospital_code})`
+                    : selectedEvent.hospital_id
+                      ? `Hospital #${selectedEvent.hospital_id}`
+                      : "Platform Global"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Correlation ID</dt>
+                <dd className="mt-0.5 flex items-center gap-1.5">
+                  <span className="break-all font-mono text-[11px] text-slate-800">
+                    {selectedEvent.correlation_id ?? "—"}
+                  </span>
+                  {selectedEvent.correlation_id && (
+                    <button
+                      type="button"
+                      aria-label="Copy correlation ID"
+                      onClick={() => void copyCorrelation(selectedEvent.correlation_id!)}
+                      className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                    >
+                      <AdminIcon name="copy" className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </dd>
               </div>
             </dl>
-            <div className="mt-4 rounded-lg bg-slate-50 p-3 text-sm text-slate-800">
-              {selectedEvent.event_summary}
+
+            <section className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Recorded Summary
+              </p>
+              <p className="mt-2 text-sm leading-relaxed text-slate-800">
+                {selectedEvent.event_summary}
+              </p>
+            </section>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] text-slate-600">
+              Append-only compliance record: audit logs are immutable and sanitized so access
+              tokens, passwords, and client secrets are never stored or displayed.
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </DetailDrawer>
     </div>
   );
 }

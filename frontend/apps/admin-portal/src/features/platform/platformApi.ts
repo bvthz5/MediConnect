@@ -3,6 +3,18 @@ import type {
   AuditLogListResponse,
   PlatformAssignHospitalAdminRequest,
   PlatformDashboardResponse,
+  PlatformDepartmentCreateRequest,
+  PlatformDepartmentDetailResponse,
+  PlatformDepartmentItem,
+  PlatformDepartmentListResponse,
+  PlatformDepartmentUpdateRequest,
+  PlatformDoctorAffiliationCreateRequest,
+  PlatformDoctorAffiliationUpdateRequest,
+  PlatformDoctorCreateRequest,
+  PlatformDoctorDetailResponse,
+  PlatformDoctorListResponse,
+  PlatformDoctorSummary,
+  PlatformDoctorUpdateRequest,
   PlatformHospitalAdminInviteRequest,
   PlatformHospitalAdminInviteResponse,
   PlatformHospitalAdminListResponse,
@@ -10,6 +22,8 @@ import type {
   PlatformHospitalCreateRequest,
   PlatformHospitalDetailResponse,
   PlatformHospitalListResponse,
+  PlatformHospitalSpecializationAdoptionItem,
+  PlatformHospitalSpecializationAdoptionResponse,
   PlatformHospitalSummary,
   PlatformHospitalUpdateRequest,
   PlatformLinkAdminIdentityRequest,
@@ -22,15 +36,18 @@ import type {
   PlatformSpecializationListResponse,
   PlatformSpecializationUpdateRequest,
   PlatformSystemHealthResponse,
+  PlatformUserActionReasonRequest,
   PlatformUserDetailResponse,
   PlatformUserListResponse,
+  PlatformUserRoleAssignRequest,
   PlatformUserSummary,
+  RoleName,
 } from "@mediconnect/shared-types";
 import { adminApiClient } from "../../lib/api";
 
 export function extractPlatformError(err: unknown, fallback: string): string {
   if (err instanceof ApiRequestError) {
-    if (err.statusCode === 403) {
+    if (err.statusCode === 403 && !err.message) {
       return "Access denied: verified SuperAdmin MFA is required.";
     }
     return err.message || fallback;
@@ -58,12 +75,31 @@ export const platformKeys = {
     ["platform", "specializations", params] as const,
   specializationsAll: ["platform", "specializations"] as const,
   auditLogs: (params: Record<string, string>) => ["platform", "audit-logs", params] as const,
+  auditLogsAll: ["platform", "audit-logs"] as const,
   roles: ["platform", "roles"] as const,
   reports: (params?: Record<string, string>) => ["platform", "reports", params ?? {}] as const,
   settings: ["platform", "settings"] as const,
   notifications: ["platform", "notifications"] as const,
   systemHealth: ["platform", "system-health"] as const,
+  // Clinical Directory keys
+  clinicalDepartments: (params: Record<string, string>) =>
+    ["platform", "clinical", "departments", params] as const,
+  clinicalDepartmentsAll: ["platform", "clinical", "departments"] as const,
+  clinicalDepartmentDetail: (departmentId: number) =>
+    ["platform", "clinical", "department-detail", departmentId] as const,
+  clinicalDoctors: (params: Record<string, string>) =>
+    ["platform", "clinical", "doctors", params] as const,
+  clinicalDoctorsAll: ["platform", "clinical", "doctors"] as const,
+  clinicalDoctorDetail: (doctorId: number) =>
+    ["platform", "clinical", "doctor-detail", doctorId] as const,
+  hospitalSpecAdoption: (hospitalId: number) =>
+    ["platform", "clinical", "hospital-specializations", hospitalId] as const,
+  hospitalSpecAdoptionAll: ["platform", "clinical", "hospital-specializations"] as const,
 };
+
+// ---------------------------------------------------------------------------
+// Dashboard, Hospitals, People & Access, Governance
+// ---------------------------------------------------------------------------
 
 export function fetchPlatformDashboard(
   params?: Record<string, string>,
@@ -105,8 +141,18 @@ export function setPlatformHospitalActive(
     : adminApiClient.deactivatePlatformHospital(hospitalId);
 }
 
+export function reactivatePlatformHospital(
+  hospitalId: number,
+): Promise<PlatformHospitalSummary> {
+  return adminApiClient.reactivatePlatformHospital(hospitalId);
+}
+
 export function suspendPlatformHospital(hospitalId: number): Promise<PlatformHospitalSummary> {
   return adminApiClient.suspendPlatformHospital(hospitalId);
+}
+
+export function deletePlatformHospital(hospitalId: number): Promise<void> {
+  return adminApiClient.deletePlatformHospital(hospitalId);
 }
 
 export function fetchPlatformUsers(
@@ -126,6 +172,41 @@ export function setPlatformUserActive(
   return active
     ? adminApiClient.activatePlatformUser(userId)
     : adminApiClient.deactivatePlatformUser(userId);
+}
+
+export function suspendPlatformUser(
+  userId: number,
+  payload?: PlatformUserActionReasonRequest,
+): Promise<PlatformUserSummary> {
+  return adminApiClient.suspendPlatformUser(userId, payload);
+}
+
+export function blockPlatformUser(
+  userId: number,
+  payload?: PlatformUserActionReasonRequest,
+): Promise<PlatformUserSummary> {
+  return adminApiClient.blockPlatformUser(userId, payload);
+}
+
+export function linkPlatformUserIdentity(
+  userId: number,
+  payload: PlatformLinkAdminIdentityRequest,
+): Promise<PlatformUserSummary> {
+  return adminApiClient.linkPlatformUserIdentity(userId, payload);
+}
+
+export function assignPlatformUserRole(
+  userId: number,
+  payload: PlatformUserRoleAssignRequest,
+): Promise<PlatformUserSummary> {
+  return adminApiClient.assignPlatformUserRole(userId, payload);
+}
+
+export function revokePlatformUserRole(
+  userId: number,
+  roleName: RoleName,
+): Promise<PlatformUserSummary> {
+  return adminApiClient.revokePlatformUserRole(userId, roleName);
 }
 
 export function fetchPlatformHospitalAdmins(
@@ -219,4 +300,170 @@ export function fetchPlatformNotifications(): Promise<PlatformNotificationsRespo
 
 export function fetchPlatformSystemHealth(): Promise<PlatformSystemHealthResponse> {
   return adminApiClient.getPlatformSystemHealth();
+}
+
+// ---------------------------------------------------------------------------
+// Clinical Directory API helpers
+// ---------------------------------------------------------------------------
+
+export function fetchClinicalDepartments(
+  params: Record<string, string>,
+): Promise<PlatformDepartmentListResponse> {
+  return adminApiClient.listClinicalDepartments(params);
+}
+
+export function fetchClinicalDepartmentDetail(
+  departmentId: number,
+): Promise<PlatformDepartmentDetailResponse> {
+  return adminApiClient.getClinicalDepartmentDetail(departmentId);
+}
+
+export function createClinicalDepartment(
+  payload: PlatformDepartmentCreateRequest,
+): Promise<PlatformDepartmentItem> {
+  return adminApiClient.createClinicalDepartment(payload);
+}
+
+export function updateClinicalDepartment(
+  departmentId: number,
+  payload: PlatformDepartmentUpdateRequest,
+): Promise<PlatformDepartmentItem> {
+  return adminApiClient.updateClinicalDepartment(departmentId, payload);
+}
+
+export function activateClinicalDepartment(
+  departmentId: number,
+): Promise<PlatformDepartmentItem> {
+  return adminApiClient.activateClinicalDepartment(departmentId);
+}
+
+export function deactivateClinicalDepartment(
+  departmentId: number,
+): Promise<PlatformDepartmentItem> {
+  return adminApiClient.deactivateClinicalDepartment(departmentId);
+}
+
+export function archiveClinicalDepartment(
+  departmentId: number,
+): Promise<PlatformDepartmentItem> {
+  return adminApiClient.archiveClinicalDepartment(departmentId);
+}
+
+export function deleteClinicalDepartment(departmentId: number): Promise<void> {
+  return adminApiClient.deleteClinicalDepartment(departmentId);
+}
+
+export function fetchClinicalDoctors(
+  params: Record<string, string>,
+): Promise<PlatformDoctorListResponse> {
+  return adminApiClient.listClinicalDoctors(params);
+}
+
+export function fetchClinicalDoctorDetail(
+  doctorId: number,
+): Promise<PlatformDoctorDetailResponse> {
+  return adminApiClient.getClinicalDoctorDetail(doctorId);
+}
+
+export function createClinicalDoctor(
+  payload: PlatformDoctorCreateRequest,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.createClinicalDoctor(payload);
+}
+
+export function updateClinicalDoctor(
+  doctorId: number,
+  payload: PlatformDoctorUpdateRequest,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.updateClinicalDoctor(doctorId, payload);
+}
+
+export function activateClinicalDoctor(
+  doctorId: number,
+  hospitalId?: number,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.activateClinicalDoctor(doctorId, hospitalId);
+}
+
+export function deactivateClinicalDoctor(
+  doctorId: number,
+  hospitalId?: number,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.deactivateClinicalDoctor(doctorId, hospitalId);
+}
+
+export function suspendClinicalDoctor(
+  doctorId: number,
+  payload?: PlatformUserActionReasonRequest,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.suspendClinicalDoctor(doctorId, payload);
+}
+
+export function blockClinicalDoctorLogin(
+  doctorId: number,
+  payload?: PlatformUserActionReasonRequest,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.blockClinicalDoctorLogin(doctorId, payload);
+}
+
+export function restoreClinicalDoctor(doctorId: number): Promise<PlatformDoctorSummary> {
+  return adminApiClient.restoreClinicalDoctor(doctorId);
+}
+
+export function addClinicalDoctorAffiliation(
+  doctorId: number,
+  payload: PlatformDoctorAffiliationCreateRequest,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.addClinicalDoctorAffiliation(doctorId, payload);
+}
+
+export function updateClinicalDoctorAffiliation(
+  doctorId: number,
+  hospitalId: number,
+  payload: PlatformDoctorAffiliationUpdateRequest,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.updateClinicalDoctorAffiliation(doctorId, hospitalId, payload);
+}
+
+export function removeClinicalDoctorAffiliation(
+  doctorId: number,
+  hospitalId: number,
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.removeClinicalDoctorAffiliation(doctorId, hospitalId);
+}
+
+export function replaceClinicalDoctorDepartments(
+  doctorId: number,
+  hospitalId: number,
+  departmentIds: number[],
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.replaceClinicalDoctorDepartments(doctorId, hospitalId, departmentIds);
+}
+
+export function replaceClinicalDoctorSpecializations(
+  doctorId: number,
+  specializationIds: number[],
+): Promise<PlatformDoctorSummary> {
+  return adminApiClient.replaceClinicalDoctorSpecializations(doctorId, specializationIds);
+}
+
+export function fetchHospitalSpecializationsAdoption(
+  hospitalId: number,
+): Promise<PlatformHospitalSpecializationAdoptionResponse> {
+  return adminApiClient.getHospitalSpecializationsAdoption(hospitalId);
+}
+
+export function adoptHospitalSpecialization(
+  hospitalId: number,
+  specializationId: number,
+): Promise<PlatformHospitalSpecializationAdoptionItem> {
+  return adminApiClient.adoptHospitalSpecialization(hospitalId, specializationId);
+}
+
+export function toggleHospitalSpecialization(
+  hospitalId: number,
+  specializationId: number,
+  isActive: boolean,
+): Promise<PlatformHospitalSpecializationAdoptionItem> {
+  return adminApiClient.toggleHospitalSpecialization(hospitalId, specializationId, isActive);
 }

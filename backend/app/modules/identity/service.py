@@ -1,13 +1,21 @@
 """Identity resolution, MFA policy, resource authorization, and audit event service."""
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
-from app.core.exceptions import AuthenticationError, AuthorizationError
+from sqlalchemy import select
+
+from app.core.exceptions import AuthorizationError, DomainValidationError, NotFoundError
 from app.core.logging import get_logger
 from app.core.security import AuthenticatedUser
 from app.core.telemetry import SecurityEventName, emit_security_event
 from app.modules.identity.repository import IdentityRepositoryProtocol, ProvisionPatientResult
-from app.modules.identity.schemas import AuthenticatedPrincipal, PatientRegistrationRequest
+from app.modules.identity.schemas import (
+    AuthenticatedPrincipal,
+    HospitalAdminInvitationAcceptRequest,
+    HospitalAdminInvitationAcceptResponse,
+    PatientRegistrationRequest,
+)
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, IdentityProvider
 
@@ -124,6 +132,247 @@ class IdentityService:
             self._session.commit()
         return result
 
+    def accept_hospital_admin_invitation(
+        self,
+        token_user: AuthenticatedUser,
+        payload: HospitalAdminInvitationAcceptRequest,
+        *,
+        correlation_id: str | None = None,
+    ) -> HospitalAdminInvitationAcceptResponse:
+        """Verify an authenticated Workforce Entra token against a pending invitation.
+
+        Security invariants:
+        - Requires Workforce Entra ID (`EntraID`) token (never `EntraExternalID`).
+        - Matches strictly on immutable Entra OID (`invited_user_entra_oid == subject_id`),
+          never by email alone.
+        - Rejects expired, revoked, failed, or mismatched invitations with audit logging.
+        - Assigns only `HospitalAdmin` and activates `HospitalMembership` after verification.
+        """
+        if token_user.identity_provider != IdentityProvider.ENTRA_ID:
+            self._record_denial_audit_safely(
+                actor_user_id=None,
+                event_type="AuthzProviderBoundaryDenied",
+                entity_name="UserAccount",
+                entity_id=None,
+                event_summary=(
+                    "Rejected HospitalAdmin invitation acceptance from non-workforce provider "
+                    f"{token_user.identity_provider.value}."
+                ),
+                correlation_id=correlation_id,
+            )
+            raise AuthorizationError(
+                "HospitalAdmin invitations require a Microsoft Entra ID workforce account."
+            )
+
+        if self._session is None:
+            raise AuthorizationError("Database session is unavailable for invitation verification.")
+
+        from app.modules.hospital.models import (
+            Hospital,
+            HospitalAdminInvitation,
+            HospitalMembership,
+        )
+        from app.modules.identity.models import Role, UserAccount, UserRole
+
+        if payload.invitation_id is not None:
+            inv = self._session.execute(
+                select(HospitalAdminInvitation).where(
+                    HospitalAdminInvitation.invitation_id == payload.invitation_id
+                )
+            ).scalar_one_or_none()
+        else:
+            inv = self._session.execute(
+                select(HospitalAdminInvitation)
+                .where(
+                    HospitalAdminInvitation.invited_user_entra_oid == token_user.subject_id,
+                )
+                .order_by(HospitalAdminInvitation.invitation_id.desc())
+            ).scalar_one_or_none()
+
+        if inv is None:
+            self._record_denial_audit_safely(
+                actor_user_id=None,
+                event_type="HospitalAdminInvitationIdentityMismatch",
+                entity_name="HospitalAdminInvitation",
+                entity_id=str(payload.invitation_id) if payload.invitation_id else None,
+                event_summary=(
+                    "Rejected HospitalAdmin invitation acceptance: no invitation matched "
+                    "the verified Microsoft Entra Object ID."
+                ),
+                correlation_id=correlation_id,
+            )
+            raise NotFoundError("No matching HospitalAdmin invitation was found for your identity.")
+
+        if not inv.invited_user_entra_oid:
+            self._record_denial_audit_safely(
+                actor_user_id=None,
+                event_type="HospitalAdminInvitationUnbound",
+                entity_name="HospitalAdminInvitation",
+                entity_id=str(inv.invitation_id),
+                event_summary=(
+                    "Blocked email-only invitation acceptance because no Entra Object ID "
+                    "is bound to the invitation."
+                ),
+                correlation_id=correlation_id,
+                hospital_id=inv.hospital_id,
+            )
+            raise AuthorizationError(
+                "This invitation has not been bound to a verified Microsoft Entra Object ID."
+            )
+
+        if inv.invited_user_entra_oid != token_user.subject_id:
+            self._record_denial_audit_safely(
+                actor_user_id=None,
+                event_type="HospitalAdminInvitationIdentityMismatch",
+                entity_name="HospitalAdminInvitation",
+                entity_id=str(inv.invitation_id),
+                event_summary=(
+                    "Rejected invitation acceptance: authenticated Entra OID does not match "
+                    "the invited Entra guest identity."
+                ),
+                correlation_id=correlation_id,
+                hospital_id=inv.hospital_id,
+            )
+            raise AuthorizationError(
+                "Your Microsoft Entra identity does not match this invitation."
+            )
+
+        if (
+            token_user.email
+            and token_user.email.strip().lower() != inv.invited_email.strip().lower()
+        ):
+            self._record_denial_audit_safely(
+                actor_user_id=None,
+                event_type="HospitalAdminInvitationEmailMismatch",
+                entity_name="HospitalAdminInvitation",
+                entity_id=str(inv.invitation_id),
+                event_summary=(
+                    "Rejected invitation acceptance: authenticated email claim does not match "
+                    "the invitation recipient."
+                ),
+                correlation_id=correlation_id,
+                hospital_id=inv.hospital_id,
+            )
+            raise AuthorizationError("Authenticated email does not match the invitation recipient.")
+
+        now = datetime.now(UTC)
+        if inv.invitation_status == "Revoked":
+            raise AuthorizationError("This HospitalAdmin invitation has been revoked.")
+
+        if inv.invitation_status == "Failed":
+            raise DomainValidationError("This invitation failed delivery and cannot be redeemed.")
+
+        exp = (
+            inv.expires_at.replace(tzinfo=UTC)
+            if inv.expires_at.tzinfo is None
+            else inv.expires_at
+        )
+        if inv.invitation_status == "Expired" or (
+            inv.invitation_status == "Pending" and exp <= now
+        ):
+            if inv.invitation_status != "Expired":
+                inv.invitation_status = "Expired"
+                inv.updated_at = now
+                if self._manage_transactions:
+                    self._session.commit()
+            raise AuthorizationError("This HospitalAdmin invitation has expired.")
+
+        hospital = self._session.execute(
+            select(Hospital).where(Hospital.hospital_id == inv.hospital_id)
+        ).scalar_one_or_none()
+        membership = self._session.execute(
+            select(HospitalMembership).where(
+                HospitalMembership.membership_id == inv.membership_id
+            )
+        ).scalar_one_or_none()
+        user = self._session.execute(
+            select(UserAccount).where(UserAccount.user_id == inv.user_id)
+        ).scalar_one_or_none()
+        role = self._session.execute(
+            select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
+        ).scalar_one_or_none()
+        if hospital is None or membership is None or user is None or role is None:
+            raise NotFoundError("Invitation target hospital, membership, or user was not found.")
+
+        if inv.invitation_status == "Accepted" and membership.is_active:
+            return HospitalAdminInvitationAcceptResponse(
+                invitation_id=inv.invitation_id,
+                membership_id=membership.membership_id,
+                hospital_id=hospital.hospital_id,
+                hospital_code=hospital.hospital_code,
+                hospital_name=hospital.hospital_name,
+                user_id=user.user_id,
+                email=user.email or inv.invited_email,
+                display_name=user.display_name,
+                roles=[RoleName.HOSPITAL_ADMIN],
+                invitation_status="Accepted",
+                delivery_status=inv.delivery_status,
+                already_accepted=True,
+            )
+
+        user.external_subject_id = token_user.subject_id
+        user.account_status = AccountStatus.ACTIVE.value
+        existing_role = self._session.execute(
+            select(UserRole).where(
+                UserRole.user_id == user.user_id,
+                UserRole.role_id == role.role_id,
+            )
+        ).scalar_one_or_none()
+        if existing_role is None:
+            self._session.add(UserRole(user_id=user.user_id, role_id=role.role_id, is_active=True))
+        elif not existing_role.is_active:
+            existing_role.is_active = True
+
+        membership.is_active = True
+        inv.invitation_status = "Accepted"
+        inv.delivery_status = "membership_active"
+        inv.delivery_detail = "Invitation redeemed and verified via Microsoft Entra ID."
+        inv.redeemed_at = now
+        inv.updated_at = now
+
+        for evt, summary in (
+            (
+                "HospitalAdminInvitationAccepted",
+                f"Invitee '{inv.invited_email}' accepted invitation #{inv.invitation_id}.",
+            ),
+            (
+                "HospitalAdminIdentityLinked",
+                f"Linked verified Entra OID '{token_user.subject_id}' for '{inv.invited_email}'.",
+            ),
+            (
+                "HospitalAdminMembershipActivated",
+                f"Activated HospitalAdmin membership #{membership.membership_id} at "
+                f"'{hospital.hospital_code}'.",
+            ),
+        ):
+            self._repository.record_audit_event(
+                actor_user_id=user.user_id,
+                event_type=evt,
+                entity_name="HospitalMembership",
+                entity_id=str(membership.membership_id),
+                event_summary=summary,
+                correlation_id=correlation_id,
+                hospital_id=hospital.hospital_id,
+            )
+
+        if self._manage_transactions:
+            self._session.commit()
+
+        return HospitalAdminInvitationAcceptResponse(
+            invitation_id=inv.invitation_id,
+            membership_id=membership.membership_id,
+            hospital_id=hospital.hospital_id,
+            hospital_code=hospital.hospital_code,
+            hospital_name=hospital.hospital_name,
+            user_id=user.user_id,
+            email=user.email or inv.invited_email,
+            display_name=user.display_name,
+            roles=[RoleName.HOSPITAL_ADMIN],
+            invitation_status="Accepted",
+            delivery_status=inv.delivery_status,
+            already_accepted=False,
+        )
+
     def resolve_principal(
         self,
         token_user: AuthenticatedUser,
@@ -152,7 +401,11 @@ class IdentityService:
                 ),
                 correlation_id=correlation_id,
             )
-            raise AuthenticationError("User account is not provisioned.")
+            raise AuthorizationError(
+                "Your Microsoft Entra ID account is authenticated, but no MediConnect user "
+                "account is provisioned for it yet.",
+                error_code="ACCOUNT_NOT_PROVISIONED",
+            )
 
         if account.account_status != AccountStatus.ACTIVE.value:
             logger.warning(
@@ -225,6 +478,37 @@ class IdentityService:
             hospital_memberships=hospital_memberships,
         )
 
+    def _record_denial_audit_safely(
+        self,
+        *,
+        actor_user_id: int | None,
+        event_type: str,
+        entity_name: str,
+        entity_id: str | None,
+        event_summary: str,
+        correlation_id: str | None,
+        hospital_id: int | None = None,
+    ) -> None:
+        """Persist authorization-denial audit without letting audit failures mask HTTP 403."""
+        try:
+            self._repository.record_audit_event(
+                actor_user_id=actor_user_id,
+                event_type=event_type,
+                entity_name=entity_name,
+                entity_id=entity_id,
+                event_summary=event_summary,
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
+            )
+        except Exception as exc:
+            logger.error(
+                "authz_denial_audit_write_failed",
+                event_type=event_type,
+                entity_name=entity_name,
+                exc_type=type(exc).__name__,
+                correlation_id=correlation_id,
+            )
+
     def enforce_principal_roles(
         self,
         principal: AuthenticatedPrincipal,
@@ -236,7 +520,7 @@ class IdentityService:
     ) -> AuthenticatedPrincipal:
         """Enforce DB-backed role membership and SDR-20 Doctor/Admin MFA requirement."""
         if not principal.has_any_role(allowed_roles):
-            self._repository.record_audit_event(
+            self._record_denial_audit_safely(
                 actor_user_id=principal.user_id,
                 event_type="AuthzRoleDenied",
                 entity_name="UserRole",
@@ -261,7 +545,7 @@ class IdentityService:
                 mfa_verified=principal.mfa_verified,
                 correlation_id=correlation_id,
             )
-            self._repository.record_audit_event(
+            self._record_denial_audit_safely(
                 actor_user_id=principal.user_id,
                 event_type="AuthzMfaRequired",
                 entity_name="UserAccount",

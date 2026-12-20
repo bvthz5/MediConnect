@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 import app.database.models  # noqa: F401
@@ -39,11 +40,24 @@ def bootstrap_initial_superadmin(
     email: str,
     display_name: str,
     deactivate_hospital_admin_role: bool = True,
+    preserve_existing_account: bool = False,
 ) -> BootstrapResult:
     """Idempotently ensure the verified Entra OID holds SuperAdmin (without HospitalAdmin)."""
     oid = external_subject_id.strip()
     if not oid:
         raise ValueError("external_subject_id (Entra Object ID) is required.")
+    try:
+        oid = str(uuid.UUID(oid))
+    except ValueError as exc:
+        raise ValueError("external_subject_id must be a valid Entra Object ID UUID.") from exc
+
+    normalized_email = email.strip().lower()
+    if not normalized_email or "@" not in normalized_email:
+        raise ValueError("A valid institutional email address is required.")
+
+    normalized_name = " ".join(display_name.strip().split())
+    if not normalized_name:
+        raise ValueError("A non-empty display_name is required.")
 
     super_role = session.execute(
         select(Role).where(Role.role_name == RoleName.SUPER_ADMIN.value)
@@ -60,16 +74,55 @@ def bootstrap_initial_superadmin(
 
     changed = False
     if account is None:
+        email_conflict = session.execute(
+            select(UserAccount).where(
+                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                func.lower(UserAccount.email) == normalized_email,
+            )
+        ).scalar_one_or_none()
+        if email_conflict is not None:
+            raise ValueError(
+                f"Another EntraID UserAccount (user_id={email_conflict.user_id}) already uses "
+                "this email with a different Entra Object ID; refusing to create a duplicate or "
+                "reassign an unrelated account."
+            )
         account = UserAccount(
             identity_provider=IdentityProvider.ENTRA_ID.value,
             external_subject_id=oid,
-            email=email.strip(),
-            display_name=display_name.strip(),
+            email=normalized_email,
+            display_name=normalized_name,
             account_status=AccountStatus.ACTIVE.value,
         )
         session.add(account)
         session.flush()
         changed = True
+    elif preserve_existing_account:
+        preserved_roles = session.execute(
+            select(Role.role_name)
+            .join(UserRole, UserRole.role_id == Role.role_id)
+            .where(UserRole.user_id == account.user_id, UserRole.is_active == True)  # noqa: E712
+        ).scalars()
+        role_tuple = tuple(sorted(preserved_roles))
+        active_memberships = int(
+            session.execute(
+                select(HospitalMembership).where(
+                    HospitalMembership.user_id == account.user_id,
+                    HospitalMembership.is_active == True,  # noqa: E712
+                )
+            )
+            .scalars()
+            .all()
+            .__len__()
+        )
+        return BootstrapResult(
+            user_id=account.user_id,
+            external_subject_id=account.external_subject_id,
+            email=account.email,
+            previous_roles=role_tuple,
+            current_roles=role_tuple,
+            active_hospital_memberships=active_memberships,
+            changed=False,
+        )
     elif account.account_status != AccountStatus.ACTIVE.value:
         account.account_status = AccountStatus.ACTIVE.value
         changed = True

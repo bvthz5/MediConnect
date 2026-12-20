@@ -10,6 +10,7 @@ from app.database.connection import _encode_azure_sql_token
 def test_dev_mock_auth_rejected_in_production() -> None:
     with pytest.raises(ValidationError, match="dev_mock"):
         Settings(
+            _env_file=None,  # type: ignore[call-arg]
             environment="production",
             auth_mode="dev_mock",
             dev_auth_allow_insecure_local=True,
@@ -21,6 +22,7 @@ def test_dev_mock_auth_rejected_in_production() -> None:
 def test_dev_mock_auth_rejected_without_explicit_local_opt_in() -> None:
     with pytest.raises(ValidationError, match="dev_mock"):
         Settings(
+            _env_file=None,  # type: ignore[call-arg]
             environment="local",
             auth_mode="dev_mock",
             dev_auth_allow_insecure_local=False,
@@ -30,6 +32,7 @@ def test_dev_mock_auth_rejected_without_explicit_local_opt_in() -> None:
 def test_sql_password_rejected_in_production() -> None:
     with pytest.raises(ValidationError, match="Entra-only"):
         Settings(
+            _env_file=None,  # type: ignore[call-arg]
             environment="production",
             auth_mode="entra",
             db_auth_mode="sql_password",
@@ -94,6 +97,7 @@ def test_azure_sql_token_encoding_uses_utf16le_struct() -> None:
 
 def test_sql_password_special_characters_are_odbc_escaped_and_url_encoded() -> None:
     cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
         environment="local",
         auth_mode="entra",
         db_auth_mode="sql_password",
@@ -117,6 +121,7 @@ def test_sql_password_special_characters_are_odbc_escaped_and_url_encoded() -> N
 
 def test_migration_credentials_used_when_requested() -> None:
     cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
         environment="local",
         auth_mode="entra",
         db_auth_mode="sql_password",
@@ -141,6 +146,7 @@ def test_migration_credentials_used_when_requested() -> None:
 
 def test_migration_user_without_password_raises_value_error() -> None:
     cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
         environment="local",
         auth_mode="entra",
         db_auth_mode="sql_password",

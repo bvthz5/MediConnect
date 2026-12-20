@@ -15,16 +15,31 @@ const DEFAULT_STAFF_TENANT_ID = "0fce2308-ea37-48d6-9489-e2f6db9686ca";
 const DEFAULT_STAFF_CLIENT_ID = "7816ae89-ed31-482e-8a89-be62d2eb28d8";
 const DEFAULT_WORKFORCE_SCOPE = "api://4103395f-96a3-4b31-98ba-3af1b69ddfc8/access_as_user";
 
+function resolveEnvValue(value: string | undefined, fallback: string): string {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed || (trimmed.startsWith("<") && trimmed.endsWith(">"))) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+const resolvedTenantId = resolveEnvValue(
+  import.meta.env.VITE_ENTRA_STAFF_TENANT_ID,
+  DEFAULT_STAFF_TENANT_ID,
+);
+
 export const adminMsalEnv = {
-  tenantId: import.meta.env.VITE_ENTRA_STAFF_TENANT_ID || DEFAULT_STAFF_TENANT_ID,
-  clientId: import.meta.env.VITE_ENTRA_ADMIN_CLIENT_ID || DEFAULT_STAFF_CLIENT_ID,
-  authority:
-    import.meta.env.VITE_ENTRA_STAFF_AUTHORITY ||
-    `https://login.microsoftonline.com/${import.meta.env.VITE_ENTRA_STAFF_TENANT_ID || DEFAULT_STAFF_TENANT_ID}`,
-  redirectUri:
-    import.meta.env.VITE_ENTRA_REDIRECT_URI ||
-    (typeof window !== "undefined" ? window.location.origin : "http://localhost:5175"),
-  apiScope: import.meta.env.VITE_ENTRA_API_SCOPE || DEFAULT_WORKFORCE_SCOPE,
+  tenantId: resolvedTenantId,
+  clientId: resolveEnvValue(import.meta.env.VITE_ENTRA_ADMIN_CLIENT_ID, DEFAULT_STAFF_CLIENT_ID),
+  authority: resolveEnvValue(
+    import.meta.env.VITE_ENTRA_STAFF_AUTHORITY,
+    `https://login.microsoftonline.com/${resolvedTenantId}`,
+  ),
+  redirectUri: resolveEnvValue(
+    import.meta.env.VITE_ENTRA_REDIRECT_URI,
+    typeof window !== "undefined" ? window.location.origin : "http://localhost:5175",
+  ),
+  apiScope: resolveEnvValue(import.meta.env.VITE_ENTRA_API_SCOPE, DEFAULT_WORKFORCE_SCOPE),
 } as const;
 
 export const msalConfig: Configuration = {
@@ -137,7 +152,11 @@ export async function acquireAdminApiAccessToken(): Promise<string | null> {
       });
       return null;
     }
-    console.warn("[MSAL] Silent admin workforce access token acquisition failed.");
+    const code =
+      error && typeof error === "object" && "errorCode" in error
+        ? String((error as { errorCode?: unknown }).errorCode ?? "unknown")
+        : "unknown";
+    console.warn(`[MSAL] Silent admin workforce access token acquisition failed (code=${code}).`);
     return null;
   }
 }

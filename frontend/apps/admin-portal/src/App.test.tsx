@@ -74,6 +74,16 @@ vi.mock("./lib/api", () => ({
       active_hospital_memberships: 2,
       global_specializations_count: 4,
       recent_audit_events_count: 10,
+      hospital_status_distribution: [],
+      hospital_growth: [],
+      user_registrations: [],
+      recent_hospitals: [],
+      recent_audit_events: [],
+      recent_security_events: [],
+    }),
+    getPlatformNotifications: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
     }),
     listDepartments: vi.fn().mockResolvedValue({
       items: [],
@@ -156,6 +166,16 @@ function mockAuthorizedAdmin() {
     },
   });
 }
+
+vi.mock("./auth/msalConfig", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./auth/msalConfig")>();
+  return {
+    ...actual,
+    acquireAdminApiAccessToken: vi.fn(async () =>
+      msalAuthState.accounts.length > 0 ? "mock-entra-access-token" : null,
+    ),
+  };
+});
 
 describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
   beforeEach(() => {
@@ -409,9 +429,7 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
 
     window.history.pushState({}, "", "/");
     render(<App />);
-    expect(
-      await screen.findByText("MediConnect Multi-Tenant Control Plane"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Platform Overview")).toBeInTheDocument();
     expect(apiMocks.getAdminDashboard).not.toHaveBeenCalled();
   });
 

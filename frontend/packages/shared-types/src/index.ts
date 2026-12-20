@@ -301,6 +301,22 @@ export interface StatusBreakdownItem {
   count: number;
 }
 
+export type AuditOutcome = "Success" | "Denied" | "Failure";
+
+export type HealthState = "healthy" | "degraded" | "unavailable" | "not_configured";
+
+export interface PlatformHealthSnapshot {
+  overall_status: "healthy" | "degraded" | "unavailable";
+  api_status: "healthy" | "degraded";
+  database_status: "healthy" | "unavailable";
+  database_latency_ms: number | null;
+  auth_mode: string;
+  mfa_enforced: boolean;
+  db_rls_enabled: boolean;
+  email_delivery_status: "configured" | "not_configured";
+  checked_at_utc: string;
+}
+
 export interface PlatformDashboardResponse {
   total_hospitals: number;
   active_hospitals: number;
@@ -312,7 +328,11 @@ export interface PlatformDashboardResponse {
   super_admin_count: number;
   hospital_admin_count: number;
   active_hospital_memberships: number;
+  pending_admin_invitations?: number;
   total_doctors: number;
+  active_doctors?: number;
+  total_departments?: number;
+  active_departments?: number;
   total_patients: number;
   global_specializations_count: number;
   recent_audit_events_count: number;
@@ -322,6 +342,7 @@ export interface PlatformDashboardResponse {
   recent_hospitals: PlatformHospitalSummary[];
   recent_audit_events: AuditLogItem[];
   recent_security_events: AuditLogItem[];
+  operational_health?: PlatformHealthSnapshot | null;
 }
 
 export interface PlatformHospitalSummary {
@@ -332,6 +353,10 @@ export interface PlatformHospitalSummary {
   hospital_status: HospitalStatus;
   created_at: string;
   updated_at: string;
+  active_admin_count?: number;
+  department_count?: number;
+  doctor_count?: number;
+  specialization_count?: number;
 }
 
 export interface PlatformHospitalDepartmentItem {
@@ -339,12 +364,66 @@ export interface PlatformHospitalDepartmentItem {
   department_name: string;
   description: string | null;
   is_active: boolean;
+  doctor_count?: number;
 }
 
 export interface PlatformHospitalSpecializationItem {
   specialization_id: number;
   specialization_name: string;
   is_active: boolean;
+  global_is_active?: boolean;
+}
+
+export interface PlatformHospitalDoctorItem {
+  doctor_id: number;
+  user_id: number;
+  first_name: string;
+  last_name: string;
+  display_name: string;
+  email: string;
+  professional_registration_no: string;
+  doctor_status: DoctorStatus | string;
+  global_doctor_status: DoctorStatus | string;
+  account_status: AccountStatus | string;
+  is_online_enabled: boolean;
+  membership_active: boolean;
+  joined_at: string;
+  departments: string[];
+  specializations: string[];
+}
+
+export interface PlatformHospitalConfigurationItem {
+  config_key: string;
+  config_value: string;
+  description: string | null;
+  updated_at: string | null;
+}
+
+export interface PlatformHospitalOperationalStats {
+  active_admins: number;
+  pending_admins: number;
+  active_departments: number;
+  inactive_departments: number;
+  active_doctors: number;
+  pending_doctors: number;
+  inactive_doctors: number;
+  active_specializations: number;
+  enrolled_patients: number;
+  total_appointments: number;
+  upcoming_appointments: number;
+  available_slots: number;
+  reserved_slots: number;
+}
+
+export interface PlatformHospitalDependencySummary {
+  can_delete: boolean;
+  departments: number;
+  doctors: number;
+  memberships: number;
+  patients: number;
+  appointments: number;
+  audit_events: number;
+  reason: string | null;
 }
 
 export interface PlatformHospitalDetailResponse extends PlatformHospitalSummary {
@@ -353,9 +432,13 @@ export interface PlatformHospitalDetailResponse extends PlatformHospitalSummary 
   specialization_count: number;
   doctor_count: number;
   configuration_summary: Record<string, string>;
+  configuration_items?: PlatformHospitalConfigurationItem[];
   administrators: PlatformHospitalAdminMembershipItem[];
   departments: PlatformHospitalDepartmentItem[];
+  doctors?: PlatformHospitalDoctorItem[];
   specializations: PlatformHospitalSpecializationItem[];
+  operational_stats?: PlatformHospitalOperationalStats;
+  dependencies?: PlatformHospitalDependencySummary;
   audit_history: AuditLogItem[];
 }
 
@@ -380,20 +463,40 @@ export interface PlatformHospitalUpdateRequest {
   hospital_status?: HospitalStatus;
 }
 
+export interface PlatformUserHospitalMembershipItem {
+  membership_id: number;
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  hospital_status: string;
+  role_name: string;
+  is_active: boolean;
+  created_at: string;
+}
+
 export interface PlatformUserSummary {
   user_id: number;
   email: string;
   display_name: string;
   identity_provider: string;
+  external_subject_id?: string;
   account_status: string;
   identity_linked: boolean;
   is_active: boolean;
   roles: string[];
+  hospital_count?: number;
+  has_doctor_profile?: boolean;
+  has_patient_profile?: boolean;
+  last_activity_at?: string | null;
   created_at: string;
 }
 
 export interface PlatformUserDetailResponse extends PlatformUserSummary {
+  doctor_id?: number | null;
+  patient_id?: number | null;
+  last_sign_in_supported?: boolean;
   memberships: PlatformHospitalAdminMembershipItem[];
+  all_memberships?: PlatformUserHospitalMembershipItem[];
   audit_history: AuditLogItem[];
 }
 
@@ -405,6 +508,31 @@ export interface PlatformUserListResponse {
   total_pages: number;
 }
 
+export interface PlatformUserActionReasonRequest {
+  reason?: string | null;
+}
+
+export interface PlatformUserRoleAssignRequest {
+  role_name: RoleName;
+}
+
+export type PlatformInvitationStatus =
+  | "PendingInvitation"
+  | "Active"
+  | "Suspended"
+  | "Expired"
+  | "Revoked"
+  | "Failed";
+
+export type PlatformInvitationDeliveryStatus =
+  | "not_configured"
+  | "graph_request_accepted"
+  | "invitation_created"
+  | "invitation_redeemed"
+  | "account_provisioned"
+  | "membership_active"
+  | "delivery_failed";
+
 export interface PlatformHospitalAdminMembershipItem {
   membership_id: number;
   hospital_id: number;
@@ -414,7 +542,15 @@ export interface PlatformHospitalAdminMembershipItem {
   email: string;
   display_name: string;
   account_status: string;
-  invitation_status: "PendingInvitation" | "Active" | "Suspended";
+  invitation_status: PlatformInvitationStatus;
+  delivery_status?: PlatformInvitationDeliveryStatus;
+  delivery_detail?: string | null;
+  graph_invitation_id?: string | null;
+  expires_at?: string | null;
+  send_count?: number;
+  last_sent_at?: string | null;
+  redeemed_at?: string | null;
+  revoked_at?: string | null;
   identity_linked: boolean;
   is_active: boolean;
   created_at: string;
@@ -423,15 +559,31 @@ export interface PlatformHospitalAdminMembershipItem {
 export interface PlatformHospitalAdminInviteRequest {
   hospital_id: number;
   full_name: string;
-  work_email: string;
+  email?: string;
+  work_email?: string;
   external_subject_id?: string | null;
 }
 
 export interface PlatformHospitalAdminInviteResponse {
   membership: PlatformHospitalAdminMembershipItem;
-  invitation_status: "PendingInvitation" | "Active";
-  email_delivery_status: "not_configured";
+  invitation_status: PlatformInvitationStatus;
+  email_delivery_status: PlatformInvitationDeliveryStatus;
   email_delivery_note: string;
+}
+
+export interface HospitalAdminInvitationAcceptResponse {
+  invitation_id: number;
+  membership_id: number;
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  user_id: number;
+  email: string;
+  display_name: string;
+  roles: RoleName[];
+  invitation_status: "Accepted";
+  delivery_status: string;
+  already_accepted: boolean;
 }
 
 export interface PlatformLinkAdminIdentityRequest {
@@ -451,11 +603,21 @@ export interface PlatformAssignHospitalAdminRequest {
   user_id: number;
 }
 
+export interface PlatformSpecializationHospitalUsage {
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  is_active: boolean;
+}
+
 export interface PlatformSpecializationItem {
   specialization_id: number;
   specialization_name: string;
   is_active: boolean;
   hospital_count: number;
+  active_hospital_count?: number;
+  doctor_count?: number;
+  hospitals?: PlatformSpecializationHospitalUsage[];
 }
 
 export interface PlatformSpecializationListResponse {
@@ -478,12 +640,18 @@ export interface PlatformSpecializationUpdateRequest {
 export interface AuditLogItem {
   audit_event_id: number;
   actor_user_id: number | null;
+  actor_display_name?: string | null;
+  actor_email?: string | null;
   event_type: string;
   entity_name: string;
   entity_id: string | null;
   event_summary: string;
   occurred_at: string;
   hospital_id: number | null;
+  hospital_code?: string | null;
+  hospital_name?: string | null;
+  correlation_id?: string | null;
+  outcome?: AuditOutcome;
 }
 
 export interface AuditLogListResponse {
@@ -492,6 +660,8 @@ export interface AuditLogListResponse {
   page: number;
   page_size: number;
   total_pages: number;
+  available_event_types?: string[];
+  available_entity_names?: string[];
 }
 
 export interface RoleCatalogItem {
@@ -500,10 +670,27 @@ export interface RoleCatalogItem {
   description: string;
   user_count: number;
   permissions: string[];
+  scope?: "Platform" | "Hospital" | "Self-Service";
+  identity_provider?: string;
+  mfa_required?: boolean;
+  portal?: string;
+  restrictions?: string;
+}
+
+export interface PlatformRoleAssignmentItem {
+  user_id: number;
+  display_name: string;
+  email: string;
+  identity_provider: string;
+  account_status: string;
+  roles: string[];
+  hospital_scopes: string[];
+  is_current_user: boolean;
 }
 
 export interface PlatformRolesResponse {
   roles: RoleCatalogItem[];
+  role_assignments?: PlatformRoleAssignmentItem[];
   recent_role_events: AuditLogItem[];
 }
 
@@ -545,14 +732,269 @@ export interface PlatformNotificationsResponse {
   total: number;
 }
 
+export interface SchemaVerificationStatus {
+  status: HealthState;
+  schemas_verified: boolean;
+  tables_verified: boolean;
+  procedures_verified: boolean;
+  roles_verified: boolean;
+  detail: string | null;
+}
+
+export interface AuthProviderHealth {
+  status: HealthState;
+  auth_mode: string;
+  staff_entra_configured: boolean;
+  patient_entra_configured: boolean;
+  mfa_required_for_workforce: boolean;
+  self_assign_superadmin_allowed: boolean;
+  detail: string | null;
+}
+
+export interface ServiceHealthItem {
+  name: string;
+  category: "core" | "messaging" | "integration" | "background";
+  status: HealthState;
+  detail: string;
+}
+
+export interface SafeEnvironmentInfo {
+  app_name: string;
+  app_version: string;
+  environment: string;
+  db_auth_mode: string;
+  db_rls_enabled: boolean;
+  default_hospital_timezone: string;
+  registered_modules_count: number;
+  registered_modules: string[];
+}
+
 export interface PlatformSystemHealthResponse {
+  overall_status?: "healthy" | "degraded" | "unavailable";
   api_status: "ok" | "degraded";
   database_status: "connected" | "unavailable";
   database_latency_ms: number | null;
+  alembic_revision?: string | null;
+  alembic_head?: string | null;
+  migration_status?: HealthState;
+  schema_verification?: SchemaVerificationStatus | null;
+  auth_provider?: AuthProviderHealth | null;
+  services?: ServiceHealthItem[];
+  safe_environment?: SafeEnvironmentInfo | null;
   app_version: string;
   environment: string;
   auth_mode: string;
   db_rls_enabled: boolean;
   email_delivery_status: "not_configured" | "configured";
   checked_at_utc: string;
+}
+
+// ---------------------------------------------------------------------------
+// SuperAdmin Clinical Directory Contracts
+// ---------------------------------------------------------------------------
+
+export interface PlatformDepartmentItem {
+  department_id: number;
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  department_name: string;
+  description: string | null;
+  is_active: boolean;
+  doctor_count: number;
+  active_doctor_count: number;
+}
+
+export interface PlatformDepartmentListResponse {
+  items: PlatformDepartmentItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export interface PlatformDepartmentAssignedDoctorItem {
+  doctor_id: number;
+  user_id: number;
+  first_name: string;
+  last_name: string;
+  display_name: string;
+  email: string;
+  professional_registration_no: string;
+  doctor_status: string;
+  hospital_doctor_status: string;
+  account_status: string;
+  is_online_enabled: boolean;
+  specializations: string[];
+}
+
+export interface PlatformDepartmentDetailResponse extends PlatformDepartmentItem {
+  assigned_doctors: PlatformDepartmentAssignedDoctorItem[];
+  can_delete: boolean;
+  delete_block_reason: string | null;
+  department_head_supported: boolean;
+  department_code_supported: boolean;
+  audit_history: AuditLogItem[];
+}
+
+export interface PlatformDepartmentCreateRequest {
+  hospital_id: number;
+  department_name: string;
+  description?: string | null;
+}
+
+export interface PlatformDepartmentUpdateRequest {
+  department_name?: string;
+  description?: string | null;
+}
+
+export interface PlatformDoctorAffiliationItem {
+  hospital_doctor_id: number;
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  doctor_status: DoctorStatus | string;
+  is_online_enabled: boolean;
+  membership_active: boolean;
+  joined_at: string;
+}
+
+export interface PlatformDoctorDepartmentAssignmentItem {
+  department_id: number;
+  department_name: string;
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  is_active: boolean;
+}
+
+export interface PlatformDoctorSpecializationAssignmentItem {
+  specialization_id: number;
+  specialization_name: string;
+  is_active: boolean;
+}
+
+export interface PlatformDoctorWorkingHourItem {
+  working_hour_id: number;
+  hospital_id: number;
+  hospital_name: string;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  is_active: boolean;
+}
+
+export interface PlatformDoctorLeaveItem {
+  leave_id: number;
+  hospital_id: number;
+  hospital_name: string;
+  start_date: string;
+  end_date: string;
+  leave_reason: string | null;
+  is_active: boolean;
+}
+
+export interface PlatformDoctorScheduleSummary {
+  total_slots: number;
+  available_slots: number;
+  reserved_slots: number;
+  blocked_slots: number;
+  booked_appointments: number;
+  completed_appointments: number;
+  cancelled_appointments: number;
+}
+
+export interface PlatformDoctorSummary {
+  doctor_id: number;
+  user_id: number;
+  first_name: string;
+  last_name: string;
+  display_name: string;
+  email: string;
+  identity_provider: string;
+  external_subject_id: string;
+  identity_linked: boolean;
+  account_status: string;
+  professional_registration_no: string;
+  profile_summary: string | null;
+  is_online_enabled: boolean;
+  doctor_status: DoctorStatus | string;
+  activated_at: string | null;
+  created_at: string;
+  affiliations: PlatformDoctorAffiliationItem[];
+  departments: PlatformDoctorDepartmentAssignmentItem[];
+  specializations: PlatformDoctorSpecializationAssignmentItem[];
+}
+
+export interface PlatformDoctorDetailResponse extends PlatformDoctorSummary {
+  working_hours: PlatformDoctorWorkingHourItem[];
+  leaves: PlatformDoctorLeaveItem[];
+  schedule_summary: PlatformDoctorScheduleSummary;
+  audit_history: AuditLogItem[];
+}
+
+export interface PlatformDoctorListResponse {
+  items: PlatformDoctorSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  active_count: number;
+  pending_count: number;
+  inactive_count: number;
+}
+
+export interface PlatformDoctorCreateRequest {
+  first_name: string;
+  last_name: string;
+  professional_registration_no: string;
+  profile_summary?: string | null;
+  is_online_enabled?: boolean;
+  doctor_status?: DoctorStatus;
+  existing_user_id?: number | null;
+  work_email?: string | null;
+  external_subject_id?: string | null;
+  hospital_id?: number | null;
+  department_ids?: number[];
+  specialization_ids?: number[];
+}
+
+export interface PlatformDoctorUpdateRequest {
+  first_name?: string;
+  last_name?: string;
+  professional_registration_no?: string;
+  profile_summary?: string | null;
+  is_online_enabled?: boolean;
+}
+
+export interface PlatformDoctorAffiliationCreateRequest {
+  hospital_id: number;
+  doctor_status?: DoctorStatus;
+  is_online_enabled?: boolean;
+}
+
+export interface PlatformDoctorAffiliationUpdateRequest {
+  doctor_status?: DoctorStatus;
+  is_online_enabled?: boolean;
+  membership_active?: boolean;
+}
+
+export interface PlatformHospitalSpecializationAdoptionItem {
+  specialization_id: number;
+  specialization_name: string;
+  global_is_active: boolean;
+  adopted: boolean;
+  hospital_is_active: boolean;
+  hospital_doctor_count: number;
+}
+
+export interface PlatformHospitalSpecializationAdoptionResponse {
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  items: PlatformHospitalSpecializationAdoptionItem[];
+  adopted_count: number;
+  active_count: number;
 }

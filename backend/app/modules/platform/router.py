@@ -3,15 +3,19 @@
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.dependencies import get_correlation_id
 from app.database.session import get_db_session
+from app.integrations.email import EntraB2BInvitationProvider, MicrosoftGraphInvitationProvider
 from app.modules.identity.dependencies import require_super_admin_mfa
 from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.platform.clinical_router import router as clinical_router
 from app.modules.platform.schemas import (
     AuditLogListResponse,
+    AuditOutcomeValue,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
     PlatformHospitalAdminInviteRequest,
@@ -33,9 +37,12 @@ from app.modules.platform.schemas import (
     PlatformSpecializationListResponse,
     PlatformSpecializationUpdateRequest,
     PlatformSystemHealthResponse,
+    PlatformUserActionReasonRequest,
     PlatformUserDetailResponse,
     PlatformUserListResponse,
+    PlatformUserRoleAssignRequest,
     PlatformUserSummary,
+    RoleNameValue,
     SortDirection,
 )
 from app.modules.platform.service import PlatformRepository, PlatformService
@@ -43,10 +50,17 @@ from app.modules.platform.service import PlatformRepository, PlatformService
 router = APIRouter(prefix="/platform", tags=["Platform Administration"])
 
 
+def get_invitation_provider() -> EntraB2BInvitationProvider:
+    return MicrosoftGraphInvitationProvider(get_settings())
+
+
 def get_platform_service(
     session: Annotated[Session, Depends(get_db_session)],
+    invitation_provider: Annotated[
+        EntraB2BInvitationProvider, Depends(get_invitation_provider)
+    ],
 ) -> PlatformService:
-    return PlatformService(PlatformRepository(session))
+    return PlatformService(PlatformRepository(session), invitation_provider=invitation_provider)
 
 
 @router.get("/dashboard", response_model=PlatformDashboardResponse)
@@ -128,6 +142,18 @@ def activate_platform_hospital(
     return service.set_hospital_status(principal, hospital_id, "Active", correlation_id)
 
 
+@router.post("/hospitals/{hospital_id}/reactivate", response_model=PlatformHospitalSummary)
+def reactivate_platform_hospital(
+    hospital_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformHospitalSummary:
+    return service.set_hospital_status(
+        principal, hospital_id, "Active", correlation_id, is_reactivation=True
+    )
+
+
 @router.post("/hospitals/{hospital_id}/deactivate", response_model=PlatformHospitalSummary)
 def deactivate_platform_hospital(
     hospital_id: int,
@@ -148,6 +174,17 @@ def suspend_platform_hospital(
     return service.set_hospital_status(principal, hospital_id, "Suspended", correlation_id)
 
 
+@router.delete("/hospitals/{hospital_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_platform_hospital(
+    hospital_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> Response:
+    service.delete_hospital(principal, hospital_id, correlation_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/users", response_model=PlatformUserListResponse)
 def list_platform_users(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
@@ -157,6 +194,7 @@ def list_platform_users(
     account_status: Annotated[str | None, Query(max_length=20)] = None,
     identity_provider: Annotated[str | None, Query(max_length=40)] = None,
     hospital_id: Annotated[int | None, Query(ge=1)] = None,
+    identity_linked: Annotated[bool | None, Query()] = None,
     sort_by: Annotated[str, Query(max_length=40)] = "user_id",
     sort_dir: Annotated[SortDirection, Query()] = "asc",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -169,6 +207,7 @@ def list_platform_users(
         account_status=account_status,
         identity_provider=identity_provider,
         hospital_id=hospital_id,
+        identity_linked=identity_linked,
         sort_by=sort_by,
         sort_dir=sort_dir,
         page=page,
@@ -203,6 +242,76 @@ def deactivate_platform_user(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> PlatformUserSummary:
     return service.set_user_account_status(principal, user_id, "Disabled", correlation_id)
+
+
+@router.post("/users/{user_id}/suspend", response_model=PlatformUserSummary)
+def suspend_platform_user(
+    user_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
+) -> PlatformUserSummary:
+    return service.set_user_account_status(
+        principal,
+        user_id,
+        "Disabled",
+        correlation_id,
+        event_override="PlatformUserSuspended",
+        reason=payload.reason if payload else None,
+    )
+
+
+@router.post("/users/{user_id}/block", response_model=PlatformUserSummary)
+def block_platform_user(
+    user_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
+) -> PlatformUserSummary:
+    return service.set_user_account_status(
+        principal,
+        user_id,
+        "Disabled",
+        correlation_id,
+        event_override="PlatformUserBlocked",
+        deactivate_memberships=True,
+        reason=payload.reason if payload else None,
+    )
+
+
+@router.post("/users/{user_id}/link-identity", response_model=PlatformUserSummary)
+def link_platform_user_identity(
+    user_id: int,
+    payload: PlatformLinkAdminIdentityRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.link_user_identity(principal, user_id, payload, correlation_id)
+
+
+@router.post("/users/{user_id}/roles", response_model=PlatformUserSummary)
+def assign_platform_user_role(
+    user_id: int,
+    payload: PlatformUserRoleAssignRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.assign_user_role(principal, user_id, payload.role_name, correlation_id)
+
+
+@router.delete("/users/{user_id}/roles/{role_name}", response_model=PlatformUserSummary)
+def revoke_platform_user_role(
+    user_id: int,
+    role_name: RoleNameValue,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.revoke_user_role(principal, user_id, role_name, correlation_id)
 
 
 @router.get("/hospital-admins", response_model=PlatformHospitalAdminListResponse)
@@ -386,6 +495,7 @@ def list_platform_audit_logs(
     actor_user_id: Annotated[int | None, Query(ge=1)] = None,
     event_type: Annotated[str | None, Query(max_length=60)] = None,
     entity_name: Annotated[str | None, Query(max_length=60)] = None,
+    outcome: Annotated[AuditOutcomeValue | None, Query()] = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
     date_from: Annotated[datetime | None, Query()] = None,
     date_to: Annotated[datetime | None, Query()] = None,
@@ -399,6 +509,7 @@ def list_platform_audit_logs(
         actor_user_id=actor_user_id,
         event_type=event_type,
         entity_name=entity_name,
+        outcome=outcome,
         search=search,
         date_from=date_from,
         date_to=date_to,
@@ -447,3 +558,6 @@ def get_platform_system_health(
     service: Annotated[PlatformService, Depends(get_platform_service)],
 ) -> PlatformSystemHealthResponse:
     return service.get_system_health(principal)
+
+
+router.include_router(clinical_router)

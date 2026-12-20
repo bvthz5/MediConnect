@@ -110,7 +110,7 @@ def create_database_engine(
                 "pool_size": cfg.db_pool_size,
                 "max_overflow": cfg.db_max_overflow,
                 "pool_timeout": cfg.db_pool_timeout,
-                "pool_recycle": 1800,
+                "pool_recycle": cfg.db_pool_recycle,
             }
         )
 

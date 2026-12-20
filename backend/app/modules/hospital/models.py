@@ -360,3 +360,104 @@ class HospitalConfiguration(Base):
         ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
         nullable=False,
     )
+
+
+class HospitalAdminInvitation(Base):
+    """Tracks Microsoft Graph B2B HospitalAdmin invitations and delivery/redemption lifecycle."""
+
+    __tablename__ = "HospitalAdminInvitation"
+    __table_args__ = (
+        CheckConstraint(
+            "InvitationStatus IN (N'Pending', N'Accepted', N'Expired', N'Revoked', N'Failed')",
+            name="CK_HospitalAdminInvitation_InvitationStatus",
+        ),
+        CheckConstraint(
+            "DeliveryStatus IN ("
+            "N'not_configured', N'graph_request_accepted', N'invitation_created', "
+            "N'invitation_redeemed', N'account_provisioned', N'membership_active', "
+            "N'delivery_failed')",
+            name="CK_HospitalAdminInvitation_DeliveryStatus",
+        ),
+        Index("IX_HospitalAdminInvitation_MembershipID", "MembershipID"),
+        Index("IX_HospitalAdminInvitation_InvitedEmail", "InvitedEmail"),
+        Index("IX_HospitalAdminInvitation_InvitedUserEntraOID", "InvitedUserEntraOID"),
+    )
+
+    invitation_id: Mapped[int] = mapped_column(
+        "InvitationID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    membership_id: Mapped[int] = mapped_column(
+        "MembershipID",
+        BigInteger,
+        ForeignKey("HospitalMembership.MembershipID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    user_id: Mapped[int] = mapped_column(
+        "UserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    invited_email: Mapped[str] = mapped_column("InvitedEmail", NVARCHAR(254), nullable=False)
+    display_name: Mapped[str] = mapped_column("DisplayName", NVARCHAR(150), nullable=False)
+    invitation_status: Mapped[str] = mapped_column(
+        "InvitationStatus",
+        NVARCHAR(30),
+        nullable=False,
+        server_default=text("N'Pending'"),
+    )
+    delivery_status: Mapped[str] = mapped_column(
+        "DeliveryStatus",
+        NVARCHAR(40),
+        nullable=False,
+        server_default=text("N'not_configured'"),
+    )
+    delivery_detail: Mapped[str | None] = mapped_column(
+        "DeliveryDetail", NVARCHAR(500), nullable=True
+    )
+    graph_invitation_id: Mapped[str | None] = mapped_column(
+        "GraphInvitationID", NVARCHAR(120), nullable=True
+    )
+    invited_user_entra_oid: Mapped[str | None] = mapped_column(
+        "InvitedUserEntraOID", NVARCHAR(200), nullable=True
+    )
+    redirect_url: Mapped[str] = mapped_column("RedirectURL", NVARCHAR(500), nullable=False)
+    send_count: Mapped[int] = mapped_column(
+        "SendCount", Integer, nullable=False, server_default=text("1")
+    )
+    last_sent_at: Mapped[datetime | None] = mapped_column(
+        "LastSentAt", DATETIME2(precision=3), nullable=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        "ExpiresAt", DATETIME2(precision=3), nullable=False
+    )
+    redeemed_at: Mapped[datetime | None] = mapped_column(
+        "RedeemedAt", DATETIME2(precision=3), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        "RevokedAt", DATETIME2(precision=3), nullable=True
+    )
+    invited_by_user_id: Mapped[int | None] = mapped_column(
+        "InvitedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        "UpdatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )

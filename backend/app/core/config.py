@@ -6,6 +6,7 @@ Enforces strict safety invariants:
 - Production and staging environments require Entra-only database auth and Entra JWT validation.
 """
 
+import re
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import quote_plus
@@ -16,7 +17,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EnvironmentName = Literal["local", "development", "test", "staging", "production"]
 DatabaseAuthMode = Literal["entra_managed_identity", "entra_default", "sql_password"]
+DatabaseBootstrapAuthMode = Literal["windows_integrated", "sql_password"]
 AuthMode = Literal["entra", "dev_mock"]
+EmailProviderName = Literal["none", "microsoft_graph", "azure_communication_services"]
+GraphAuthMode = Literal["managed_identity", "certificate", "client_secret"]
+
+_SAFE_DB_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 
 
 class Settings(BaseSettings):
@@ -44,6 +50,9 @@ class Settings(BaseSettings):
             "http://localhost:5173",
             "http://localhost:5174",
             "http://localhost:5175",
+            "http://127.0.0.1:5173",
+            "http://127.0.0.1:5174",
+            "http://127.0.0.1:5175",
         ]
     )
 
@@ -64,7 +73,36 @@ class Settings(BaseSettings):
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
     db_connect_timeout: int = 15
+
+    # Automatic local database provisioning & initialization (disabled in staging/production)
+    db_auto_create: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("DB_AUTO_CREATE", "DATABASE_AUTO_CREATE"),
+    )
+    db_auto_migrate: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("DB_AUTO_MIGRATE", "DATABASE_AUTO_MIGRATE"),
+    )
+    db_auto_seed: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("DB_AUTO_SEED", "DATABASE_AUTO_SEED"),
+    )
+    db_bootstrap_auth_mode: DatabaseBootstrapAuthMode | None = None
+    db_bootstrap_user: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("DB_BOOTSTRAP_USER", "DB_BOOTSTRAP_USERNAME"),
+    )
+    db_bootstrap_password: str | None = Field(default=None, repr=False)
+    db_init_max_retries: int = Field(default=3, ge=1, le=10)
+    db_init_retry_delay_seconds: float = Field(default=1.0, ge=0.0, le=30.0)
+
+    # Optional initial SuperAdmin bootstrap (strictly local/development only, disabled by default)
+    mediconnect_bootstrap_admin_enabled: bool = False
+    mediconnect_bootstrap_admin_oid: str = Field(default="", repr=False)
+    mediconnect_bootstrap_admin_email: str = Field(default="", repr=False)
+    mediconnect_bootstrap_admin_name: str = Field(default="", repr=False)
 
     # Authentication — Microsoft Entra ID (workforce) & Entra External ID (patients)
     auth_mode: AuthMode = "entra"
@@ -105,6 +143,22 @@ class Settings(BaseSettings):
     # Operational defaults
     default_hospital_timezone: str = "Asia/Kolkata"
 
+    # Email Delivery & Microsoft Graph B2B Invitations
+    email_provider: EmailProviderName = "none"
+    email_from_name: str = "MediConnect"
+    email_from_address: str = ""
+    graph_tenant_id: str = ""
+    graph_client_id: str = ""
+    graph_auth_mode: GraphAuthMode = "managed_identity"
+    graph_certificate_path: str = ""
+    graph_certificate_password: str | None = Field(default=None, repr=False)
+    graph_client_secret: str | None = Field(default=None, repr=False)
+    graph_base_url: str = "https://graph.microsoft.com/v1.0"
+    mediconnect_invitation_redirect_url: str = "http://localhost:5175/onboarding/invitation"
+    invitation_expiry_days: int = Field(default=7, ge=1, le=90)
+    acs_email_endpoint: str = ""
+    acs_email_connection_string: str | None = Field(default=None, repr=False)
+
     @model_validator(mode="after")
     def validate_security_invariants(self) -> "Settings":
         """Prevent unsafe development settings from ever activating in non-local environments."""
@@ -124,7 +178,25 @@ class Settings(BaseSettings):
             except ValueError as exc:
                 raise ValueError("AZURE_CLIENT_ID must be a valid UUID.") from exc
 
+        if not _SAFE_DB_IDENTIFIER_RE.match(self.db_name):
+            raise ValueError(
+                "DB_NAME must start with a letter or underscore and contain only "
+                "alphanumeric characters and underscores (max 128 chars)."
+            )
+
+        if self.db_port < 1 or self.db_port > 65535:
+            raise ValueError("DB_PORT must be between 1 and 65535.")
+
         if self.environment in ("staging", "production"):
+            if self.db_auto_create:
+                raise ValueError(
+                    "DB_AUTO_CREATE is strictly prohibited in staging/production environments."
+                )
+            if self.db_auto_migrate:
+                raise ValueError(
+                    "DB_AUTO_MIGRATE on application startup is prohibited in staging/production; "
+                    "run Alembic in a controlled deployment stage."
+                )
             if self.db_auth_mode == "sql_password":
                 raise ValueError(
                     "SQL password authentication is prohibited in staging/production; "
@@ -153,7 +225,91 @@ class Settings(BaseSettings):
                 "Staff Entra ID issuer and Patient Entra External ID issuer must be distinct."
             )
 
+        if (
+            self.db_bootstrap_auth_mode == "sql_password"
+            and self.db_auto_create
+            and (not self.db_bootstrap_user or not self.db_bootstrap_password)
+        ):
+            raise ValueError(
+                "DB_BOOTSTRAP_USER and DB_BOOTSTRAP_PASSWORD must be configured when "
+                "DB_BOOTSTRAP_AUTH_MODE=sql_password and DB_AUTO_CREATE=true."
+            )
+
+        if self.mediconnect_bootstrap_admin_enabled:
+            if not self.is_local:
+                raise ValueError(
+                    "MEDICONNECT_BOOTSTRAP_ADMIN_ENABLED is strictly prohibited outside "
+                    "local/development environments."
+                )
+            if self.auth_mode != "entra":
+                raise ValueError("MEDICONNECT_BOOTSTRAP_ADMIN_ENABLED requires AUTH_MODE=entra.")
+            if not self.entra_staff_tenant_id or not self.resolved_staff_issuer:
+                raise ValueError(
+                    "ENTRA_STAFF_TENANT_ID and Entra staff issuer must be configured when "
+                    "MEDICONNECT_BOOTSTRAP_ADMIN_ENABLED=true."
+                )
+            try:
+                UUID(self.entra_staff_tenant_id.strip())
+            except ValueError as exc:
+                raise ValueError(
+                    "ENTRA_STAFF_TENANT_ID must be a valid UUID when "
+                    "MEDICONNECT_BOOTSTRAP_ADMIN_ENABLED=true."
+                ) from exc
+
+            oid_val = self.mediconnect_bootstrap_admin_oid.strip()
+            email_val = self.mediconnect_bootstrap_admin_email.strip().lower()
+            name_val = self.mediconnect_bootstrap_admin_name.strip()
+            if not oid_val or not email_val or not name_val:
+                raise ValueError(
+                    "MEDICONNECT_BOOTSTRAP_ADMIN_OID, MEDICONNECT_BOOTSTRAP_ADMIN_EMAIL, and "
+                    "MEDICONNECT_BOOTSTRAP_ADMIN_NAME are all required when "
+                    "MEDICONNECT_BOOTSTRAP_ADMIN_ENABLED=true."
+                )
+            try:
+                UUID(oid_val)
+            except ValueError as exc:
+                raise ValueError(
+                    "MEDICONNECT_BOOTSTRAP_ADMIN_OID must be a valid Entra Object ID UUID."
+                ) from exc
+            if "@" not in email_val or "." not in email_val.split("@", 1)[-1]:
+                raise ValueError("MEDICONNECT_BOOTSTRAP_ADMIN_EMAIL must be a valid email address.")
+
+        if self.graph_tenant_id.strip():
+            try:
+                UUID(self.graph_tenant_id.strip())
+            except ValueError as exc:
+                raise ValueError("GRAPH_TENANT_ID must be a valid UUID.") from exc
+
+        if self.graph_client_id.strip():
+            try:
+                UUID(self.graph_client_id.strip())
+            except ValueError as exc:
+                raise ValueError("GRAPH_CLIENT_ID must be a valid UUID.") from exc
+
         return self
+
+    @property
+    def resolved_graph_tenant_id(self) -> str:
+        return self.graph_tenant_id.strip() or self.entra_staff_tenant_id.strip()
+
+    @property
+    def is_graph_invitation_configured(self) -> bool:
+        if self.email_provider != "microsoft_graph":
+            return False
+        if not self.resolved_graph_tenant_id:
+            return False
+        if self.graph_auth_mode == "managed_identity":
+            return True
+        if self.graph_auth_mode == "certificate":
+            return bool(self.graph_client_id.strip() and self.graph_certificate_path.strip())
+        return bool(self.graph_client_id.strip() and self.graph_client_secret)
+
+    @property
+    def is_acs_email_configured(self) -> bool:
+        return bool(
+            (self.acs_email_endpoint.strip() or self.azure_communication_endpoint.strip())
+            and self.email_from_address.strip()
+        )
 
     @property
     def is_local(self) -> bool:
@@ -247,6 +403,46 @@ class Settings(BaseSettings):
                 escaped_pwd = password.replace("}", "}}")
                 parts.append(f"PWD={{{escaped_pwd}}}")
 
+        return ";".join(parts) + ";"
+
+    def build_bootstrap_odbc_connection_string(self, *, database: str = "master") -> str:
+        """Build an ODBC Driver 18 connection string for the separate bootstrap principal."""
+        if not self.db_bootstrap_auth_mode:
+            raise ValueError(
+                "DB_BOOTSTRAP_AUTH_MODE is not configured. Set DB_BOOTSTRAP_AUTH_MODE to "
+                "'windows_integrated' or 'sql_password' (with DB_BOOTSTRAP_USER and "
+                "DB_BOOTSTRAP_PASSWORD) to enable automatic local database creation."
+            )
+        server_host = (
+            "localhost"
+            if self.db_bootstrap_auth_mode == "windows_integrated" and self.db_host == "127.0.0.1"
+            else self.db_host
+        )
+        encrypt_val = (
+            "optional"
+            if self.db_bootstrap_auth_mode == "windows_integrated"
+            else ("yes" if self.db_encrypt else "no")
+        )
+        parts = [
+            f"DRIVER={{{self.db_driver}}}",
+            f"SERVER={server_host},{self.db_port}",
+            f"DATABASE={database}",
+            f"Encrypt={encrypt_val}",
+            f"TrustServerCertificate={'yes' if self.db_trust_server_certificate else 'no'}",
+            f"Connection Timeout={self.db_connect_timeout}",
+        ]
+        if self.db_bootstrap_auth_mode == "windows_integrated":
+            parts.append("Trusted_Connection=yes")
+        else:
+            if not self.db_bootstrap_user or not self.db_bootstrap_password:
+                raise ValueError(
+                    "DB_BOOTSTRAP_USER and DB_BOOTSTRAP_PASSWORD are required when "
+                    "DB_BOOTSTRAP_AUTH_MODE=sql_password."
+                )
+            escaped_user = self.db_bootstrap_user.replace("}", "}}")
+            escaped_pwd = self.db_bootstrap_password.replace("}", "}}")
+            parts.append(f"UID={{{escaped_user}}}")
+            parts.append(f"PWD={{{escaped_pwd}}}")
         return ";".join(parts) + ";"
 
     def build_sqlalchemy_url(self, *, use_migration_credentials: bool = False) -> str:

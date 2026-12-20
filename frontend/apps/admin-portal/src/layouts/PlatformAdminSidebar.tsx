@@ -8,8 +8,8 @@ export function PlatformAdminSidebar(
     <AdminSidebar
       {...props}
       navGroups={PLATFORM_NAV_GROUPS}
-      workspaceSubtitle="Platform Administration"
-      accentTone="indigo"
+      workspaceSubtitle="SuperAdmin Control Plane"
+      accentTone="teal"
     />
   );
 }

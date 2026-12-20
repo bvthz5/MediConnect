@@ -1,12 +1,15 @@
-"""Pydantic schemas for SuperAdmin platform administration endpoints (Stages 1-10)."""
+"""Pydantic schemas for SuperAdmin platform governance endpoints."""
 
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 HospitalStatusValue = Literal["Pending", "Active", "Suspended", "Inactive"]
 AccountStatusValue = Literal["Active", "Disabled", "Pending"]
+RoleNameValue = Literal["SuperAdmin", "HospitalAdmin", "Doctor", "Patient"]
+AuditOutcomeValue = Literal["Success", "Denied", "Failure"]
+HealthStateValue = Literal["healthy", "degraded", "unavailable", "not_configured"]
 SortDirection = Literal["asc", "desc"]
 
 
@@ -30,12 +33,18 @@ class StatusBreakdownItem(BaseModel):
 class AuditLogItem(BaseModel):
     audit_event_id: int
     actor_user_id: int | None
+    actor_display_name: str | None = None
+    actor_email: str | None = None
     event_type: str
     entity_name: str
     entity_id: str | None
     event_summary: str
     occurred_at: datetime
     hospital_id: int | None
+    hospital_code: str | None = None
+    hospital_name: str | None = None
+    correlation_id: str | None = None
+    outcome: AuditOutcomeValue = "Success"
 
 
 class AuditLogListResponse(BaseModel):
@@ -44,6 +53,8 @@ class AuditLogListResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+    available_event_types: list[str] = Field(default_factory=list)
+    available_entity_names: list[str] = Field(default_factory=list)
 
 
 class PlatformHospitalSummary(BaseModel):
@@ -54,6 +65,22 @@ class PlatformHospitalSummary(BaseModel):
     hospital_status: str
     created_at: datetime
     updated_at: datetime
+    active_admin_count: int = 0
+    department_count: int = 0
+    doctor_count: int = 0
+    specialization_count: int = 0
+
+
+class PlatformHealthSnapshot(BaseModel):
+    overall_status: Literal["healthy", "degraded", "unavailable"]
+    api_status: Literal["healthy", "degraded"]
+    database_status: Literal["healthy", "unavailable"]
+    database_latency_ms: float | None = None
+    auth_mode: str
+    mfa_enforced: bool = True
+    db_rls_enabled: bool = False
+    email_delivery_status: Literal["configured", "not_configured"] = "not_configured"
+    checked_at_utc: datetime
 
 
 class PlatformDashboardResponse(BaseModel):
@@ -67,7 +94,11 @@ class PlatformDashboardResponse(BaseModel):
     super_admin_count: int
     hospital_admin_count: int
     active_hospital_memberships: int
+    pending_admin_invitations: int = 0
     total_doctors: int
+    active_doctors: int = 0
+    total_departments: int = 0
+    active_departments: int = 0
     total_patients: int
     global_specializations_count: int
     recent_audit_events_count: int
@@ -77,6 +108,7 @@ class PlatformDashboardResponse(BaseModel):
     recent_hospitals: list[PlatformHospitalSummary]
     recent_audit_events: list[AuditLogItem]
     recent_security_events: list[AuditLogItem]
+    operational_health: PlatformHealthSnapshot | None = None
 
 
 class PlatformHospitalDepartmentItem(BaseModel):
@@ -84,12 +116,80 @@ class PlatformHospitalDepartmentItem(BaseModel):
     department_name: str
     description: str | None
     is_active: bool
+    doctor_count: int = 0
 
 
 class PlatformHospitalSpecializationItem(BaseModel):
     specialization_id: int
     specialization_name: str
     is_active: bool
+    global_is_active: bool = True
+
+
+class PlatformHospitalDoctorItem(BaseModel):
+    doctor_id: int
+    user_id: int
+    first_name: str
+    last_name: str
+    display_name: str
+    email: str
+    professional_registration_no: str
+    doctor_status: str
+    global_doctor_status: str
+    account_status: str
+    is_online_enabled: bool
+    membership_active: bool
+    joined_at: datetime
+    departments: list[str] = Field(default_factory=list)
+    specializations: list[str] = Field(default_factory=list)
+
+
+class PlatformHospitalConfigurationItem(BaseModel):
+    config_key: str
+    config_value: str
+    description: str | None = None
+    updated_at: datetime | None = None
+
+
+class PlatformHospitalOperationalStats(BaseModel):
+    active_admins: int = 0
+    pending_admins: int = 0
+    active_departments: int = 0
+    inactive_departments: int = 0
+    active_doctors: int = 0
+    pending_doctors: int = 0
+    inactive_doctors: int = 0
+    active_specializations: int = 0
+    enrolled_patients: int = 0
+    total_appointments: int = 0
+    upcoming_appointments: int = 0
+    available_slots: int = 0
+    reserved_slots: int = 0
+
+
+class PlatformHospitalDependencySummary(BaseModel):
+    can_delete: bool = False
+    departments: int = 0
+    doctors: int = 0
+    memberships: int = 0
+    patients: int = 0
+    appointments: int = 0
+    audit_events: int = 0
+    reason: str | None = None
+
+
+InvitationStatusValue = Literal[
+    "PendingInvitation", "Active", "Suspended", "Expired", "Revoked", "Failed"
+]
+InvitationDeliveryStatusValue = Literal[
+    "not_configured",
+    "graph_request_accepted",
+    "invitation_created",
+    "invitation_redeemed",
+    "account_provisioned",
+    "membership_active",
+    "delivery_failed",
+]
 
 
 class PlatformHospitalAdminMembershipItem(BaseModel):
@@ -101,21 +201,33 @@ class PlatformHospitalAdminMembershipItem(BaseModel):
     email: str
     display_name: str
     account_status: str
-    invitation_status: Literal["PendingInvitation", "Active", "Suspended"]
+    invitation_status: InvitationStatusValue
+    delivery_status: InvitationDeliveryStatusValue = "not_configured"
+    delivery_detail: str | None = None
+    graph_invitation_id: str | None = None
+    expires_at: datetime | None = None
+    send_count: int = 0
+    last_sent_at: datetime | None = None
+    redeemed_at: datetime | None = None
+    revoked_at: datetime | None = None
     identity_linked: bool
     is_active: bool
     created_at: datetime
 
 
 class PlatformHospitalDetailResponse(PlatformHospitalSummary):
-    active_admin_count: int
-    department_count: int
-    specialization_count: int
-    doctor_count: int
     configuration_summary: dict[str, str]
+    configuration_items: list[PlatformHospitalConfigurationItem] = Field(default_factory=list)
     administrators: list[PlatformHospitalAdminMembershipItem]
     departments: list[PlatformHospitalDepartmentItem]
+    doctors: list[PlatformHospitalDoctorItem] = Field(default_factory=list)
     specializations: list[PlatformHospitalSpecializationItem]
+    operational_stats: PlatformHospitalOperationalStats = Field(
+        default_factory=PlatformHospitalOperationalStats
+    )
+    dependencies: PlatformHospitalDependencySummary = Field(
+        default_factory=PlatformHospitalDependencySummary
+    )
     audit_history: list[AuditLogItem]
 
 
@@ -165,20 +277,40 @@ class PlatformHospitalUpdateRequest(BaseModel):
         return self
 
 
+class PlatformUserHospitalMembershipItem(BaseModel):
+    membership_id: int
+    hospital_id: int
+    hospital_code: str
+    hospital_name: str
+    hospital_status: str
+    role_name: str
+    is_active: bool
+    created_at: datetime
+
+
 class PlatformUserSummary(BaseModel):
     user_id: int
     email: str
     display_name: str
     identity_provider: str
+    external_subject_id: str = ""
     account_status: str
     identity_linked: bool
     is_active: bool
     roles: list[str]
+    hospital_count: int = 0
+    has_doctor_profile: bool = False
+    has_patient_profile: bool = False
+    last_activity_at: datetime | None = None
     created_at: datetime
 
 
 class PlatformUserDetailResponse(PlatformUserSummary):
+    doctor_id: int | None = None
+    patient_id: int | None = None
+    last_sign_in_supported: bool = False
     memberships: list[PlatformHospitalAdminMembershipItem]
+    all_memberships: list[PlatformUserHospitalMembershipItem] = Field(default_factory=list)
     audit_history: list[AuditLogItem]
 
 
@@ -188,6 +320,26 @@ class PlatformUserListResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class PlatformUserActionReasonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=250)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.strip().split())
+        return cleaned or None
+
+
+class PlatformUserRoleAssignRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role_name: RoleNameValue
 
 
 class PlatformHospitalAdminListResponse(BaseModel):
@@ -210,7 +362,11 @@ class PlatformHospitalAdminInviteRequest(BaseModel):
 
     hospital_id: int = Field(ge=1)
     full_name: str = Field(min_length=2, max_length=150)
-    work_email: str = Field(min_length=5, max_length=254)
+    work_email: str = Field(
+        min_length=5,
+        max_length=254,
+        validation_alias=AliasChoices("email", "work_email"),
+    )
     external_subject_id: str | None = Field(default=None, max_length=200)
 
     @field_validator("full_name")
@@ -223,14 +379,14 @@ class PlatformHospitalAdminInviteRequest(BaseModel):
     def normalize_email(cls, value: str) -> str:
         cleaned = value.strip().lower()
         if "@" not in cleaned or "." not in cleaned.split("@", 1)[-1]:
-            raise ValueError("Enter a valid work email address.")
+            raise ValueError("Enter a valid email address.")
         return cleaned
 
 
 class PlatformHospitalAdminInviteResponse(BaseModel):
     membership: PlatformHospitalAdminMembershipItem
-    invitation_status: Literal["PendingInvitation", "Active"]
-    email_delivery_status: Literal["not_configured"]
+    invitation_status: InvitationStatusValue
+    email_delivery_status: InvitationDeliveryStatusValue
     email_delivery_note: str
 
 
@@ -245,11 +401,21 @@ class PlatformLinkAdminIdentityRequest(BaseModel):
         return _clean_text(value, "Entra Object ID")
 
 
+class PlatformSpecializationHospitalUsage(BaseModel):
+    hospital_id: int
+    hospital_code: str
+    hospital_name: str
+    is_active: bool
+
+
 class PlatformSpecializationItem(BaseModel):
     specialization_id: int
     specialization_name: str
     is_active: bool
     hospital_count: int = 0
+    active_hospital_count: int = 0
+    doctor_count: int = 0
+    hospitals: list[PlatformSpecializationHospitalUsage] = Field(default_factory=list)
 
 
 class PlatformSpecializationListResponse(BaseModel):
@@ -295,10 +461,27 @@ class RoleCatalogItem(BaseModel):
     description: str
     user_count: int
     permissions: list[str]
+    scope: Literal["Platform", "Hospital", "Self-Service"] = "Hospital"
+    identity_provider: str = "Microsoft Entra ID (Workforce)"
+    mfa_required: bool = True
+    portal: str = "Admin Portal"
+    restrictions: str = ""
+
+
+class PlatformRoleAssignmentItem(BaseModel):
+    user_id: int
+    display_name: str
+    email: str
+    identity_provider: str
+    account_status: str
+    roles: list[str]
+    hospital_scopes: list[str] = Field(default_factory=list)
+    is_current_user: bool = False
 
 
 class PlatformRolesResponse(BaseModel):
     roles: list[RoleCatalogItem]
+    role_assignments: list[PlatformRoleAssignmentItem] = Field(default_factory=list)
     recent_role_events: list[AuditLogItem]
 
 
@@ -340,13 +523,58 @@ class PlatformNotificationsResponse(BaseModel):
     total: int
 
 
+class SchemaVerificationStatus(BaseModel):
+    status: HealthStateValue
+    schemas_verified: bool
+    tables_verified: bool
+    procedures_verified: bool
+    roles_verified: bool
+    detail: str | None = None
+
+
+class AuthProviderHealth(BaseModel):
+    status: HealthStateValue
+    auth_mode: str
+    staff_entra_configured: bool
+    patient_entra_configured: bool
+    mfa_required_for_workforce: bool = True
+    self_assign_superadmin_allowed: bool = False
+    detail: str | None = None
+
+
+class ServiceHealthItem(BaseModel):
+    name: str
+    category: Literal["core", "messaging", "integration", "background"]
+    status: HealthStateValue
+    detail: str
+
+
+class SafeEnvironmentInfo(BaseModel):
+    app_name: str
+    app_version: str
+    environment: str
+    db_auth_mode: str
+    db_rls_enabled: bool
+    default_hospital_timezone: str
+    registered_modules_count: int
+    registered_modules: list[str] = Field(default_factory=list)
+
+
 class PlatformSystemHealthResponse(BaseModel):
+    overall_status: Literal["healthy", "degraded", "unavailable"] = "healthy"
     api_status: Literal["ok", "degraded"]
     database_status: Literal["connected", "unavailable"]
     database_latency_ms: float | None
+    alembic_revision: str | None = None
+    alembic_head: str | None = None
+    migration_status: HealthStateValue = "not_configured"
+    schema_verification: SchemaVerificationStatus | None = None
+    auth_provider: AuthProviderHealth | None = None
+    email_delivery_status: Literal["not_configured", "configured"]
+    services: list[ServiceHealthItem] = Field(default_factory=list)
+    safe_environment: SafeEnvironmentInfo | None = None
     app_version: str
     environment: str
     auth_mode: str
     db_rls_enabled: bool
-    email_delivery_status: Literal["not_configured", "configured"]
     checked_at_utc: datetime

@@ -162,7 +162,8 @@ def _build_create_policy_sql() -> str:
 
 
 def upgrade() -> None:
-    """Create the 4 RLS predicate functions and security policy with STATE = OFF."""
+    """Create sec schema (if absent), 4 RLS predicate functions, and policy (STATE = OFF)."""
+    op.execute("IF SCHEMA_ID(N'sec') IS NULL EXEC(N'CREATE SCHEMA [sec] AUTHORIZATION [dbo]');")
     op.execute(_FN_STRICT)
     op.execute(_FN_PATIENT_HYBRID)
     op.execute(_FN_AUDIT_TENANT)

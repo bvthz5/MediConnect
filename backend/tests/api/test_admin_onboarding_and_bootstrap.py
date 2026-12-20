@@ -150,6 +150,22 @@ def test_bootstrap_initial_superadmin_is_idempotent_and_auditable(
         assert len(audits) == 1
         assert audits[0].event_type == "StaffAccountProvisioned"
 
+        with pytest.raises(ValueError, match="valid Entra Object ID UUID"):
+            bootstrap_initial_superadmin(
+                db,
+                external_subject_id="not-a-uuid",
+                email="other@obnimmygmail.onmicrosoft.com",
+                display_name="Invalid OID",
+            )
+
+        with pytest.raises(ValueError, match="already uses this email"):
+            bootstrap_initial_superadmin(
+                db,
+                external_subject_id="99999999-9999-4999-8999-999999999999",
+                email="mediconnect.admin@obnimmygmail.onmicrosoft.com",
+                display_name="Duplicate Email Attempt",
+            )
+
 
 def test_hospital_admin_invitation_link_resend_and_rbac(
     onboarding_world: tuple[TwoHospitalWorld, sessionmaker[Session]],

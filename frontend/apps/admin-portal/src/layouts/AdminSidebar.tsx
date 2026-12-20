@@ -54,7 +54,7 @@ function SidebarContent({
   const iconColor = accentTone === "indigo" ? "text-indigo-300" : "text-teal-300";
 
   return (
-    <div className="flex h-full flex-col bg-[#0B1428] text-slate-200">
+    <div className="flex h-full flex-col bg-[#0B1528] text-slate-200">
       {/* Brand */}
       <div
         className={`flex h-16 shrink-0 items-center border-b border-white/10 px-4 ${
@@ -211,8 +211,8 @@ export function AdminSidebar({
     <>
       {/* Desktop sidebar */}
       <aside
-        className={`relative z-40 hidden shrink-0 transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none lg:block ${
-          collapsed ? "w-20" : "w-[264px]"
+        className={`relative z-40 hidden shrink-0 transition-[width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none lg:block ${
+          collapsed ? "w-[72px]" : "w-[256px]"
         }`}
       >
         <div className="sticky top-0 h-screen">

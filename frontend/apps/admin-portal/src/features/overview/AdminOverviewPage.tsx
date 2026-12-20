@@ -3,7 +3,7 @@ import type { AdminDashboardResponse } from "@mediconnect/shared-types";
 import { StatePanel, useTenantContext } from "@mediconnect/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { AdminIconName } from "../../components/AdminIcon";
-import { useAdminAuth } from "../../auth/AdminAuthContext";
+import { useAdminAuth } from "../../auth/useAdminAuth";
 import { adminApiClient } from "../../lib/api";
 import { AppointmentTrendsChart } from "./components/AppointmentTrendsChart";
 import { DashboardCard } from "./components/DashboardCard";

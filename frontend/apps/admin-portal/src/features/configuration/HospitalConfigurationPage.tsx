@@ -13,7 +13,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useForm, type Path } from "react-hook-form";
-import { useAdminAuth } from "../../auth/AdminAuthContext";
+import { useAdminAuth } from "../../auth/useAdminAuth";
 import { adminApiClient } from "../../lib/api";
 import {
   ConfigurationStatusCard,

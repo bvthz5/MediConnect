@@ -1,6 +1,6 @@
 import { HospitalSelector, useTenantContext } from "@mediconnect/ui";
 import { Navigate, useNavigate } from "react-router-dom";
-import { useAdminAuth } from "../../auth/AdminAuthContext";
+import { useAdminAuth } from "../../auth/useAdminAuth";
 import { AdminIcon } from "../../components/AdminIcon";
 import { AdminRouteGuard } from "../../routes/AdminRouteGuard";
 
@@ -18,13 +18,13 @@ export function WorkspaceSelectionPage() {
 
   const content = () => {
     if (isSuperAdmin && !isHospitalAdmin) {
-      return <Navigate to="/platform/dashboard" replace />;
+      return <Navigate to="/platform/overview" replace />;
     }
     if (isHospitalAdmin && !isSuperAdmin) {
       return <Navigate to="/hospital/dashboard" replace />;
     }
     if (activeWorkspace === "platform") {
-      return <Navigate to="/platform/dashboard" replace />;
+      return <Navigate to="/platform/overview" replace />;
     }
     if (activeWorkspace === "hospital") {
       return <Navigate to="/hospital/dashboard" replace />;
@@ -73,7 +73,7 @@ export function WorkspaceSelectionPage() {
                 type="button"
                 onClick={() => {
                   selectWorkspace("platform");
-                  navigate("/platform/dashboard");
+                  navigate("/platform/overview");
                 }}
                 className="mt-6 w-full rounded-xl bg-indigo-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-800"
               >

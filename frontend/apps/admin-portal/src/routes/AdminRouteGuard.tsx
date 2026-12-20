@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { HospitalSelector, StatePanel, useTenantContext } from "@mediconnect/ui";
-import { type AdminWorkspace, useAdminAuth } from "../auth/AdminAuthContext";
+import { type AdminWorkspace, useAdminAuth } from "../auth/useAdminAuth";
 import { AdminLoginPage } from "../features/auth/AdminLoginPage";
 
 export interface AdminRouteGuardProps {
@@ -37,6 +37,28 @@ export function AdminRouteGuard({
         variant="loading"
         title="Verifying Administrator Session..."
         description="Validating Microsoft Entra ID token, administrator role, and MFA assurance with FastAPI."
+      />
+    );
+  }
+
+  if (status === "not_provisioned") {
+    return (
+      <StatePanel
+        variant="error"
+        title="MediConnect Account Not Provisioned"
+        description={
+          errorMessage ??
+          "Your Microsoft Entra ID sign-in succeeded, but no MediConnect administrator account is provisioned for your Entra Object ID."
+        }
+        action={
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-800 hover:bg-rose-50"
+          >
+            Sign Out &amp; Switch Account
+          </button>
+        }
       />
     );
   }

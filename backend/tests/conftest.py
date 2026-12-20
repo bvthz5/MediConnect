@@ -230,6 +230,7 @@ def build_default_synthetic_identity_repo() -> InMemoryIdentityRepository:
 def test_settings() -> Settings:
     """Isolated local test settings with explicitly enabled local mock auth."""
     return Settings(
+        _env_file=None,  # type: ignore[call-arg]
         environment="local",
         auth_mode="dev_mock",
         dev_auth_allow_insecure_local=True,
@@ -240,6 +241,10 @@ def test_settings() -> Settings:
         db_user="sa",
         db_password="TestPassword!123",
         db_trust_server_certificate=True,
+        db_auto_create=False,
+        db_auto_migrate=False,
+        db_auto_seed=False,
+        mediconnect_bootstrap_admin_enabled=False,
     )
 
 

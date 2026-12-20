@@ -13,90 +13,67 @@ export interface AdminNavGroup {
   items: readonly AdminNavItem[];
 }
 
+export interface PlatformBreadcrumbSegment {
+  label: string;
+  to?: string;
+}
+
 export const PLATFORM_NAV_GROUPS: readonly AdminNavGroup[] = [
   {
-    label: "Platform Overview",
+    label: "PLATFORM",
     items: [
       {
-        label: "Dashboard",
-        to: "/platform/dashboard",
+        label: "Overview",
+        to: "/platform/overview",
         icon: "dashboard",
-        description: "Multi-hospital platform KPIs, registration trends, and governance feed.",
+        description: "Platform-wide operational metrics, onboarding readiness, and security posture.",
+      },
+      {
+        label: "Hospitals",
+        to: "/platform/hospitals",
+        icon: "building",
+        description: "Multi-hospital tenant directory, lifecycle status, and operational profiles.",
+      },
+      {
+        label: "People & Access",
+        to: "/platform/people",
+        icon: "users",
+        description: "Unified user accounts, Entra ID identity linkage, and HospitalAdmin onboarding.",
+      },
+      {
+        label: "Clinical Directory",
+        to: "/platform/clinical",
+        icon: "stethoscope",
+        description: "Hospital-aware departments, doctors, affiliations, and canonical specializations.",
       },
       {
         label: "Reports & Analytics",
         to: "/platform/reports",
         icon: "chart",
-        description: "Cross-tenant operational analytics, onboarding funnel, and CSV exports.",
+        description: "Cross-tenant adoption analytics, onboarding funnel, and authorized exports.",
       },
     ],
   },
   {
-    label: "Organization",
-    items: [
-      {
-        label: "Hospitals",
-        to: "/platform/hospitals",
-        icon: "building",
-        description: "Register, inspect, activate, suspend, and deactivate hospital tenants.",
-      },
-      {
-        label: "Hospital Admins",
-        to: "/platform/hospital-admins",
-        icon: "userCheck",
-        description: "Invite, link Entra ID, activate, suspend, and revoke HospitalAdmins.",
-      },
-      {
-        label: "Platform Users",
-        to: "/platform/users",
-        icon: "users",
-        description: "Directory of platform user accounts, roles, and account status.",
-      },
-    ],
-  },
-  {
-    label: "Platform Governance",
+    label: "GOVERNANCE",
     items: [
       {
         label: "Roles & Permissions",
         to: "/platform/roles",
         icon: "lock",
-        description: "Canonical RBAC roles, permission matrix, and role assignment audit.",
+        description: "Canonical RBAC roles, permission matrix, scope boundaries, and assignments.",
       },
       {
-        label: "Global Master Data",
-        to: "/platform/master-data",
-        icon: "layers",
-        description: "Shared clinical specialization catalog and hospital adoption counts.",
-      },
-      {
-        label: "Audit Logs",
+        label: "Audit & Security Logs",
         to: "/platform/audit-logs",
         icon: "shieldCheck",
-        description: "Platform-wide immutable administrative and security audit trail.",
-      },
-    ],
-  },
-  {
-    label: "System",
-    items: [
-      {
-        label: "Platform Settings",
-        to: "/platform/settings",
-        icon: "sliders",
-        description: "Verified runtime identity, RLS, and security policy posture.",
-      },
-      {
-        label: "Notifications",
-        to: "/platform/notifications",
-        icon: "activity",
-        description: "Pending hospital activations, admin invitations, and security alerts.",
+        description: "Append-only platform security, access control, and administrative audit trail.",
       },
       {
         label: "System Health",
         to: "/platform/system-health",
         icon: "server",
-        description: "Live API, database connectivity latency, and environment diagnostics.",
+        description: "Live API, database, migration, auth provider, and integration readiness.",
       },
     ],
   },
@@ -109,17 +86,35 @@ export const PLATFORM_NAV_ITEMS: readonly AdminNavItem[] = PLATFORM_NAV_GROUPS.f
 export function resolvePlatformNavItem(pathname: string): AdminNavItem {
   if (pathname.startsWith("/platform/hospitals/")) {
     return {
-      label: "Hospital Details",
+      label: "Hospital Profile",
       to: pathname,
       icon: "building",
-      description: "Hospital tenant metadata, status, and membership counts.",
+      description: "Hospital tenant overview, departments, doctors, administrators, and audit history.",
     };
   }
   return (
-    PLATFORM_NAV_ITEMS.find((item) => item.to === pathname) ?? {
-      label: "Platform Dashboard",
-      to: "/platform/dashboard",
+    PLATFORM_NAV_ITEMS.find(
+      (item) => pathname === item.to || pathname.startsWith(`${item.to}/`),
+    ) ?? {
+      label: "Overview",
+      to: "/platform/overview",
       icon: "dashboard",
+      description: "Platform-wide operational metrics, onboarding readiness, and security posture.",
     }
   );
+}
+
+export function resolvePlatformBreadcrumbs(pathname: string): PlatformBreadcrumbSegment[] {
+  if (pathname.startsWith("/platform/hospitals/")) {
+    return [
+      { label: "Platform", to: "/platform/overview" },
+      { label: "Hospitals", to: "/platform/hospitals" },
+      { label: "Hospital Profile" },
+    ];
+  }
+  const current = resolvePlatformNavItem(pathname);
+  return [
+    { label: "Platform", to: "/platform/overview" },
+    { label: current.label },
+  ];
 }

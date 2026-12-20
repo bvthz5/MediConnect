@@ -14,9 +14,10 @@ def test_new_patient_registration_and_idempotency_then_me_returns_200(
 ) -> None:
     headers = {"Authorization": "Bearer dev:patient:pat-new-001"}
 
-    # Before onboarding, /identity/me returns 401
+    # Before onboarding, /identity/me returns 403 ACCOUNT_NOT_PROVISIONED
     before_me = client.get("/api/v1/identity/me", headers=headers)
-    assert before_me.status_code == 401
+    assert before_me.status_code == 403
+    assert before_me.json()["error"] == "ACCOUNT_NOT_PROVISIONED"
 
     # Initial onboarding succeeds with 201 Created
     create_resp = client.post(

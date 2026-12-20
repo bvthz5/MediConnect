@@ -22,6 +22,26 @@ describe("@mediconnect/api-client", () => {
     expect(isHospitalScopedApiPath("/api/v1/identity/register/patient")).toBe(false);
     expect(isHospitalScopedApiPath("/api/v1/patients/me")).toBe(false);
     expect(isHospitalScopedApiPath("https://api.mediconnect.local/api/v1/patients/me/consents")).toBe(false);
+    // SuperAdmin platform-wide endpoints never require hospital selection
+    expect(isHospitalScopedApiPath("/api/v1/platform")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/dashboard?days=30")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/hospitals")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/hospitals/42/activate")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/hospital-admins")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/users")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/roles")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/specializations")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/audit-logs")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/reports")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/settings")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/notifications")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/system-health")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/clinical/departments")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/clinical/doctors")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/platform/clinical/hospitals/1/specializations")).toBe(false);
+    expect(
+      isHospitalScopedApiPath("http://127.0.0.1:8000/api/v1/platform/dashboard?days=7"),
+    ).toBe(false);
 
     expect(isHospitalScopedApiPath("/api/v1/hospital/configuration")).toBe(true);
     expect(isHospitalScopedApiPath("api/v1/hospital/configuration")).toBe(true);
@@ -87,11 +107,35 @@ describe("@mediconnect/api-client", () => {
       auth: "Bearer token-user-a",
     });
 
-    // Missing hospital context fails closed without falling back
+    // Missing hospital context fails closed for hospital-scoped endpoints
     activeHospitalId = null;
     await expect(client.getHospitalConfiguration()).rejects.toMatchObject({
       errorCode: "missing_hospital_context",
       statusCode: 400,
+    });
+
+    // SuperAdmin platform endpoints succeed without active hospital selection and omit X-Hospital-ID
+    await client.getPlatformDashboard({ days: "30" });
+    expect(capturedHeaders.at(-1)).toEqual({
+      url: "/api/v1/platform/dashboard",
+      hospitalId: undefined,
+      auth: "Bearer token-user-a",
+    });
+
+    await client.listPlatformHospitals({ page: "1" });
+    expect(capturedHeaders.at(-1)).toEqual({
+      url: "/api/v1/platform/hospitals",
+      hospitalId: undefined,
+      auth: "Bearer token-user-a",
+    });
+
+    // Even when a hospital is selected (e.g. dual-role user), platform endpoints never send X-Hospital-ID
+    activeHospitalId = 2;
+    await client.getPlatformSystemHealth();
+    expect(capturedHeaders.at(-1)).toEqual({
+      url: "/api/v1/platform/system-health",
+      hospitalId: undefined,
+      auth: "Bearer token-user-a",
     });
 
     // Unauthenticated requests never receive X-Hospital-ID

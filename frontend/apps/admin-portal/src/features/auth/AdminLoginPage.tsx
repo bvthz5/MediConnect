@@ -6,7 +6,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { useAdminAuth } from "../../auth/AdminAuthContext";
+import { useAdminAuth } from "../../auth/useAdminAuth";
 import { HospitalCommandVisual } from "./HospitalCommandVisual";
 
 function MediConnectLogoMark() {
@@ -151,7 +151,10 @@ export function AdminLoginPage() {
   }, [visibleError]);
 
   const showSwitchAccount =
-    status === "forbidden_role" || status === "mfa_required" || status === "inactive_account";
+    status === "not_provisioned" ||
+    status === "forbidden_role" ||
+    status === "mfa_required" ||
+    status === "inactive_account";
 
   return (
     <div className="flex min-h-screen w-full flex-col overflow-x-hidden bg-[#F8FAFC] md:flex-row lg:h-screen lg:overflow-hidden">
@@ -165,7 +168,7 @@ export function AdminLoginPage() {
       {/* LEFT PANEL — HOSPITAL COMMAND CENTER (54% desktop, 46% tablet, compact header mobile) */}
       <aside
         aria-label="MediConnect Hospital Command Center overview"
-        className="relative flex flex-col justify-between overflow-hidden bg-[#080F23] px-6 py-5 text-white md:w-[46%] md:px-8 md:py-9 lg:w-[54%] lg:px-14 lg:py-11"
+        className="relative flex w-full min-w-0 flex-col justify-between overflow-hidden bg-[#080F23] px-4 py-4 text-white sm:px-6 sm:py-5 md:w-[46%] md:px-8 md:py-9 lg:w-[54%] lg:px-14 lg:py-11"
       >
         {/* Subtle technical blueprint grid & restrained radial illumination */}
         <div
@@ -187,20 +190,20 @@ export function AdminLoginPage() {
         />
 
         {/* Top Branding */}
-        <div className="relative z-10 flex items-center justify-between gap-4 mc-reveal-up">
-          <div className="flex items-center gap-3.5">
+        <div className="relative z-10 flex min-w-0 items-center justify-between gap-2 sm:gap-4 mc-reveal-up">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-3.5">
             <MediConnectLogoMark />
             <div className="min-w-0">
-              <p className="text-[17px] font-semibold leading-tight tracking-tight text-white">
+              <p className="truncate text-[16px] font-semibold leading-tight tracking-tight text-white sm:text-[17px]">
                 MediConnect
               </p>
-              <p className="text-xs font-normal text-slate-400">
+              <p className="truncate text-xs font-normal text-slate-400">
                 Hospital Operations &amp; Governance
               </p>
             </div>
           </div>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/70 bg-slate-900/60 px-2.5 py-1 text-[11px] font-medium text-slate-300 md:hidden">
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-700/70 bg-slate-900/60 px-2.5 py-1 text-[11px] font-medium text-slate-300 md:hidden">
             <span className="h-1.5 w-1.5 rounded-full bg-teal-400" aria-hidden="true" />
             Admin Portal
           </span>
@@ -229,7 +232,7 @@ export function AdminLoginPage() {
         ref={authPanelRef}
         onPointerMove={handleAuthPanelPointerMove}
         onPointerLeave={handleAuthPanelPointerLeave}
-        className="relative flex flex-1 flex-col items-center justify-center overflow-hidden px-5 py-10 sm:px-8 md:w-[54%] md:px-10 lg:w-[46%] lg:px-14"
+        className="relative flex w-full min-w-0 flex-1 flex-col items-center justify-center overflow-hidden px-4 py-8 sm:px-8 sm:py-10 md:w-[54%] md:px-10 lg:w-[46%] lg:px-14"
       >
         {/* Subtle warm-white architectural dot grid & soft radial illumination */}
         <div
@@ -252,7 +255,7 @@ export function AdminLoginPage() {
         <section
           ref={authCardRef}
           aria-labelledby="admin-login-heading"
-          className="mc-reveal-up mc-reveal-delay-1 relative z-10 w-full max-w-[440px] rounded-[20px] border border-slate-200/90 bg-white p-7 shadow-[0_22px_50px_-18px_rgba(8,15,35,0.10),0_4px_14px_-2px_rgba(8,15,35,0.04)] sm:p-10"
+          className="mc-reveal-up mc-reveal-delay-1 relative z-10 w-full max-w-[440px] rounded-[20px] border border-slate-200/90 bg-white p-5 shadow-[0_22px_50px_-18px_rgba(8,15,35,0.10),0_4px_14px_-2px_rgba(8,15,35,0.04)] sm:p-10"
         >
           {/* Top Eyebrow */}
           <div className="flex items-center justify-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#0F4C5C]">

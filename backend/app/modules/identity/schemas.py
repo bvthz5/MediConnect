@@ -1,6 +1,7 @@
 """Schemas and typed principal context for the identity module."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -111,3 +112,28 @@ class PatientRegistrationResponse(BaseModel):
     account_status: AccountStatus
     roles: list[RoleName]
     already_registered: bool
+
+
+class HospitalAdminInvitationAcceptRequest(BaseModel):
+    """Authenticated workforce Entra ID invitation redemption request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    invitation_id: int | None = Field(default=None, ge=1)
+
+
+class HospitalAdminInvitationAcceptResponse(BaseModel):
+    """Result of verified Microsoft Entra ID HospitalAdmin invitation redemption."""
+
+    invitation_id: int
+    membership_id: int
+    hospital_id: int
+    hospital_code: str
+    hospital_name: str
+    user_id: int
+    email: str
+    display_name: str
+    roles: list[RoleName]
+    invitation_status: Literal["Accepted"]
+    delivery_status: str
+    already_accepted: bool

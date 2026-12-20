@@ -10,6 +10,8 @@ from app.modules.identity.dependencies import get_current_principal, get_identit
 from app.modules.identity.schemas import (
     AuthenticatedPrincipal,
     CurrentPrincipalResponse,
+    HospitalAdminInvitationAcceptRequest,
+    HospitalAdminInvitationAcceptResponse,
     HospitalMembershipSummary,
     PatientRegistrationRequest,
     PatientRegistrationResponse,
@@ -97,4 +99,23 @@ async def register_patient_account(
         account_status=principal.account_status,
         roles=sorted(principal.roles, key=lambda r: r.value),
         already_registered=result.already_registered,
+    )
+
+
+@router.post(
+    "/invitations/accept",
+    response_model=HospitalAdminInvitationAcceptResponse,
+    summary="Verify Microsoft Entra ID identity and activate a pending HospitalAdmin invitation",
+)
+async def accept_hospital_admin_invitation(
+    token_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    service: Annotated[IdentityService, Depends(get_identity_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: HospitalAdminInvitationAcceptRequest | None = None,
+) -> HospitalAdminInvitationAcceptResponse:
+    """Validate Entra identity against a pending invitation and activate HospitalAdmin access."""
+    return service.accept_hospital_admin_invitation(
+        token_user,
+        payload or HospitalAdminInvitationAcceptRequest(),
+        correlation_id=correlation_id,
     )

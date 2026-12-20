@@ -20,6 +20,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.database import models as _registered_models  # noqa: F401
+from app.database.bootstrap import initialize_database_on_startup, verify_database_initialization
 from app.database.connection import dispose_engine
 from app.database.health import check_database_health
 from app.shared.constants.headers import HOSPITAL_ID_HEADER
@@ -43,6 +44,9 @@ class ReadinessResponse(BaseModel):
     version: str
     database_status: str
     database_latency_ms: float | None = None
+    alembic_revision: str | None = None
+    alembic_head: str | None = None
+    schema_ready: bool | None = None
     detail: str | None = None
     timestamp_utc: str
 
@@ -60,7 +64,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             version=cfg.app_version,
             auth_mode=cfg.auth_mode,
             db_auth_mode=cfg.db_auth_mode,
+            db_auto_create=cfg.db_auto_create,
+            db_auto_migrate=cfg.db_auto_migrate,
+            db_auto_seed=cfg.db_auto_seed,
         )
+        if (
+            cfg.db_auto_create
+            or cfg.db_auto_migrate
+            or cfg.db_auto_seed
+            or cfg.mediconnect_bootstrap_admin_enabled
+        ):
+            initialize_database_on_startup(cfg)
         yield
         dispose_engine()
         logger.info("mediconnect_api_stopped")
@@ -128,6 +142,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(
             status_code=status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE,
             content=payload.model_dump(),
+        )
+
+    @application.get(
+        "/health/db",
+        tags=["Probes"],
+        summary="Database initialization, schema, migration, procedure, and role verification",
+    )
+    async def health_db() -> JSONResponse:
+        init_status = verify_database_initialization(cfg)
+        is_ready = init_status.status == "ready"
+        return JSONResponse(
+            status_code=status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "status": init_status.status,
+                "database_exists": init_status.database_exists,
+                "database_online": init_status.database_online,
+                "alembic_revision": init_status.current_revision,
+                "alembic_head": init_status.head_revision,
+                "schemas_verified": init_status.schemas_verified,
+                "tables_verified": init_status.tables_verified,
+                "procedures_verified": init_status.procedures_verified,
+                "roles_verified": init_status.roles_verified,
+                "latency_ms": init_status.latency_ms,
+                "detail": init_status.detail,
+                "timestamp_utc": utc_now().isoformat(),
+            },
         )
 
     application.include_router(api_router)

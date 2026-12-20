@@ -1,4 +1,4 @@
-﻿@import "tailwindcss";
+@import "tailwindcss";
 @import "@mediconnect/shared-config/tokens.css";
 @source "../../../packages/ui/src";
 
@@ -290,7 +290,82 @@
 }
 
 .mc-overlay-in {
-  animation: mc-overlay-in 0.2s ease-out both;
+  animation: mc-overlay-in 0.18s ease-out both;
+}
+
+@keyframes mc-page-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mc-tab-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mc-modal-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mc-drawer-right-in {
+  from {
+    opacity: 0.5;
+    transform: translate3d(28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mc-toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.mc-page-enter {
+  animation: mc-page-enter 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-tab-enter {
+  animation: mc-tab-enter 0.15s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-modal-in {
+  animation: mc-modal-in 0.17s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-drawer-right-in {
+  animation: mc-drawer-right-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-toast-in {
+  animation: mc-toast-in 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -299,7 +374,12 @@
   .mc-bar-grow-y,
   .mc-menu-in,
   .mc-drawer-in,
-  .mc-overlay-in {
+  .mc-overlay-in,
+  .mc-page-enter,
+  .mc-tab-enter,
+  .mc-modal-in,
+  .mc-drawer-right-in,
+  .mc-toast-in {
     animation: none !important;
   }
 }
