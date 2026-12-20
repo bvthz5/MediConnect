@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-import ipaddress
 import time
+from collections.abc import Sequence
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 import jwt
 
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.core.redirect_validation import validate_invitation_redirect_url
 from app.integrations.email.acs_email import AzureCommunicationServicesEmailProvider
 from app.integrations.email.contracts import (
     EntraB2BInvitationProvider,
+    GraphInvitationDeliveryMode,
     GraphInvitationOutcome,
     GraphInvitationRequest,
     GraphInvitationResult,
@@ -38,50 +39,30 @@ _GRAPH_VALID_AUDIENCES = frozenset(
         "00000003-0000-0000-c000-000000000000",
     }
 )
-_LOCAL_OR_INVALID_HOSTS = frozenset({"localhost", "localhost.localdomain"})
+def validate_graph_invite_redirect_url(
+    redirect_url: str,
+    *,
+    environment: str = "local",
+    cors_origins: Sequence[str] = (),
+    require_configured_domain: bool = False,
+) -> str | None:
+    """Validate that inviteRedirectUrl meets Microsoft Graph B2B and environment rules."""
+    return validate_invitation_redirect_url(
+        redirect_url,
+        environment=environment,
+        cors_origins=cors_origins,
+        require_configured_domain=require_configured_domain,
+    )
 
 
-def _is_raw_ip_address(hostname: str) -> bool:
-    try:
-        ipaddress.ip_address(hostname)
-        return True
-    except ValueError:
+def _is_valid_recipient_email(email: str) -> bool:
+    cleaned = (email or "").strip()
+    if not cleaned or any(ch in cleaned for ch in ("\r", "\n", " ")):
         return False
-
-
-def validate_graph_invite_redirect_url(redirect_url: str) -> str | None:
-    """Validate that inviteRedirectUrl meets Microsoft Graph B2B requirements.
-
-    Microsoft Graph POST /v1.0/invitations strictly rejects plain HTTP and bare
-    localhost/loopback URLs with HTTP 400 ('The invite redirect URL field is invalid').
-    """
-    cleaned = (redirect_url or "").strip()
-    if not cleaned:
-        return (
-            "MEDICONNECT_INVITATION_REDIRECT_URL is empty. Configure a valid https:// URL "
-            "(for example your production Admin Portal URL, an HTTPS dev tunnel, or "
-            "https://myapplications.microsoft.com for local testing)."
-        )
-
-    parsed = urlparse(cleaned)
-    hostname = (parsed.hostname or "").strip().lower()
-    if parsed.scheme.lower() != "https" or not hostname:
-        return (
-            f"Invalid Graph inviteRedirectUrl '{cleaned}': Microsoft Graph B2B Invitations "
-            "requires an https:// URL with a fully qualified domain name (plain http:// is "
-            "rejected). Configure MEDICONNECT_INVITATION_REDIRECT_URL to an https:// URL "
-            "(for example an HTTPS tunnel or https://myapplications.microsoft.com for local dev)."
-        )
-
-    if hostname in _LOCAL_OR_INVALID_HOSTS or _is_raw_ip_address(hostname) or "." not in hostname:
-        return (
-            f"Invalid Graph inviteRedirectUrl '{cleaned}': Microsoft Graph B2B Invitations "
-            "rejects localhost/loopback hostnames. Configure MEDICONNECT_INVITATION_REDIRECT_URL "
-            "to an https:// fully qualified domain (for example your HTTPS app/tunnel URL or "
-            "https://myapplications.microsoft.com for local dev)."
-        )
-
-    return None
+    if "@" not in cleaned:
+        return False
+    local, domain = cleaned.rsplit("@", 1)
+    return bool(local) and "." in domain and not domain.startswith(".") and not domain.endswith(".")
 
 
 def _inspect_graph_token_permissions(access_token: str) -> str | None:
@@ -186,13 +167,42 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                 ),
             )
 
-        redirect_error = validate_graph_invite_redirect_url(request.redirect_url)
+        if not _is_valid_recipient_email(request.invited_email):
+            return GraphInvitationResult(
+                outcome="delivery_failed",
+                error_code="invalid_recipient_email",
+                error_detail="Recipient email address is invalid.",
+            )
+
+        redirect_error = validate_graph_invite_redirect_url(
+            request.redirect_url,
+            environment=self._settings.environment,
+            cors_origins=self._settings.cors_origins,
+            require_configured_domain=self._settings.environment in ("staging", "production"),
+        )
         if redirect_error is not None:
             logger.warning("graph_invitation_invalid_redirect_url")
             return GraphInvitationResult(
                 outcome="delivery_failed",
                 error_code="invalid_redirect_url",
                 error_detail=redirect_error[:480],
+            )
+
+        if (
+            self._settings.email_branded_html_invitations
+            and self._settings.resolved_branded_html_transport is None
+            and self._transactional_email_provider is None
+        ):
+            logger.warning("graph_invitation_branded_email_provider_not_configured")
+            return GraphInvitationResult(
+                outcome="not_configured",
+                error_code="branded_email_provider_not_configured",
+                error_detail=(
+                    "Branded HTML invitations are enabled (EMAIL_BRANDED_HTML_INVITATIONS=true), "
+                    "but no HTML email provider is configured. Configure ACS_EMAIL_ENDPOINT and "
+                    "EMAIL_FROM_ADDRESS (for Azure Communication Services Email), or configure "
+                    "EMAIL_FROM_ADDRESS with Graph Mail.Send permission."
+                ),
             )
 
         try:
@@ -218,7 +228,13 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                 error_detail=permission_error,
             )
 
-        use_branded_html = self._settings.use_branded_html_invitations
+        use_branded_html = bool(
+            self._settings.email_branded_html_invitations
+            and (
+                self._settings.resolved_branded_html_transport is not None
+                or self._transactional_email_provider is not None
+            )
+        )
         custom_message = render_graph_b2b_custom_message(
             display_name=request.display_name,
             hospital_name=request.hospital_name,
@@ -338,12 +354,16 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                                 ),
                             )
 
+                    delivery_mode: GraphInvitationDeliveryMode = (
+                        "branded_html_email" if use_branded_html else "graph_b2b_invitation"
+                    )
                     logger.info(
                         "graph_invitation_submitted",
                         http_status=resp.status_code,
                         graph_status=graph_status,
                         has_guest_oid=bool(invited_user.get("id")),
                         branded_html=use_branded_html,
+                        delivery_mode=delivery_mode,
                     )
                     return GraphInvitationResult(
                         outcome=outcome,
@@ -352,6 +372,7 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         invited_user_oid=invited_user.get("id"),
                         invite_redeem_url=redeem_url,
                         graph_status=graph_status,
+                        delivery_mode=delivery_mode,
                     )
 
                 if resp.status_code in (401, 403):

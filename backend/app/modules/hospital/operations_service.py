@@ -1424,7 +1424,16 @@ class HospitalOperationsService:
             if graph_res.outcome in ("invitation_created", "already_redeemed"):
                 inv_db_status = "Pending"
                 deliv_status = "invitation_created"
-                delivery_note = "Microsoft Graph B2B invitation created and submitted to Entra ID."
+                if graph_res.delivery_mode == "branded_html_email":
+                    delivery_note = (
+                        "Branded HTML invitation email submitted alongside Microsoft Graph B2B "
+                        "invitation."
+                    )
+                else:
+                    delivery_note = (
+                        "Microsoft Graph B2B invitation submitted (native Microsoft invitation "
+                        "email with MediConnect plain-text message)."
+                    )
             elif graph_res.outcome == "not_configured":
                 inv_db_status = "Pending"
                 deliv_status = "not_configured"
@@ -1530,18 +1539,37 @@ class HospitalOperationsService:
                 hospital_code=hosp.hospital_code,
                 redirect_url=redirect_url,
                 from_name=settings.email_from_name,
+                expires_at=expires_at,
+                role_label=role.role_name,
             )
         )
         if graph_res.outcome in ("invitation_created", "already_redeemed"):
             inv_db_status = "Pending"
             deliv_status = "invitation_created"
-            delivery_note = "Microsoft Graph B2B invitation resent."
+            if graph_res.delivery_mode == "branded_html_email":
+                delivery_note = (
+                    "Branded HTML invitation email resent alongside Microsoft Graph B2B "
+                    "invitation."
+                )
+            else:
+                delivery_note = (
+                    "Microsoft Graph B2B invitation resent (native Microsoft invitation email "
+                    "with MediConnect plain-text message)."
+                )
         elif graph_res.outcome == "not_configured":
             inv_db_status = "Pending"
             deliv_status = "not_configured"
             delivery_note = "Invitation resend audited (email delivery not configured)."
         else:
-            inv_db_status = "Failed"
+            has_bound_graph_invite = bool(
+                (
+                    latest_inv is not None
+                    and latest_inv.invited_user_entra_oid
+                    and latest_inv.graph_invitation_id
+                )
+                or (graph_res.invited_user_oid and graph_res.graph_invitation_id)
+            )
+            inv_db_status = "Pending" if has_bound_graph_invite else "Failed"
             deliv_status = "delivery_failed"
             delivery_note = graph_res.error_detail or "Microsoft Graph resend failed."
 
@@ -1568,6 +1596,7 @@ class HospitalOperationsService:
             latest_inv.invitation_status = inv_db_status
             latest_inv.delivery_status = deliv_status
             latest_inv.delivery_detail = graph_res.error_detail or delivery_note
+            latest_inv.redirect_url = redirect_url
             if graph_res.graph_invitation_id:
                 latest_inv.graph_invitation_id = graph_res.graph_invitation_id
             if graph_res.invited_user_oid:

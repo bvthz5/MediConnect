@@ -54,17 +54,69 @@ class TokenRevocationStore:
         self._max_entries = max(100, max_entries)
         self._lock = threading.Lock()
         self._revoked: dict[str, float] = {}
+        self._revoked_subjects: dict[str, tuple[float, float]] = {}
 
     def _prune_unlocked(self, now: float) -> None:
         expired = [key for key, exp in self._revoked.items() if exp <= now]
         for key in expired:
             del self._revoked[key]
+        expired_subs = [
+            sub for sub, (_revoked_at, exp) in self._revoked_subjects.items() if exp <= now
+        ]
+        for sub in expired_subs:
+            del self._revoked_subjects[sub]
         if len(self._revoked) > self._max_entries:
             # Evict earliest-expiring entries first to preserve memory bounds
             overflow = len(self._revoked) - self._max_entries
             oldest = sorted(self._revoked.items(), key=lambda item: item[1])[:overflow]
             for key, _ in oldest:
                 del self._revoked[key]
+        if len(self._revoked_subjects) > self._max_entries:
+            overflow = len(self._revoked_subjects) - self._max_entries
+            oldest_subs = sorted(
+                self._revoked_subjects.items(), key=lambda item: item[1][1]
+            )[:overflow]
+            for sub, _ in oldest_subs:
+                del self._revoked_subjects[sub]
+
+    def revoke_subject(
+        self,
+        subject_id: str,
+        *,
+        ttl_seconds: float = _DEFAULT_TTL_SECONDS,
+    ) -> None:
+        """Invalidate all tokens issued for ``subject_id`` prior to now."""
+        cleaned = (subject_id or "").strip().lower()
+        if not cleaned:
+            return
+        now = time.time()
+        retain_until = now + max(60.0, ttl_seconds)
+        with self._lock:
+            self._prune_unlocked(now)
+            self._revoked_subjects[cleaned] = (now, retain_until)
+
+    def is_subject_revoked(
+        self,
+        subject_id: str,
+        *,
+        issued_at: float | None = None,
+    ) -> bool:
+        """Return True if ``subject_id`` had sessions revoked after ``issued_at``."""
+        cleaned = (subject_id or "").strip().lower()
+        if not cleaned:
+            return False
+        now = time.time()
+        with self._lock:
+            entry = self._revoked_subjects.get(cleaned)
+            if entry is None:
+                return False
+            revoked_at, exp = entry
+            if exp <= now:
+                del self._revoked_subjects[cleaned]
+                return False
+            if issued_at is None:
+                return True
+            return issued_at <= revoked_at
 
     def revoke_token(
         self,
@@ -113,6 +165,7 @@ class TokenRevocationStore:
     def clear(self) -> None:
         with self._lock:
             self._revoked.clear()
+            self._revoked_subjects.clear()
 
 
 _GLOBAL_REVOCATION_STORE = TokenRevocationStore()

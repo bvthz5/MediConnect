@@ -41,7 +41,7 @@ class AzureCommunicationServicesEmailProvider(TransactionalEmailProvider):
             )
 
         try:
-            from azure.communication.email import EmailClient
+            from azure.communication.email import EmailClient  # type: ignore[import-untyped]
         except ImportError:
             logger.warning("acs_email_sdk_missing")
             return TransactionalEmailReceipt(

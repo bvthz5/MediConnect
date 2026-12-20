@@ -12,6 +12,8 @@ class AccountStatus(StrEnum):
     ACTIVE = "Active"
     DISABLED = "Disabled"
     PENDING = "Pending"
+    SUSPENDED = "Suspended"
+    DEPROVISIONED = "Deprovisioned"
 
 
 class HospitalStatus(StrEnum):

@@ -819,4 +819,120 @@ describe("Redesigned SuperAdmin Platform Portal", () => {
     expect(screen.getByText(/Page 1 of 2/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Next/i })).not.toBeDisabled();
   });
+
+  it("separates account, invitation, and membership lifecycles when an active user has an older revoked invitation", async () => {
+    apiMocks.listPlatformHospitalAdmins.mockResolvedValueOnce({
+      items: [
+        {
+          membership_id: 1,
+          invitation_id: 1,
+          hospital_id: 1,
+          hospital_code: "MC_APOLLO_KTM",
+          hospital_name: "Apollo Medical Centre, Kottayam",
+          role_name: "HospitalAdmin",
+          user_id: 12,
+          email: "binilvincent80@gmail.com",
+          display_name: "Binil Vincent",
+          account_status: "Active",
+          invitation_status: "Active",
+          invitation_record_status: "Revoked",
+          membership_status: "Active",
+          entra_identity_status: "Verified",
+          lifecycle_stage: "Membership Active",
+          delivery_status: "membership_active",
+          delivery_detail: "Invitation redeemed and verified via Microsoft Entra ID.",
+          failure_guidance: null,
+          graph_invitation_id: "graph-inv-1",
+          invited_user_entra_oid_masked: "4340da2b-****-****-53b092",
+          graph_redemption_status: "Completed",
+          send_count: 3,
+          last_sent_at: "2026-12-20T17:09:08Z",
+          redeemed_at: "2026-12-20T18:16:28Z",
+          revoked_at: "2026-12-20T18:18:21Z",
+          expires_at: "2026-12-27T17:56:02Z",
+          identity_linked: true,
+          is_active: true,
+          created_at: "2026-12-20T14:07:07Z",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 15,
+      total_pages: 1,
+    });
+    apiMocks.getPlatformUserDetail.mockResolvedValueOnce({
+      user_id: 12,
+      email: "binilvincent80@gmail.com",
+      display_name: "Binil Vincent",
+      identity_provider: "EntraID",
+      external_subject_id: "4340da2b-a272-47a8-a687-47cfd553b092",
+      account_status: "Active",
+      identity_linked: true,
+      is_active: true,
+      roles: ["HospitalAdmin"],
+      hospital_count: 1,
+      has_doctor_profile: false,
+      has_patient_profile: false,
+      last_sign_in_supported: false,
+      created_at: "2026-12-20T14:07:07Z",
+      memberships: [
+        {
+          membership_id: 1,
+          invitation_id: 1,
+          hospital_id: 1,
+          hospital_code: "MC_APOLLO_KTM",
+          hospital_name: "Apollo Medical Centre, Kottayam",
+          role_name: "HospitalAdmin",
+          user_id: 12,
+          email: "binilvincent80@gmail.com",
+          display_name: "Binil Vincent",
+          account_status: "Active",
+          invitation_status: "Active",
+          invitation_record_status: "Revoked",
+          membership_status: "Active",
+          entra_identity_status: "Verified",
+          lifecycle_stage: "Membership Active",
+          delivery_status: "membership_active",
+          delivery_detail: "Invitation redeemed and verified via Microsoft Entra ID.",
+          failure_guidance: null,
+          graph_invitation_id: "graph-inv-1",
+          invited_user_entra_oid_masked: "4340da2b-****-****-53b092",
+          graph_redemption_status: "Completed",
+          send_count: 3,
+          last_sent_at: "2026-12-20T17:09:08Z",
+          redeemed_at: "2026-12-20T18:16:28Z",
+          revoked_at: "2026-12-20T18:18:21Z",
+          expires_at: "2026-12-27T17:56:02Z",
+          identity_linked: true,
+          is_active: true,
+          created_at: "2026-12-20T14:07:07Z",
+        },
+      ],
+      all_memberships: [
+        {
+          membership_id: 1,
+          hospital_id: 1,
+          hospital_code: "MC_APOLLO_KTM",
+          hospital_name: "Apollo Medical Centre, Kottayam",
+          hospital_status: "Active",
+          role_name: "HospitalAdmin",
+          is_active: true,
+          created_at: "2026-12-20T14:07:07Z",
+        },
+      ],
+      audit_history: [],
+    });
+
+    renderWithQuery(<PlatformPeopleAccessPage />, ["/platform/people?tab=admins"]);
+    expect(await screen.findByText("Binil Vincent")).toBeInTheDocument();
+    expect(screen.getByText("Account: Active")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove Hospital Access" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Revoke Invitation" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+    expect(await screen.findByText("HospitalAdmin membership active")).toBeInTheDocument();
+    expect(screen.getByText("Latest Invitation Status")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Suspend Account" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Deprovision User" })).toBeInTheDocument();
+  });
 });

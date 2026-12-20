@@ -6,6 +6,7 @@ export type AdminAuthStatus =
   | "loading"
   | "unauthenticated"
   | "authorized"
+  | "invitation_pending"
   | "not_provisioned"
   | "forbidden_role"
   | "mfa_required"
@@ -18,6 +19,7 @@ export interface AdminAuthContextValue {
   status: AdminAuthStatus;
   principal: CurrentPrincipal | null;
   displayName: string | null;
+  signedInUsername?: string | null;
   isHospitalAdmin: boolean;
   isSuperAdmin: boolean;
   availableWorkspaces: readonly AdminWorkspace[];

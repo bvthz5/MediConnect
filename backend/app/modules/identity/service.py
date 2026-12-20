@@ -64,6 +64,28 @@ _SUPER_ADMIN_FORBIDDEN_RESOURCES: frozenset[ResourceKind] = frozenset(
 )
 
 
+def _token_email_matches_invited_email(
+    token_user: AuthenticatedUser,
+    invited_email: str,
+) -> bool:
+    """Verify token email/UPN claims match the invited recipient (including Entra B2B #EXT# UPN)."""
+    target = invited_email.strip().lower()
+    target_ext_prefix = f"{target.replace('@', '_')}#ext#@"
+    candidates = {
+        str(val).strip().lower()
+        for val in (
+            token_user.email,
+            token_user.raw_claims.get("email"),
+            token_user.raw_claims.get("preferred_username"),
+            token_user.raw_claims.get("upn"),
+        )
+        if isinstance(val, str) and val.strip()
+    }
+    if not candidates:
+        return True
+    return any(c == target or c.startswith(target_ext_prefix) for c in candidates)
+
+
 class IdentityService:
     """Resolves verified Entra JWTs against UserAccount/UserRole and enforces RBAC + SDR-19/20."""
 
@@ -265,10 +287,7 @@ class IdentityService:
                 "Your Microsoft Entra identity does not match this invitation."
             )
 
-        if (
-            token_user.email
-            and token_user.email.strip().lower() != inv.invited_email.strip().lower()
-        ):
+        if not _token_email_matches_invited_email(token_user, inv.invited_email):
             self._record_denial_audit_safely(
                 actor_user_id=None,
                 event_type="HospitalAdminInvitationEmailMismatch",
@@ -287,7 +306,9 @@ class IdentityService:
         if inv.invitation_status == "Revoked":
             raise AuthorizationError("This HospitalAdmin invitation has been revoked.")
 
-        if inv.invitation_status == "Failed":
+        if inv.invitation_status == "Failed" and (
+            not inv.invited_user_entra_oid or not inv.graph_invitation_id
+        ):
             raise DomainValidationError("This invitation failed delivery and cannot be redeemed.")
 
         exp = (
@@ -296,7 +317,7 @@ class IdentityService:
             else inv.expires_at
         )
         if inv.invitation_status == "Expired" or (
-            inv.invitation_status == "Pending" and exp <= now
+            inv.invitation_status in ("Pending", "Failed") and exp <= now
         ):
             if inv.invitation_status != "Expired":
                 inv.invitation_status = "Expired"
@@ -482,12 +503,63 @@ class IdentityService:
             external_subject_id=token_user.subject_id,
         )
         if account is None:
+            if (
+                token_user.identity_provider == IdentityProvider.ENTRA_ID
+                and self._session is not None
+            ):
+                from sqlalchemy import func
+
+                from app.modules.hospital.models import HospitalAdminInvitation
+
+                normalized_subject = token_user.subject_id.strip().lower()
+                pending_inv = self._session.execute(
+                    select(HospitalAdminInvitation)
+                    .where(
+                        func.lower(HospitalAdminInvitation.invited_user_entra_oid)
+                        == normalized_subject,
+                        HospitalAdminInvitation.revoked_at.is_(None),
+                        HospitalAdminInvitation.invitation_status.in_(("Pending", "Failed")),
+                    )
+                    .order_by(HospitalAdminInvitation.invitation_id.desc())
+                ).scalar_one_or_none()
+                if pending_inv is not None and pending_inv.graph_invitation_id:
+                    now = datetime.now(UTC)
+                    exp = (
+                        pending_inv.expires_at.replace(tzinfo=UTC)
+                        if pending_inv.expires_at.tzinfo is None
+                        else pending_inv.expires_at
+                    )
+                    if exp > now:
+                        logger.info(
+                            "identity_invitation_acceptance_required",
+                            invitation_id=pending_inv.invitation_id,
+                            correlation_id=correlation_id,
+                        )
+                        self._record_denial_audit_safely(
+                            actor_user_id=None,
+                            event_type="AuthInvitationAcceptanceRequired",
+                            entity_name="HospitalAdminInvitation",
+                            entity_id=str(pending_inv.invitation_id),
+                            event_summary=(
+                                "Authenticated Entra OID matches a pending invitation awaiting "
+                                "onboarding verification."
+                            ),
+                            correlation_id=correlation_id,
+                            hospital_id=pending_inv.hospital_id,
+                        )
+                        raise AuthorizationError(
+                            "Your Microsoft Entra ID invitation is ready to complete. "
+                            "Continue to invitation onboarding to verify MFA and activate "
+                            "your MediConnect workspace.",
+                            error_code="INVITATION_ACCEPTANCE_REQUIRED",
+                        )
+
             logger.warning(
                 "identity_not_provisioned",
                 identity_provider=token_user.identity_provider.value,
                 correlation_id=correlation_id,
             )
-            self._repository.record_audit_event(
+            self._record_denial_audit_safely(
                 actor_user_id=None,
                 event_type="AuthIdentityNotFound",
                 entity_name="UserAccount",
@@ -511,7 +583,7 @@ class IdentityService:
                 account_status=account.account_status,
                 correlation_id=correlation_id,
             )
-            self._repository.record_audit_event(
+            self._record_denial_audit_safely(
                 actor_user_id=account.user_id,
                 event_type="AuthAccountInactive",
                 entity_name="UserAccount",
@@ -519,6 +591,14 @@ class IdentityService:
                 event_summary=f"Blocked access for {account.account_status} UserAccount.",
                 correlation_id=correlation_id,
             )
+            if account.account_status == AccountStatus.SUSPENDED.value:
+                raise AuthorizationError(
+                    "User account is suspended and not active. Contact a platform administrator."
+                )
+            if account.account_status == AccountStatus.DEPROVISIONED.value:
+                raise AuthorizationError(
+                    "User account has been deprovisioned and is not active."
+                )
             raise AuthorizationError("User account is not active.")
 
         db_roles = frozenset(self._repository.get_active_roles_for_user(user_id=account.user_id))

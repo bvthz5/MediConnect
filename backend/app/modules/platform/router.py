@@ -38,8 +38,10 @@ from app.modules.platform.schemas import (
     PlatformSpecializationUpdateRequest,
     PlatformSystemHealthResponse,
     PlatformUserActionReasonRequest,
+    PlatformUserDeprovisionRequest,
     PlatformUserDetailResponse,
     PlatformUserListResponse,
+    PlatformUserRestoreRequest,
     PlatformUserRoleAssignRequest,
     PlatformUserSummary,
     RoleNameValue,
@@ -230,8 +232,33 @@ def activate_platform_user(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
 ) -> PlatformUserSummary:
-    return service.set_user_account_status(principal, user_id, "Active", correlation_id)
+    return service.set_user_account_status(
+        principal,
+        user_id,
+        "Active",
+        correlation_id,
+        reason=payload.reason if payload else None,
+    )
+
+
+@router.post("/users/{user_id}/reactivate", response_model=PlatformUserSummary)
+def reactivate_platform_user(
+    user_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
+) -> PlatformUserSummary:
+    return service.set_user_account_status(
+        principal,
+        user_id,
+        "Active",
+        correlation_id,
+        event_override="PlatformUserReactivated",
+        reason=payload.reason if payload else None,
+    )
 
 
 @router.post("/users/{user_id}/deactivate", response_model=PlatformUserSummary)
@@ -255,11 +282,33 @@ def suspend_platform_user(
     return service.set_user_account_status(
         principal,
         user_id,
-        "Disabled",
+        "Suspended",
         correlation_id,
         event_override="PlatformUserSuspended",
         reason=payload.reason if payload else None,
     )
+
+
+@router.post("/users/{user_id}/deprovision", response_model=PlatformUserSummary)
+def deprovision_platform_user(
+    user_id: int,
+    payload: PlatformUserDeprovisionRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.deprovision_user(principal, user_id, payload, correlation_id)
+
+
+@router.post("/users/{user_id}/restore", response_model=PlatformUserSummary)
+def restore_platform_user(
+    user_id: int,
+    payload: PlatformUserRestoreRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.restore_user(principal, user_id, payload, correlation_id)
 
 
 @router.post("/users/{user_id}/block", response_model=PlatformUserSummary)
@@ -273,7 +322,7 @@ def block_platform_user(
     return service.set_user_account_status(
         principal,
         user_id,
-        "Disabled",
+        "Suspended",
         correlation_id,
         event_override="PlatformUserBlocked",
         deactivate_memberships=True,
@@ -396,6 +445,20 @@ def resend_platform_hospital_admin_invitation(
 
 
 @router.post(
+    "/hospital-admins/memberships/{membership_id}/new-invitation",
+    response_model=PlatformHospitalAdminInviteResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_new_platform_hospital_admin_invitation(
+    membership_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformHospitalAdminInviteResponse:
+    return service.create_new_hospital_admin_invitation(principal, membership_id, correlation_id)
+
+
+@router.post(
     "/hospital-admins/memberships/{membership_id}/activate",
     response_model=PlatformHospitalAdminMembershipItem,
 )
@@ -404,9 +467,14 @@ def activate_platform_hospital_admin_membership(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
 ) -> PlatformHospitalAdminMembershipItem:
     return service.set_hospital_admin_membership_active(
-        principal, membership_id, True, correlation_id
+        principal,
+        membership_id,
+        True,
+        correlation_id,
+        reason=payload.reason if payload else None,
     )
 
 
@@ -419,9 +487,14 @@ def deactivate_platform_hospital_admin_membership(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
 ) -> PlatformHospitalAdminMembershipItem:
     return service.set_hospital_admin_membership_active(
-        principal, membership_id, False, correlation_id
+        principal,
+        membership_id,
+        False,
+        correlation_id,
+        reason=payload.reason if payload else None,
     )
 
 

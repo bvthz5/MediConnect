@@ -601,6 +601,7 @@ export function ConfirmDialog({
   errorMessage,
   reasonLabel,
   reasonPlaceholder,
+  requireReason = false,
   onConfirm,
   onCancel,
 }: {
@@ -615,6 +616,7 @@ export function ConfirmDialog({
   errorMessage?: string | null;
   reasonLabel?: string;
   reasonPlaceholder?: string;
+  requireReason?: boolean;
   onConfirm: (reason?: string) => void;
   onCancel: () => void;
 }) {
@@ -723,7 +725,7 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            disabled={pending}
+            disabled={pending || (requireReason && reason.trim().length < 3)}
             onClick={() => onConfirm(reason.trim() || undefined)}
             className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:opacity-50 ${confirmBtnClass}`}
           >

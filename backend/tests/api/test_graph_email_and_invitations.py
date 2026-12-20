@@ -1038,3 +1038,423 @@ def test_professional_email_templates_xss_safety_and_branded_html_dispatch() -> 
     assert mb_receipt.accepted is False
     assert mb_receipt.error_code == "MailboxNotEnabledForRESTAPI"
     assert "Exchange Online" in (mb_receipt.error_detail or "")
+
+    # 9. Empty-body 401 with Mail.Send token reports Exchange Online guidance
+    empty_401_provider = MicrosoftGraphMailProvider(
+        graph_mail_cfg,
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    401,
+                    headers={"request-id": "req-401-empty"},
+                )
+            )
+        ),
+        token_provider=lambda: token_invite_and_mail,
+    )
+    empty_401_receipt = empty_401_provider.send_email(
+        TransactionalEmailMessage(
+            email_type="onboarding_notification",
+            recipient_email="binilvincent80@gmail.com",
+            recipient_name="Binil Vincent",
+            subject="Test",
+            plain_body="Plain",
+            html_body="<p>HTML</p>",
+        )
+    )
+    assert empty_401_receipt.accepted is False
+    assert empty_401_receipt.error_code == "graph_mail_http_401"
+    assert empty_401_receipt.provider_message_ref == "req-401-empty"
+    assert "Exchange Online" in (empty_401_receipt.error_detail or "")
+    assert "Grant Mail.Send" not in (empty_401_receipt.error_detail or "")
+
+    # 10. 403 ErrorAccessDenied reports Exchange Application Access Policy guidance
+    policy_403_provider = MicrosoftGraphMailProvider(
+        graph_mail_cfg,
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    403,
+                    headers={"request-id": "req-403-policy"},
+                    json={"error": {"code": "ErrorAccessDenied"}},
+                )
+            )
+        ),
+        token_provider=lambda: token_invite_and_mail,
+    )
+    policy_receipt = policy_403_provider.send_email(
+        TransactionalEmailMessage(
+            email_type="onboarding_notification",
+            recipient_email="binilvincent80@gmail.com",
+            recipient_name="Binil Vincent",
+            subject="MediConnect Email Delivery Test",
+            plain_body="Plain test",
+            html_body="<p>HTML test</p>",
+        )
+    )
+    assert policy_receipt.accepted is False
+    assert policy_receipt.error_code == "ErrorAccessDenied"
+    assert "Application Access Policies" in (policy_receipt.error_detail or "")
+
+    # 11. Valid sendMail request with save_to_sent_items=True & invalid recipient rejection
+    captured_mail_req: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+
+    def _capture_mail_handler(request: httpx.Request) -> httpx.Response:
+        captured_mail_req.append(
+            (
+                str(request.url),
+                dict(request.headers),
+                json.loads(request.content.decode("utf-8")),
+            )
+        )
+        return httpx.Response(202, headers={"request-id": "req-save-sent-1"})
+
+    save_sent_provider = MicrosoftGraphMailProvider(
+        graph_mail_cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_capture_mail_handler)),
+        token_provider=lambda: token_invite_and_mail,
+        save_to_sent_items=True,
+    )
+    bad_recip = save_sent_provider.send_email(
+        TransactionalEmailMessage(
+            email_type="onboarding_notification",
+            recipient_email="not-an-email",
+            recipient_name="Bad",
+            subject="Test",
+            plain_body="Plain",
+            html_body="<p>Test</p>",
+        )
+    )
+    assert bad_recip.accepted is False
+    assert bad_recip.error_code == "invalid_recipient_email"
+    assert len(captured_mail_req) == 0
+
+    ok_receipt = save_sent_provider.send_email(
+        TransactionalEmailMessage(
+            email_type="onboarding_notification",
+            recipient_email="approved.tester@example.com",
+            recipient_name="Approved Tester",
+            subject="MediConnect Email Delivery Test",
+            plain_body="Simple test message.",
+            html_body="<p>Simple test message.</p>",
+        )
+    )
+    assert ok_receipt.accepted is True
+    assert len(captured_mail_req) == 1
+    req_url, req_headers, req_body = captured_mail_req[0]
+    assert req_url.endswith(
+        "/users/mediconnect.admin%40obnimmygmail.onmicrosoft.com/sendMail"
+    )
+    assert req_headers.get("content-type") == "application/json"
+    assert req_headers.get("authorization", "").startswith("Bearer ")
+    assert req_body["saveToSentItems"] is True
+    assert req_body["message"]["subject"] == "MediConnect Email Delivery Test"
+    assert req_body["message"]["body"]["contentType"] == "HTML"
+    assert req_body["message"]["toRecipients"][0]["emailAddress"]["address"] == (
+        "approved.tester@example.com"
+    )
+
+    # 12. Platform failure guidance classifies Exchange Online vs Mail.Send accurately
+    from app.modules.platform.service import _derive_failure_guidance
+
+    exo_guidance = _derive_failure_guidance(
+        "delivery_failed",
+        empty_401_receipt.error_detail,
+    )
+    assert exo_guidance is not None
+    assert "Exchange Online" in exo_guidance
+    assert "User.Invite.All" not in exo_guidance
+
+    mail_send_guidance = _derive_failure_guidance(
+        "delivery_failed",
+        "Microsoft Graph app token is missing required application permission 'Mail.Send'",
+    )
+    assert mail_send_guidance is not None
+    assert "Mail.Send" in mail_send_guidance
+    assert "User.Invite.All" not in mail_send_guidance
+
+
+def test_redirect_url_environment_validation_and_missing_branded_provider() -> None:
+    """Verify startup/runtime redirect URL invariants and fail-closed branded email provider."""
+    base_prod_kwargs: dict[str, Any] = {
+        "_env_file": None,
+        "environment": "production",
+        "debug": False,
+        "db_auth_mode": "entra_managed_identity",
+        "azure_client_id": "11111111-2222-3333-4444-555555555555",
+        "db_host": "sql-mc-prod.database.windows.net",
+        "db_name": "MediConnectProd",
+        "db_encrypt": True,
+        "db_trust_server_certificate": False,
+        "auth_mode": "entra",
+        "entra_staff_tenant_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "entra_staff_client_id": "22222222-3333-4444-5555-666666666666",
+        "entra_staff_audience": "api://mediconnect-api",
+        "entra_patient_tenant_id": "ffffffff-1111-2222-3333-444444444444",
+        "entra_patient_client_id": "33333333-4444-5555-6666-777777777777",
+        "entra_patient_subdomain": "mediconnectpatients",
+        "entra_patient_audience": "api://mediconnect-api",
+        "email_provider": "microsoft_graph",
+        "graph_tenant_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "graph_auth_mode": "managed_identity",
+        "cors_origins": ["https://admin.mediconnect.example"],
+    }
+
+    # 1. Production rejects temporary Cloudflare / tunnel domains, localhost, and generic fallback
+    for bad_prod_url in (
+        "https://other-mph-effective-textiles.trycloudflare.com/onboarding/invitation",
+        "https://demo-app.ngrok-free.app/onboarding/invitation",
+        "https://localhost:5175/onboarding/invitation",
+        "https://myapplications.microsoft.com",
+        "https://evil.attacker.example/onboarding/invitation",
+        "https://admin.mediconnect.example/onboarding/invitation?next=https://evil.example",
+        "https://user:pass@admin.mediconnect.example/onboarding/invitation",
+        "",
+    ):
+        with pytest.raises(ValueError):
+            Settings(**base_prod_kwargs, mediconnect_invitation_redirect_url=bad_prod_url)
+
+    # 2. Production accepts permanent approved HTTPS MediConnect origin
+    valid_prod_cfg = Settings(
+        **base_prod_kwargs,
+        mediconnect_invitation_redirect_url="https://admin.mediconnect.example/onboarding/invitation",
+    )
+    assert (
+        valid_prod_cfg.mediconnect_invitation_redirect_url
+        == "https://admin.mediconnect.example/onboarding/invitation"
+    )
+
+    # 3. Local dev may use an explicit HTTPS dev URL when needed, never hardcoded
+    local_cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        environment="local",
+        auth_mode="entra",
+        email_provider="microsoft_graph",
+        graph_tenant_id="11111111-1111-1111-1111-111111111111",
+        graph_auth_mode="managed_identity",
+        mediconnect_invitation_redirect_url="https://dev-tunnel.trycloudflare.com/onboarding/invitation",
+    )
+    assert local_cfg.mediconnect_invitation_redirect_url.startswith("https://")
+
+    # 4. Branded HTML enabled without ACS or Graph Mail fails closed (no silent fallback)
+    missing_provider_cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        environment="local",
+        auth_mode="entra",
+        email_provider="microsoft_graph",
+        email_branded_html_invitations=True,
+        email_from_address="",
+        acs_email_endpoint="",
+        graph_tenant_id="11111111-1111-1111-1111-111111111111",
+        graph_auth_mode="managed_identity",
+        mediconnect_invitation_redirect_url="https://admin.mediconnect.example/onboarding/invitation",
+    )
+    provider = MicrosoftGraphInvitationProvider(
+        missing_provider_cfg,
+        token_provider=lambda: "mock-token",
+    )
+    res = provider.send_invitation(
+        GraphInvitationRequest(
+            invited_email="admin@hospital.org",
+            display_name="Hospital Admin",
+            hospital_name="Apollo Medical Centre",
+            hospital_code="MC_APOLLO",
+            redirect_url="https://admin.mediconnect.example/onboarding/invitation",
+        )
+    )
+    assert res.outcome == "not_configured"
+    assert res.error_code == "branded_email_provider_not_configured"
+    assert "ACS_EMAIL_ENDPOINT" in (res.error_detail or "")
+
+
+def test_native_graph_b2b_invitation_works_without_exchange_online_or_mail_send() -> None:
+    """Native Graph B2B works with User.Invite.All only, no Mail.Send, no Exchange mailbox."""
+    native_cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        environment="local",
+        auth_mode="entra",
+        email_provider="microsoft_graph",
+        email_branded_html_invitations=False,
+        email_html_transport="auto",
+        email_from_address="",
+        acs_email_endpoint="",
+        graph_tenant_id="11111111-1111-1111-1111-111111111111",
+        graph_client_id="22222222-2222-2222-2222-222222222222",
+        graph_auth_mode="client_secret",
+        graph_client_secret="test-secret-not-real",
+        mediconnect_invitation_redirect_url="https://myapplications.microsoft.com",
+    )
+    assert native_cfg.is_graph_invitation_configured is True
+    assert native_cfg.use_branded_html_invitations is False
+    assert native_cfg.resolved_branded_html_transport is None
+
+    # Token has ONLY User.Invite.All — Mail.Send is intentionally absent
+    invite_only_token = jwt.encode(
+        {"aud": "https://graph.microsoft.com", "roles": ["User.Invite.All"]},
+        "test-signing-key-at-least-32-bytes-long!!",
+        algorithm="HS256",
+    )
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def _native_graph_handler(request: httpx.Request) -> httpx.Response:
+        calls.append((str(request.url), json.loads(request.content.decode("utf-8"))))
+        assert "/sendMail" not in str(request.url)
+        return httpx.Response(
+            201,
+            json={
+                "id": "graph-inv-native-1",
+                "status": "PendingAcceptance",
+                "inviteRedeemUrl": "https://login.microsoftonline.com/redeem?rd=native1",
+                "invitedUser": {"id": "entra-guest-oid-native-1"},
+            },
+        )
+
+    provider = MicrosoftGraphInvitationProvider(
+        native_cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_native_graph_handler)),
+        token_provider=lambda: invite_only_token,
+    )
+    result = provider.send_invitation(
+        GraphInvitationRequest(
+            invited_email="hospital.admin@example.org",
+            display_name="Hospital Admin",
+            hospital_name="Apollo Medical Centre, Kottayam",
+            hospital_code="MC_APOLLO_KTM",
+            redirect_url=native_cfg.mediconnect_invitation_redirect_url,
+            from_name=native_cfg.email_from_name,
+            role_label="HospitalAdmin",
+        )
+    )
+
+    assert result.outcome == "invitation_created"
+    assert result.delivery_mode == "graph_b2b_invitation"
+    assert result.graph_invitation_id == "graph-inv-native-1"
+    assert result.invited_user_oid == "entra-guest-oid-native-1"
+    assert len(calls) == 1
+    assert calls[0][0].endswith("/invitations")
+    payload = calls[0][1]
+    assert payload["sendInvitationMessage"] is True
+    assert payload["inviteRedirectUrl"] == "https://myapplications.microsoft.com"
+    msg = payload["invitedUserMessageInfo"]["customizedMessageBody"]
+    assert "HospitalAdmin" in msg
+    assert "Apollo Medical Centre, Kottayam" in msg
+    assert "<html" not in msg.lower()
+
+
+def test_bound_invitation_me_guidance_resend_preservation_and_redemption(
+    graph_world: tuple[TestClient, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    """Verify /identity/me returns INVITATION_ACCEPTANCE_REQUIRED for bound invite OIDs,
+    failed secondary resends don't poison live invitations, and bound Failed rows redeem cleanly."""
+    client, session_factory, fake_graph = graph_world
+    sa_headers = {"Authorization": "Bearer dev:superadmin:sup-001:mfa"}
+    fake_graph.oid_by_email["oid-bound-invitee-777@mediconnect.local"] = "oid-bound-invitee-777"
+
+    inv_resp = client.post(
+        "/api/v1/platform/hospital-admins/invitations",
+        headers=sa_headers,
+        json={
+            "hospital_id": 1,
+            "full_name": "Bound Invitee",
+            "email": "oid-bound-invitee-777@mediconnect.local",
+        },
+    )
+    assert inv_resp.status_code == 201
+    m_id = inv_resp.json()["membership"]["membership_id"]
+
+    # 1. Before redemption, GET /identity/me with matching Entra OID returns 403
+    #    INVITATION_ACCEPTANCE_REQUIRED (never auto-provisions on GET)
+    me_pending = client.get(
+        "/api/v1/identity/me",
+        headers={"Authorization": "Bearer dev:hospitaladmin:oid-bound-invitee-777:mfa"},
+    )
+    assert me_pending.status_code == 403
+    assert me_pending.json()["error"] == "INVITATION_ACCEPTANCE_REQUIRED"
+
+    # Unrelated account still gets ACCOUNT_NOT_PROVISIONED
+    me_other = client.get(
+        "/api/v1/identity/me",
+        headers={"Authorization": "Bearer dev:hospitaladmin:oid-wrong-user-888:mfa"},
+    )
+    assert me_other.status_code == 403
+    assert me_other.json()["error"] == "ACCOUNT_NOT_PROVISIONED"
+
+    # 2. Failed subsequent resend preserves Pending status when Graph OID is already bound
+    with session_factory() as db:
+        row = db.execute(
+            select(HospitalAdminInvitation).where(
+                HospitalAdminInvitation.membership_id == m_id
+            )
+        ).scalar_one()
+        row.last_sent_at = datetime.now(UTC) - timedelta(seconds=120)
+        db.commit()
+
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="delivery_failed",
+        http_status=201,
+        graph_invitation_id="graph-inv-resend-401",
+        invited_user_oid="oid-bound-invitee-777",
+        error_code="graph_mail_http_401",
+        error_detail="Exchange Online rejected sendMail (HTTP 401).",
+    )
+    resend_fail = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert resend_fail.status_code == 200
+    assert resend_fail.json()["email_delivery_status"] == "delivery_failed"
+    assert resend_fail.json()["invitation_status"] == "PendingInvitation"
+
+    # 3. Even if an existing legacy DB row already had InvitationStatus='Failed' with a bound
+    #    GraphInvitationID + InvitedUserEntraOID, /identity/me detects it and /invitations/accept
+    #    redeems cleanly after MFA + immutable OID verification!
+    with session_factory() as db:
+        row = db.execute(
+            select(HospitalAdminInvitation).where(
+                HospitalAdminInvitation.membership_id == m_id
+            )
+        ).scalar_one()
+        row.invitation_status = "Failed"
+        db.commit()
+
+    me_legacy_failed = client.get(
+        "/api/v1/identity/me",
+        headers={"Authorization": "Bearer dev:hospitaladmin:oid-bound-invitee-777:mfa"},
+    )
+    assert me_legacy_failed.status_code == 403
+    assert me_legacy_failed.json()["error"] == "INVITATION_ACCEPTANCE_REQUIRED"
+
+    accept_resp = client.post(
+        "/api/v1/identity/invitations/accept",
+        headers={"Authorization": "Bearer dev:hospitaladmin:oid-bound-invitee-777:mfa"},
+    )
+    assert accept_resp.status_code == 200
+    assert accept_resp.json()["invitation_status"] == "Accepted"
+    assert accept_resp.json()["roles"] == ["HospitalAdmin"]
+
+    # After acceptance, GET /identity/me succeeds with 200 OK and active HospitalAdmin membership
+    me_active = client.get(
+        "/api/v1/identity/me",
+        headers={"Authorization": "Bearer dev:hospitaladmin:oid-bound-invitee-777:mfa"},
+    )
+    assert me_active.status_code == 200
+    assert me_active.json()["roles"] == ["HospitalAdmin"]
+    assert me_active.json()["account_status"] == "Active"
+
+    # 4. Entra B2B #EXT# guest UPN matches invited email safely; mismatched email still blocked
+    from app.core.security import AuthenticatedUser
+    from app.modules.identity.service import _token_email_matches_invited_email
+    from app.shared.constants.statuses import IdentityProvider
+
+    ext_guest_user = AuthenticatedUser(
+        subject_id="4340da2b-a272-47a8-a687-47cfd553b092",
+        identity_provider=IdentityProvider.ENTRA_ID,
+        roles=frozenset(),
+        email="binilvincent80_gmail.com#EXT#@obnimmygmail.onmicrosoft.com",
+        mfa_verified=True,
+    )
+    assert _token_email_matches_invited_email(ext_guest_user, "binilvincent80@gmail.com") is True
+    assert _token_email_matches_invited_email(ext_guest_user, "other.user@gmail.com") is False
+
+
+

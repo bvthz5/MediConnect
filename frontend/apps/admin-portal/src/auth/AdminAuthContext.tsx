@@ -272,14 +272,21 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     interactiveLoginInFlightRef.current = true;
+    activeHospitalIdRef.current = null;
+    setSelectedWorkspace(null);
     setAuthActionError(null);
     setAuthErrorInfo(null);
     setSessionExpired(false);
     setExplicitlyLoggedOut(false);
     clearLoggedOutFlag();
     clearAuthErrorParamsFromUrl();
+    void queryClient.cancelQueries();
+    queryClient.clear();
 
     try {
+      if (typeof instance.setActiveAccount === "function") {
+        instance.setActiveAccount(null);
+      }
       await instance.loginRedirect({
         ...adminLoginRequest,
         authority: adminMsalEnv.authority,
@@ -291,7 +298,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       setAuthErrorInfo(classified);
       setAuthActionError(classified.explanation);
     }
-  }, [instance, isMsalBusy]);
+  }, [instance, isMsalBusy, queryClient]);
 
   const signOut = useCallback(
     async (reason?: string) => {
@@ -339,10 +346,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AdminAuthContextValue>(() => {
     const displayName =
       identityQuery.data?.display_name || activeAccount?.name || activeAccount?.username || null;
+    const signedInUsername = activeAccount?.username ?? identityQuery.data?.email ?? null;
 
     const makeValue = (
       partial: Omit<
         AdminAuthContextValue,
+        | "signedInUsername"
         | "isHospitalAdmin"
         | "isSuperAdmin"
         | "availableWorkspaces"
@@ -364,6 +373,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       },
     ): AdminAuthContextValue => ({
       ...partial,
+      signedInUsername,
       isHospitalAdmin: flags?.isHospitalAdmin ?? false,
       isSuperAdmin: flags?.isSuperAdmin ?? false,
       availableWorkspaces: flags?.availableWorkspaces ?? [],
@@ -414,6 +424,15 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       const lower = message.toLowerCase();
 
       if (err instanceof ApiRequestError && err.statusCode === 403) {
+        if (err.errorCode === "INVITATION_ACCEPTANCE_REQUIRED") {
+          return makeValue({
+            status: "invitation_pending",
+            principal: null,
+            displayName,
+            errorMessage: message,
+            isSigningIn: false,
+          });
+        }
         if (err.errorCode === "ACCOUNT_NOT_PROVISIONED") {
           return makeValue({
             status: "not_provisioned",

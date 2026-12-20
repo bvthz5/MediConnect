@@ -18,7 +18,7 @@ import { adminApiClient } from "../../lib/api";
 export function InvitationAcceptancePage() {
   const isMsalAuthenticated = useIsAuthenticated();
   const { instance } = useMsal();
-  const { retryVerification } = useAdminAuth();
+  const { signedInUsername, retryVerification, switchAccount, signOut } = useAdminAuth();
   const [searchParams] = useSearchParams();
   const autoSubmittedRef = useRef(false);
   const [urlAuthError, setUrlAuthError] = useState<EntraAuthErrorInfo | null>(null);
@@ -192,14 +192,34 @@ export function InvitationAcceptancePage() {
             <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
               <p className="font-semibold">Invitation verification failed</p>
               <p className="mt-1 text-xs">{errorMessage}</p>
+              {signedInUsername && (
+                <p className="mt-1.5 text-[11px] text-rose-700">
+                  Signed in as <span className="font-mono font-semibold">{signedInUsername}</span>.
+                  If this is not the invited account, switch Microsoft accounts below.
+                </p>
+              )}
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => acceptMutation.mutate()}
                 className="rounded-md bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800"
               >
                 Retry Verification
+              </button>
+              <button
+                type="button"
+                onClick={() => void switchAccount()}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Switch Account
+              </button>
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="rounded-md border border-rose-300 bg-white px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-50"
+              >
+                Sign Out
               </button>
               <Link
                 to="/login"

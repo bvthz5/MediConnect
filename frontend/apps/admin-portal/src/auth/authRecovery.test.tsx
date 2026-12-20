@@ -1,4 +1,5 @@
 import { InteractionStatus } from "@azure/msal-browser";
+import { ApiRequestError } from "@mediconnect/api-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -365,5 +366,55 @@ describe("Enterprise Authentication Recovery & Session Lifecycle", () => {
     });
     renderWithRoutes();
     expect(await screen.findByText("Workspace Selection Destination")).toBeInTheDocument();
+  });
+
+  it("shows onboarding link and signed-in account for INVITATION_ACCEPTANCE_REQUIRED and ACCOUNT_NOT_PROVISIONED", async () => {
+    mockMsal.isAuthenticated = true;
+    mockMsal.accounts = [
+      {
+        homeAccountId: "ha-home",
+        name: "Binil Vincent",
+        username: "binilvincent80@gmail.com",
+        localAccountId: "4340da2b-a272-47a8-a687-47cfd553b092",
+        tenantId: "0fce2308-ea37-48d6-9489-e2f6db9686ca",
+        environment: "login.microsoftonline.com",
+      },
+    ];
+
+    mockApi.getCurrentPrincipal.mockRejectedValueOnce(
+      new ApiRequestError({
+        message: "Your Microsoft Entra ID invitation is ready to complete.",
+        statusCode: 403,
+        errorCode: "INVITATION_ACCEPTANCE_REQUIRED",
+        correlationId: "corr-inv-1",
+      }),
+    );
+
+    const { unmount } = renderLogin();
+    expect(await screen.findByText("Invitation Ready to Activate")).toBeInTheDocument();
+    expect(screen.getByText("binilvincent80@gmail.com")).toBeInTheDocument();
+    const onboardingLink = screen.getByRole("link", { name: /Complete Invitation Onboarding/i });
+    expect(onboardingLink).toHaveAttribute("href", "/onboarding/invitation");
+    unmount();
+
+    mockApi.getCurrentPrincipal.mockRejectedValueOnce(
+      new ApiRequestError({
+        message: "Your Microsoft Entra ID account is authenticated, but no MediConnect user account is provisioned for it yet.",
+        statusCode: 403,
+        errorCode: "ACCOUNT_NOT_PROVISIONED",
+        correlationId: "corr-np-1",
+      }),
+    );
+
+    renderLogin();
+    expect(await screen.findByText("MediConnect Account Not Provisioned")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Complete Invitation Onboarding/i })).toHaveAttribute(
+      "href",
+      "/onboarding/invitation",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Switch Account$/i }));
+    expect(mockMsal.loginRedirect).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: "select_account" }),
+    );
   });
 });

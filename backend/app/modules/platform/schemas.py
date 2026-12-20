@@ -178,8 +178,17 @@ class PlatformHospitalDependencySummary(BaseModel):
     reason: str | None = None
 
 
+InvitationRecordStatusValue = Literal[
+    "Pending", "Accepted", "Expired", "Revoked", "Failed"
+]
 InvitationStatusValue = Literal[
-    "PendingInvitation", "Active", "Suspended", "Expired", "Revoked", "Failed"
+    "PendingInvitation",
+    "Active",
+    "Suspended",
+    "Deprovisioned",
+    "Expired",
+    "Revoked",
+    "Failed",
 ]
 InvitationDeliveryStatusValue = Literal[
     "not_configured",
@@ -198,6 +207,8 @@ InvitationLifecycleStageValue = Literal[
     "Invitation Redeemed",
     "Identity Verified",
     "Membership Active",
+    "Suspended",
+    "Deprovisioned",
     "Expired",
     "Revoked",
 ]
@@ -215,6 +226,9 @@ class PlatformHospitalAdminMembershipItem(BaseModel):
     display_name: str
     account_status: str
     invitation_status: InvitationStatusValue
+    invitation_record_status: InvitationRecordStatusValue | None = None
+    membership_status: Literal["Active", "Inactive"] = "Inactive"
+    entra_identity_status: Literal["Verified", "PendingVerification"] = "PendingVerification"
     lifecycle_stage: InvitationLifecycleStageValue = "Created"
     delivery_status: InvitationDeliveryStatusValue = "not_configured"
     delivery_detail: str | None = None
@@ -352,6 +366,62 @@ class PlatformUserActionReasonRequest(BaseModel):
             return None
         cleaned = " ".join(value.strip().split())
         return cleaned or None
+
+
+class PlatformUserDeprovisionRequest(BaseModel):
+    """Explicit controlled soft-deprovisioning payload (requires confirmation and reason)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = Field(
+        description="Must be explicitly true to confirm controlled soft-deprovisioning."
+    )
+    reason: str = Field(min_length=3, max_length=250)
+
+    @field_validator("confirm")
+    @classmethod
+    def require_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Explicit confirmation (confirm=true) is required to deprovision.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        return _clean_text(value, "Deprovisioning reason")
+
+
+class PlatformUserRestoreRequest(BaseModel):
+    """Explicit restoration payload for a deprovisioned or suspended user."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=3, max_length=250)
+    membership_ids: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Explicit list of eligible HospitalMembership IDs to restore. "
+            "No memberships are automatically restored unless explicitly listed."
+        ),
+    )
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        return _clean_text(value, "Restoration reason")
+
+    @field_validator("membership_ids")
+    @classmethod
+    def deduplicate_membership_ids(cls, value: list[int]) -> list[int]:
+        deduped: list[int] = []
+        seen: set[int] = set()
+        for mid in value:
+            if mid < 1:
+                raise ValueError("Each membership_id must be a positive integer.")
+            if mid not in seen:
+                seen.add(mid)
+                deduped.append(mid)
+        return deduped
 
 
 class PlatformUserRoleAssignRequest(BaseModel):

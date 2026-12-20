@@ -604,7 +604,7 @@ def test_superadmin_governance_roles_reports_settings_health_and_lifecycle(
         json={"reason": "Routine compliance hold"},
     )
     assert susp_user.status_code == 200
-    assert susp_user.json()["account_status"] == "Disabled"
+    assert susp_user.json()["account_status"] == "Suspended"
 
     react_user = world.client.post("/api/v1/platform/users/10/activate", headers=hdr_super)
     assert react_user.status_code == 200

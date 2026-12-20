@@ -276,7 +276,13 @@ class TokenVerifier:
 
         raw_jti = verified.get("jti")
         token_jti = str(raw_jti).strip() if isinstance(raw_jti, str) and raw_jti.strip() else None
-        if token_jti and get_token_revocation_store().is_token_revoked(token, jti=token_jti):
+        raw_iat = verified.get("iat")
+        token_iat = float(raw_iat) if isinstance(raw_iat, (int, float)) else None
+        revocation_store = get_token_revocation_store()
+        if (
+            (token_jti and revocation_store.is_token_revoked(token, jti=token_jti))
+            or revocation_store.is_subject_revoked(subject, issued_at=token_iat)
+        ):
             emit_security_event(
                 SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
                 severity="HIGH",

@@ -512,14 +512,32 @@ export interface PlatformUserActionReasonRequest {
   reason?: string | null;
 }
 
+export interface PlatformUserDeprovisionRequest {
+  confirm: boolean;
+  reason: string;
+}
+
+export interface PlatformUserRestoreRequest {
+  reason: string;
+  membership_ids: number[];
+}
+
 export interface PlatformUserRoleAssignRequest {
   role_name: RoleName;
 }
+
+export type PlatformInvitationRecordStatus =
+  | "Pending"
+  | "Accepted"
+  | "Expired"
+  | "Revoked"
+  | "Failed";
 
 export type PlatformInvitationStatus =
   | "PendingInvitation"
   | "Active"
   | "Suspended"
+  | "Deprovisioned"
   | "Expired"
   | "Revoked"
   | "Failed";
@@ -541,6 +559,8 @@ export type PlatformInvitationLifecycleStage =
   | "Invitation Redeemed"
   | "Identity Verified"
   | "Membership Active"
+  | "Suspended"
+  | "Deprovisioned"
   | "Expired"
   | "Revoked";
 
@@ -556,6 +576,9 @@ export interface PlatformHospitalAdminMembershipItem {
   display_name: string;
   account_status: string;
   invitation_status: PlatformInvitationStatus;
+  invitation_record_status?: PlatformInvitationRecordStatus | null;
+  membership_status?: "Active" | "Inactive";
+  entra_identity_status?: "Verified" | "PendingVerification";
   lifecycle_stage?: PlatformInvitationLifecycleStage;
   delivery_status?: PlatformInvitationDeliveryStatus;
   delivery_detail?: string | null;

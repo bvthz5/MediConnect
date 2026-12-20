@@ -81,8 +81,10 @@ import type {
   PlatformSpecializationUpdateRequest,
   PlatformSystemHealthResponse,
   PlatformUserActionReasonRequest,
+  PlatformUserDeprovisionRequest,
   PlatformUserDetailResponse,
   PlatformUserListResponse,
+  PlatformUserRestoreRequest,
   PlatformUserRoleAssignRequest,
   PlatformUserSummary,
   RoleName,
@@ -324,10 +326,22 @@ export interface MediConnectApiClient {
   listPlatformUsers: (params?: Record<string, string>) => Promise<PlatformUserListResponse>;
   getPlatformUserDetail: (userId: number) => Promise<PlatformUserDetailResponse>;
   activatePlatformUser: (userId: number) => Promise<PlatformUserSummary>;
+  reactivatePlatformUser: (
+    userId: number,
+    payload?: PlatformUserActionReasonRequest,
+  ) => Promise<PlatformUserSummary>;
   deactivatePlatformUser: (userId: number) => Promise<PlatformUserSummary>;
   suspendPlatformUser: (
     userId: number,
     payload?: PlatformUserActionReasonRequest,
+  ) => Promise<PlatformUserSummary>;
+  deprovisionPlatformUser: (
+    userId: number,
+    payload: PlatformUserDeprovisionRequest,
+  ) => Promise<PlatformUserSummary>;
+  restorePlatformUser: (
+    userId: number,
+    payload: PlatformUserRestoreRequest,
   ) => Promise<PlatformUserSummary>;
   blockPlatformUser: (
     userId: number,
@@ -358,11 +372,16 @@ export interface MediConnectApiClient {
   resendPlatformHospitalAdminInvitation: (
     membershipId: number,
   ) => Promise<PlatformHospitalAdminInviteResponse>;
+  createNewPlatformHospitalAdminInvitation: (
+    membershipId: number,
+  ) => Promise<PlatformHospitalAdminInviteResponse>;
   activatePlatformHospitalAdminMembership: (
     membershipId: number,
+    payload?: PlatformUserActionReasonRequest,
   ) => Promise<PlatformHospitalAdminMembershipItem>;
   deactivatePlatformHospitalAdminMembership: (
     membershipId: number,
+    payload?: PlatformUserActionReasonRequest,
   ) => Promise<PlatformHospitalAdminMembershipItem>;
   revokePlatformHospitalAdminMembership: (
     membershipId: number,
@@ -1068,6 +1087,16 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
+    async reactivatePlatformUser(
+      userId: number,
+      payload?: PlatformUserActionReasonRequest,
+    ): Promise<PlatformUserSummary> {
+      const response = await http.post<PlatformUserSummary>(
+        `/api/v1/platform/users/${userId}/reactivate`,
+        payload ?? {},
+      );
+      return response.data;
+    },
     async deactivatePlatformUser(userId: number): Promise<PlatformUserSummary> {
       const response = await http.post<PlatformUserSummary>(
         `/api/v1/platform/users/${userId}/deactivate`,
@@ -1081,6 +1110,26 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.post<PlatformUserSummary>(
         `/api/v1/platform/users/${userId}/suspend`,
         payload ?? {},
+      );
+      return response.data;
+    },
+    async deprovisionPlatformUser(
+      userId: number,
+      payload: PlatformUserDeprovisionRequest,
+    ): Promise<PlatformUserSummary> {
+      const response = await http.post<PlatformUserSummary>(
+        `/api/v1/platform/users/${userId}/deprovision`,
+        payload,
+      );
+      return response.data;
+    },
+    async restorePlatformUser(
+      userId: number,
+      payload: PlatformUserRestoreRequest,
+    ): Promise<PlatformUserSummary> {
+      const response = await http.post<PlatformUserSummary>(
+        `/api/v1/platform/users/${userId}/restore`,
+        payload,
       );
       return response.data;
     },
@@ -1168,19 +1217,31 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
+    async createNewPlatformHospitalAdminInvitation(
+      membershipId: number,
+    ): Promise<PlatformHospitalAdminInviteResponse> {
+      const response = await http.post<PlatformHospitalAdminInviteResponse>(
+        `/api/v1/platform/hospital-admins/memberships/${membershipId}/new-invitation`,
+      );
+      return response.data;
+    },
     async activatePlatformHospitalAdminMembership(
       membershipId: number,
+      payload?: PlatformUserActionReasonRequest,
     ): Promise<PlatformHospitalAdminMembershipItem> {
       const response = await http.post<PlatformHospitalAdminMembershipItem>(
         `/api/v1/platform/hospital-admins/memberships/${membershipId}/activate`,
+        payload ?? {},
       );
       return response.data;
     },
     async deactivatePlatformHospitalAdminMembership(
       membershipId: number,
+      payload?: PlatformUserActionReasonRequest,
     ): Promise<PlatformHospitalAdminMembershipItem> {
       const response = await http.post<PlatformHospitalAdminMembershipItem>(
         `/api/v1/platform/hospital-admins/memberships/${membershipId}/deactivate`,
+        payload ?? {},
       );
       return response.data;
     },

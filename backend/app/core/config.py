@@ -15,6 +15,8 @@ from uuid import UUID
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.redirect_validation import validate_invitation_redirect_url
+
 EnvironmentName = Literal["local", "development", "test", "staging", "production"]
 DatabaseAuthMode = Literal["entra_managed_identity", "entra_default", "sql_password"]
 DatabaseBootstrapAuthMode = Literal["windows_integrated", "sql_password"]
@@ -296,6 +298,22 @@ class Settings(BaseSettings):
                 UUID(self.graph_client_id.strip())
             except ValueError as exc:
                 raise ValueError("GRAPH_CLIENT_ID must be a valid UUID.") from exc
+
+        if (
+            self.environment in ("staging", "production")
+            or self.email_provider == "microsoft_graph"
+        ):
+            redirect_error = validate_invitation_redirect_url(
+                self.mediconnect_invitation_redirect_url,
+                environment=self.environment,
+                cors_origins=self.cors_origins,
+                require_configured_domain=(
+                    self.environment in ("staging", "production")
+                    and self.email_provider == "microsoft_graph"
+                ),
+            )
+            if redirect_error is not None:
+                raise ValueError(redirect_error)
 
         return self
 

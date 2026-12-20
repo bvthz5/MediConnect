@@ -39,6 +39,12 @@ class GraphInvitationRequest:
     reset_redemption: bool = False
 
 
+GraphInvitationDeliveryMode = Literal[
+    "graph_b2b_invitation",
+    "branded_html_email",
+]
+
+
 @dataclass(frozen=True, slots=True)
 class GraphInvitationResult:
     """Structured outcome from Microsoft Graph B2B invitation creation."""
@@ -49,6 +55,7 @@ class GraphInvitationResult:
     invited_user_oid: str | None = None
     invite_redeem_url: str | None = None
     graph_status: str | None = None
+    delivery_mode: GraphInvitationDeliveryMode | None = None
     error_code: str | None = None
     error_detail: str | None = None
     retry_after_seconds: int | None = None

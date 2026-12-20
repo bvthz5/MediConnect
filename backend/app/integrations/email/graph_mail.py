@@ -107,10 +107,12 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
         *,
         http_client: httpx.Client | None = None,
         token_provider: Any | None = None,
+        save_to_sent_items: bool = False,
     ) -> None:
         self._settings = settings
         self._http_client = http_client
         self._token_provider = token_provider
+        self._save_to_sent_items = save_to_sent_items
 
     def _acquire_access_token(self) -> str:
         if self._token_provider is not None:
@@ -195,6 +197,30 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
                 error_detail=permission_error,
             )
 
+        recipient_email = (message.recipient_email or "").strip()
+        if (
+            not recipient_email
+            or any(ch in recipient_email for ch in ("\r", "\n", " "))
+            or "@" not in recipient_email
+            or "." not in recipient_email.rsplit("@", 1)[-1]
+        ):
+            return TransactionalEmailReceipt(
+                accepted=False,
+                provider="microsoft_graph_mail",
+                status="failed",
+                error_code="invalid_recipient_email",
+                error_detail="Recipient email address is invalid.",
+            )
+
+        if not (message.subject or "").strip():
+            return TransactionalEmailReceipt(
+                accepted=False,
+                provider="microsoft_graph_mail",
+                status="failed",
+                error_code="invalid_email_subject",
+                error_detail="Email subject must not be empty.",
+            )
+
         encoded_sender = quote(sender_address, safe="")
         endpoint = f"{self._settings.graph_base_url.rstrip('/')}/users/{encoded_sender}/sendMail"
         headers = {
@@ -212,13 +238,13 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
                 "toRecipients": [
                     {
                         "emailAddress": {
-                            "address": message.recipient_email,
+                            "address": recipient_email,
                             "name": message.recipient_name,
                         }
                     }
                 ],
             },
-            "saveToSentItems": False,
+            "saveToSentItems": self._save_to_sent_items,
         }
 
         max_attempts = 2
@@ -260,17 +286,75 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
                     )
 
                 err_code, err_msg = _extract_graph_error(resp)
+                req_id = resp.headers.get("request-id") or resp.headers.get("client-request-id")
+                client_req_id = resp.headers.get("client-request-id")
+                www_auth = resp.headers.get("www-authenticate")
 
-                if resp.status_code in (401, 403):
-                    fallback_msg = "Grant Mail.Send application permission with admin consent."
+                if resp.status_code == 401:
+                    logger.warning(
+                        "graph_mail_rejected_401",
+                        status_code=resp.status_code,
+                        error_code=err_code,
+                        request_id=req_id,
+                        client_request_id=client_req_id,
+                        has_www_authenticate=bool(www_auth),
+                    )
+                    if err_msg:
+                        detail = (
+                            f"Microsoft Graph sendMail authentication failed "
+                            f"({err_code or 401}): {err_msg}"
+                        )
+                    else:
+                        detail = (
+                            f"Exchange Online rejected sendMail (HTTP 401, empty body) for "
+                            f"sender '{sender_address}' even though the app token contains "
+                            "Mail.Send. Verify that this tenant has an active Exchange Online "
+                            "subscription and that EMAIL_FROM_ADDRESS has a licensed, "
+                            "provisioned Exchange Online mailbox."
+                        )
                     return TransactionalEmailReceipt(
                         accepted=False,
                         provider="microsoft_graph_mail",
+                        provider_message_ref=req_id,
                         status="failed",
-                        error_code=err_code or "graph_mail_permission_denied",
+                        error_code=err_code or "graph_mail_http_401",
+                        error_detail=detail[:480],
+                    )
+
+                if resp.status_code == 403:
+                    logger.warning(
+                        "graph_mail_rejected_403",
+                        status_code=resp.status_code,
+                        error_code=err_code,
+                        request_id=req_id,
+                        client_request_id=client_req_id,
+                    )
+                    lower_msg = (err_msg or "").lower()
+                    if (
+                        "policy" in lower_msg
+                        or "rbac" in lower_msg
+                        or err_code == "ErrorAccessDenied"
+                    ):
+                        fallback_403 = (
+                            f"Exchange Online denied access to sender '{sender_address}'. "
+                            "Check Exchange Application Access Policies or Exchange RBAC for "
+                            "Applications scope for this app and sender mailbox."
+                        )
+                    else:
+                        fallback_403 = (
+                            f"Microsoft Graph sendMail returned HTTP 403 for sender "
+                            f"'{sender_address}'. Verify Exchange Online mailbox access, "
+                            "Application Access Policies, and Mail.Send admin consent."
+                        )
+                    return TransactionalEmailReceipt(
+                        accepted=False,
+                        provider="microsoft_graph_mail",
+                        provider_message_ref=req_id,
+                        status="failed",
+                        error_code=err_code or "graph_mail_http_403",
                         error_detail=(
-                            f"Microsoft Graph sendMail denied ({err_code or resp.status_code}): "
-                            f"{err_msg or fallback_msg}"
+                            f"Microsoft Graph sendMail forbidden ({err_code or 403}): "
+                            f"{err_msg or fallback_403}"
                         )[:480],
                     )
 
@@ -279,20 +363,28 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
                     and err_code
                     in {
                         "MailboxNotEnabledForRESTAPI",
+                        "MailboxNotHostedInExchangeOnline",
                         "ResourceNotFound",
                         "ErrorInvalidUser",
                     }
                 ):
+                    logger.warning(
+                        "graph_mail_mailbox_unavailable",
+                        status_code=resp.status_code,
+                        error_code=err_code,
+                        request_id=req_id,
+                    )
                     return TransactionalEmailReceipt(
                         accepted=False,
                         provider="microsoft_graph_mail",
+                        provider_message_ref=req_id,
                         status="failed",
                         error_code=err_code or "graph_mailbox_unavailable",
                         error_detail=(
                             f"Sender '{sender_address}' does not have an active Exchange Online "
-                            "mailbox for Graph sendMail. Either assign an Exchange Online license "
-                            "to EMAIL_FROM_ADDRESS or configure Azure Communication Services Email "
-                            "(ACS_EMAIL_ENDPOINT) for branded HTML invitations."
+                            "mailbox for Graph sendMail. Assign an Exchange Online license and "
+                            "wait for mailbox provisioning, or configure an approved transactional "
+                            "email provider."
                         ),
                     )
 

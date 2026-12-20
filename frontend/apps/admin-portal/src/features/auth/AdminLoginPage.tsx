@@ -6,7 +6,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { Navigate } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { useAdminAuth } from "../../auth/useAdminAuth";
 import { HospitalCommandVisual } from "./HospitalCommandVisual";
 
@@ -104,6 +104,7 @@ const SECURITY_ROWS: readonly SecurityRow[] = [
 export function AdminLoginPage() {
   const {
     status,
+    signedInUsername,
     isSuperAdmin,
     isHospitalAdmin,
     activeWorkspace,
@@ -178,7 +179,9 @@ export function AdminLoginPage() {
     return <Navigate to={destination} replace />;
   }
 
+  const showOnboardingAction = status === "invitation_pending" || status === "not_provisioned";
   const showSwitchAccount =
+    status === "invitation_pending" ||
     status === "not_provisioned" ||
     status === "forbidden_role" ||
     status === "mfa_required" ||
@@ -342,16 +345,22 @@ export function AdminLoginPage() {
             ))}
           </dl>
 
-          {/* Accessible Structured Error Recovery Card */}
+          {/* Accessible Structured Error / Onboarding Recovery Card */}
           {visibleError && (
             <div
               role="alert"
               aria-live="assertive"
-              className="mc-error-enter mt-5 rounded-xl border border-rose-200/90 bg-rose-50/90 px-4 py-3.5 text-[13px] leading-snug text-rose-900"
+              className={`mc-error-enter mt-5 rounded-xl border px-4 py-3.5 text-[13px] leading-snug ${
+                status === "invitation_pending"
+                  ? "border-teal-200/90 bg-teal-50/90 text-teal-950"
+                  : "border-rose-200/90 bg-rose-50/90 text-rose-900"
+              }`}
             >
               <div className="flex items-start gap-2.5">
                 <svg
-                  className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${
+                    status === "invitation_pending" ? "text-teal-700" : "text-rose-600"
+                  }`}
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
@@ -362,10 +371,36 @@ export function AdminLoginPage() {
                   <path strokeLinecap="round" d="M12 8v4m0 4h.01" />
                 </svg>
                 <div className="min-w-0 flex-1 space-y-1">
-                  <p className="font-semibold text-rose-950">
-                    {authError ? authError.title : "Authentication Notice"}
+                  <p
+                    className={`font-semibold ${
+                      status === "invitation_pending" ? "text-teal-950" : "text-rose-950"
+                    }`}
+                  >
+                    {authError
+                      ? authError.title
+                      : status === "invitation_pending"
+                        ? "Invitation Ready to Activate"
+                        : status === "not_provisioned"
+                          ? "MediConnect Account Not Provisioned"
+                          : "Authentication Notice"}
                   </p>
-                  <p className="text-xs leading-relaxed text-rose-800">{visibleError}</p>
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      status === "invitation_pending" ? "text-teal-900" : "text-rose-800"
+                    }`}
+                  >
+                    {visibleError}
+                  </p>
+                  {showSwitchAccount && signedInUsername && (
+                    <p
+                      className={`text-[11px] leading-relaxed ${
+                        status === "invitation_pending" ? "text-teal-800" : "text-rose-700"
+                      }`}
+                    >
+                      Signed in as{" "}
+                      <span className="font-mono font-semibold">{signedInUsername}</span>
+                    </p>
+                  )}
                   {authError?.suggestedAction && (
                     <p className="text-[11px] leading-relaxed text-rose-700">
                       <span className="font-semibold">Next step:</span> {authError.suggestedAction}
@@ -373,6 +408,34 @@ export function AdminLoginPage() {
                   )}
                 </div>
               </div>
+
+              {showOnboardingAction && !authError && (
+                <div
+                  className={`mt-3 flex flex-wrap gap-2 border-t pt-2.5 ${
+                    status === "invitation_pending"
+                      ? "border-teal-200/80"
+                      : "border-rose-200/70"
+                  }`}
+                >
+                  <Link
+                    to="/onboarding/invitation"
+                    className="rounded-lg bg-[#0F4C5C] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-teal-900"
+                  >
+                    Complete Invitation Onboarding
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setDismissedError(null);
+                      void switchAccount();
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Switch Account
+                  </button>
+                </div>
+              )}
 
               {authError && (
                 <div className="mt-3 flex flex-wrap gap-2 border-t border-rose-200/70 pt-2.5">
