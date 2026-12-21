@@ -1,16 +1,12 @@
-import { InteractionStatus } from "@azure/msal-browser";
-import { useIsAuthenticated, useMsal } from "@azure/msal-react";
+import { useMsal } from "@azure/msal-react";
 import {
   HospitalSelector,
   PortalShell,
   StatusBadge,
-  useTenantContext,
   type PortalNavItem,
 } from "@mediconnect/ui";
-import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { doctorLoginRequest } from "../auth/msalConfig";
+import { useDoctorAuth } from "../auth/useDoctorAuth";
 
 const NAV_ITEMS: Omit<PortalNavItem, "active">[] = [
   { label: "Overview", href: "/" },
@@ -25,36 +21,16 @@ const NAV_ITEMS: Omit<PortalNavItem, "active">[] = [
 export function DoctorLayout() {
   const location = useLocation();
   const navigate = useNavigate();
-  const isAuthenticated = useIsAuthenticated();
-  const { instance, accounts, inProgress } = useMsal();
-  const queryClient = useQueryClient();
-  const { clearTenantContext } = useTenantContext();
-  const [authError, setAuthError] = useState<string | null>(null);
+  const { instance, accounts } = useMsal();
+  const { status, displayName, errorMessage, isSigningIn, signIn, signOut } = useDoctorAuth();
 
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
-  const isBusy = inProgress !== InteractionStatus.None;
+  const isAuthorized = status === "authorized";
 
-  const handleSignIn = async () => {
-    setAuthError(null);
-    try {
-      await instance.loginRedirect(doctorLoginRequest);
-    } catch {
-      setAuthError("Sign-in was cancelled or could not start. Please try again.");
-    }
-  };
-
-  const handleSignOut = async () => {
-    setAuthError(null);
-    clearTenantContext();
-    queryClient.clear();
-    try {
-      await instance.logoutRedirect({
-        account: activeAccount ?? undefined,
-      });
-    } catch {
-      setAuthError("Unable to complete sign-out. Please refresh and try again.");
-    }
-  };
+  // Render full-screen login / verification / auth-error pages without the authenticated PortalShell.
+  if (!isAuthorized) {
+    return <Outlet />;
+  }
 
   const items: PortalNavItem[] = NAV_ITEMS.map((item) => ({
     ...item,
@@ -63,17 +39,17 @@ export function DoctorLayout() {
 
   const headerControls = (
     <div className="flex flex-wrap items-center gap-2">
-      {isAuthenticated && <HospitalSelector />}
-      {isBusy ? (
+      <HospitalSelector />
+      {isSigningIn ? (
         <StatusBadge tone="neutral">Authenticating...</StatusBadge>
-      ) : isAuthenticated && activeAccount ? (
+      ) : activeAccount ? (
         <>
           <span className="text-xs font-medium text-slate-700">
-            {activeAccount.name || activeAccount.username}
+            {displayName || activeAccount.name || activeAccount.username}
           </span>
           <button
             type="button"
-            onClick={() => void handleSignOut()}
+            onClick={() => void signOut()}
             className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             Sign Out
@@ -82,8 +58,8 @@ export function DoctorLayout() {
       ) : (
         <button
           type="button"
-          onClick={() => void handleSignIn()}
-          className="rounded-md bg-[#0f4c5c] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0c3c49]"
+          onClick={() => void signIn()}
+          className="rounded-md bg-[#10243A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#173352]"
         >
           Sign In
         </button>
@@ -100,12 +76,12 @@ export function DoctorLayout() {
       onNavigate={(href) => navigate(href)}
       headerRight={headerControls}
     >
-      {authError && (
+      {errorMessage && (
         <div
           role="alert"
           className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800"
         >
-          {authError}
+          {errorMessage}
         </div>
       )}
       <Outlet />
