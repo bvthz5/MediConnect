@@ -9,23 +9,36 @@ from pathlib import Path
 
 from tests.unit.test_database_models_metadata import EXPECTED_INDEXES, EXPECTED_TABLE_COLUMNS
 
-_M1_TABLES = frozenset(
+_POST_INITIAL_TABLES = frozenset(
     {
         "Hospital",
         "HospitalMembership",
         "HospitalDoctor",
         "HospitalPatient",
         "HospitalSpecialization",
+        "HospitalAdminInvitation",
+        "HospitalNameChangeRequest",
+        "DepartmentSpecialization",
     }
 )
-_M1_INDEXES = frozenset(
+_POST_INITIAL_INDEXES = frozenset(
     {
         "IX_HospitalMembership_UserID_IsActive",
         "UX_HospitalPatient_HospitalID_MedicalRecordNumber",
+        "IX_HospitalAdminInvitation_MembershipID",
+        "IX_HospitalAdminInvitation_InvitedEmail",
+        "IX_HospitalAdminInvitation_InvitedUserEntraOID",
+        "IX_HospitalNameChangeRequest_HospitalID",
+        "IX_HospitalNameChangeRequest_RequestStatus",
+        "UX_HospitalNameChangeRequest_ActivePerHospital",
+        "IX_DepartmentSpecialization_Hospital_Dept",
+        "IX_DepartmentSpecialization_Hospital_Spec",
+        "UX_Specialization_Global_NormalizedName",
+        "UX_Specialization_HospitalLocal_NormalizedName",
     }
 )
-_INITIAL_TABLES = frozenset(EXPECTED_TABLE_COLUMNS.keys()) - _M1_TABLES
-_INITIAL_INDEXES = EXPECTED_INDEXES - _M1_INDEXES
+_INITIAL_TABLES = frozenset(EXPECTED_TABLE_COLUMNS.keys()) - _POST_INITIAL_TABLES
+_INITIAL_INDEXES = EXPECTED_INDEXES - _POST_INITIAL_INDEXES
 
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[2]

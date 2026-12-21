@@ -178,8 +178,17 @@ class PlatformHospitalDependencySummary(BaseModel):
     reason: str | None = None
 
 
+InvitationRecordStatusValue = Literal[
+    "Pending", "Accepted", "Expired", "Revoked", "Failed"
+]
 InvitationStatusValue = Literal[
-    "PendingInvitation", "Active", "Suspended", "Expired", "Revoked", "Failed"
+    "PendingInvitation",
+    "Active",
+    "Suspended",
+    "Deprovisioned",
+    "Expired",
+    "Revoked",
+    "Failed",
 ]
 InvitationDeliveryStatusValue = Literal[
     "not_configured",
@@ -190,21 +199,44 @@ InvitationDeliveryStatusValue = Literal[
     "membership_active",
     "delivery_failed",
 ]
+InvitationLifecycleStageValue = Literal[
+    "Created",
+    "Delivery Pending",
+    "Invitation Sent",
+    "Delivery Failed",
+    "Invitation Redeemed",
+    "Identity Verified",
+    "Membership Active",
+    "Suspended",
+    "Deprovisioned",
+    "Expired",
+    "Revoked",
+]
 
 
 class PlatformHospitalAdminMembershipItem(BaseModel):
     membership_id: int
+    invitation_id: int | None = None
     hospital_id: int
     hospital_code: str
     hospital_name: str
+    role_name: str = "HospitalAdmin"
     user_id: int
     email: str
     display_name: str
     account_status: str
     invitation_status: InvitationStatusValue
+    invitation_record_status: InvitationRecordStatusValue | None = None
+    membership_status: Literal["Active", "Inactive"] = "Inactive"
+    entra_identity_status: Literal["Verified", "PendingVerification"] = "PendingVerification"
+    lifecycle_stage: InvitationLifecycleStageValue = "Created"
     delivery_status: InvitationDeliveryStatusValue = "not_configured"
     delivery_detail: str | None = None
+    failure_guidance: str | None = None
     graph_invitation_id: str | None = None
+    invited_user_entra_oid_masked: str | None = None
+    graph_redemption_status: str | None = None
+    redirect_url: str | None = None
     expires_at: datetime | None = None
     send_count: int = 0
     last_sent_at: datetime | None = None
@@ -336,6 +368,62 @@ class PlatformUserActionReasonRequest(BaseModel):
         return cleaned or None
 
 
+class PlatformUserDeprovisionRequest(BaseModel):
+    """Explicit controlled soft-deprovisioning payload (requires confirmation and reason)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = Field(
+        description="Must be explicitly true to confirm controlled soft-deprovisioning."
+    )
+    reason: str = Field(min_length=3, max_length=250)
+
+    @field_validator("confirm")
+    @classmethod
+    def require_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Explicit confirmation (confirm=true) is required to deprovision.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        return _clean_text(value, "Deprovisioning reason")
+
+
+class PlatformUserRestoreRequest(BaseModel):
+    """Explicit restoration payload for a deprovisioned or suspended user."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=3, max_length=250)
+    membership_ids: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Explicit list of eligible HospitalMembership IDs to restore. "
+            "No memberships are automatically restored unless explicitly listed."
+        ),
+    )
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        return _clean_text(value, "Restoration reason")
+
+    @field_validator("membership_ids")
+    @classmethod
+    def deduplicate_membership_ids(cls, value: list[int]) -> list[int]:
+        deduped: list[int] = []
+        seen: set[int] = set()
+        for mid in value:
+            if mid < 1:
+                raise ValueError("Each membership_id must be a positive integer.")
+            if mid not in seen:
+                seen.add(mid)
+                deduped.append(mid)
+        return deduped
+
+
 class PlatformUserRoleAssignRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -367,7 +455,6 @@ class PlatformHospitalAdminInviteRequest(BaseModel):
         max_length=254,
         validation_alias=AliasChoices("email", "work_email"),
     )
-    external_subject_id: str | None = Field(default=None, max_length=200)
 
     @field_validator("full_name")
     @classmethod
@@ -386,8 +473,10 @@ class PlatformHospitalAdminInviteRequest(BaseModel):
 class PlatformHospitalAdminInviteResponse(BaseModel):
     membership: PlatformHospitalAdminMembershipItem
     invitation_status: InvitationStatusValue
+    lifecycle_stage: InvitationLifecycleStageValue = "Created"
     email_delivery_status: InvitationDeliveryStatusValue
     email_delivery_note: str
+    graph_http_status: int | None = None
 
 
 class PlatformLinkAdminIdentityRequest(BaseModel):
@@ -411,6 +500,11 @@ class PlatformSpecializationHospitalUsage(BaseModel):
 class PlatformSpecializationItem(BaseModel):
     specialization_id: int
     specialization_name: str
+    description: str | None = None
+    source_type: Literal["Global", "HospitalLocal"] = "Global"
+    hospital_id: int | None = None
+    hospital_code: str | None = None
+    hospital_name: str | None = None
     is_active: bool
     hospital_count: int = 0
     active_hospital_count: int = 0
@@ -578,3 +672,50 @@ class PlatformSystemHealthResponse(BaseModel):
     auth_mode: str
     db_rls_enabled: bool
     checked_at_utc: datetime
+
+
+# ---------------------------------------------------------------------------
+# Hospital Name Change Request Governance (SuperAdmin)
+# ---------------------------------------------------------------------------
+
+
+class PlatformNameChangeRequestItem(BaseModel):
+    request_id: int
+    hospital_id: int
+    hospital_code: str
+    requested_by_user_id: int
+    requested_by_name: str
+    requested_by_email: str
+    current_hospital_name: str
+    proposed_hospital_name: str
+    reason: str
+    supporting_document_ref: str | None = None
+    request_status: str
+    reviewed_by_user_id: int | None = None
+    reviewed_by_name: str | None = None
+    decision_reason: str | None = None
+    reviewed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PlatformNameChangeRequestListResponse(BaseModel):
+    items: list[PlatformNameChangeRequestItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class NameChangeDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_reason: str = Field(min_length=5, max_length=500)
+
+    @field_validator("decision_reason")
+    @classmethod
+    def normalize_decision_reason(cls, value: str) -> str:
+        cleaned = " ".join(value.strip().split())
+        if len(cleaned) < 5:
+            raise ValueError("Decision reason must be at least 5 characters.")
+        return cleaned

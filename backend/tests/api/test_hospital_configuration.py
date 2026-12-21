@@ -215,6 +215,7 @@ def test_empty_configuration_and_lifecycle_create_update_activate_deactivate(
         "is_configured": False,
         "is_active": False,
         "is_complete": False,
+        "completion_percentage": 0,
         "missing_required_fields": [
             "hospital.profile.name",
             "hospital.profile.registration_number",
@@ -226,6 +227,7 @@ def test_empty_configuration_and_lifecycle_create_update_activate_deactivate(
             "hospital.address.country",
             "hospital.address.postal_code",
         ],
+        "hospital_identity": None,
         "profile": None,
         "contact": None,
         "address": None,

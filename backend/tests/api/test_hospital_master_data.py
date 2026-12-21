@@ -45,9 +45,24 @@ def master_data_world(
             """
             CREATE TABLE Specialization (
                 SpecializationID INTEGER PRIMARY KEY AUTOINCREMENT,
-                SpecializationName TEXT NOT NULL UNIQUE,
-                IsActive INTEGER NOT NULL DEFAULT 1
+                HospitalID INTEGER NULL,
+                SpecializationName TEXT NOT NULL,
+                NormalizedName TEXT NOT NULL,
+                Description TEXT NULL,
+                SourceType TEXT NOT NULL DEFAULT 'Global',
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                CreatedByUserID INTEGER NULL,
+                CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UpdatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
+            """,
+            """
+            CREATE UNIQUE INDEX UX_Specialization_Global_NormalizedName
+            ON Specialization (NormalizedName) WHERE HospitalID IS NULL
+            """,
+            """
+            CREATE UNIQUE INDEX UX_Specialization_HospitalLocal_NormalizedName
+            ON Specialization (HospitalID, NormalizedName) WHERE HospitalID IS NOT NULL
             """,
             """
             CREATE TABLE HospitalSpecialization (
@@ -194,17 +209,44 @@ def test_specialization_crud_catalogue_reuse_and_tenant_isolation(
     hdr_a = headers("admin_a", HOSPITAL_A)
     hdr_b = headers("admin_b", HOSPITAL_B)
 
-    # Hospital A adds Cardiology
+    # SuperAdmin global catalogue contains Cardiology & Pediatrics
+    # (HospitalAdmin cannot invent new global entries)
+    with session_factory() as db:
+        cardio = Specialization(specialization_name="Cardiology", is_active=True)
+        peds = Specialization(specialization_name="Pediatrics", is_active=True)
+        db.add_all([cardio, peds])
+        db.commit()
+        cardio_id = cardio.specialization_id
+        peds_id = peds.specialization_id
+
+    # Creating a hospital-local specialization stays scoped to Hospital A
+    local_a = world.client.post(
+        "/api/v1/hospital/specializations",
+        headers=hdr_a,
+        json={"specialization_name": "InventedByHospitalAdmin"},
+    )
+    assert local_a.status_code == 201
+    assert local_a.json()["source_type"] == "HospitalLocal"
+
+    # Adopting unknown global specialization ID -> 404
+    unknown = world.client.post(
+        "/api/v1/hospital/specializations",
+        headers=hdr_a,
+        json={"specialization_id": 999999},
+    )
+    assert unknown.status_code == 404
+
+    # Hospital A adopts Cardiology from global catalogue by specialization_id
     add_a = world.client.post(
         "/api/v1/hospital/specializations",
         headers=hdr_a,
-        json={"specialization_name": "Cardiology"},
+        json={"specialization_id": cardio_id},
     )
     assert add_a.status_code == 201
     spec_id = add_a.json()["specialization_id"]
     assert add_a.json()["hospital_id"] == HOSPITAL_A
 
-    # Duplicate in Hospital A -> 409
+    # Duplicate local/global name conflict in Hospital A -> 409
     dup_a = world.client.post(
         "/api/v1/hospital/specializations",
         headers=hdr_a,
@@ -212,11 +254,11 @@ def test_specialization_crud_catalogue_reuse_and_tenant_isolation(
     )
     assert dup_a.status_code == 409
 
-    # Hospital B adds Cardiology -> reuses global Specialization row, creates separate mapping
+    # Hospital B adopts Cardiology -> reuses global Specialization row, creates separate mapping
     add_b = world.client.post(
         "/api/v1/hospital/specializations",
         headers=hdr_b,
-        json={"specialization_name": "Cardiology"},
+        json={"specialization_id": cardio_id},
     )
     assert add_b.status_code == 201
     assert add_b.json()["specialization_id"] == spec_id
@@ -233,11 +275,11 @@ def test_specialization_crud_catalogue_reuse_and_tenant_isolation(
     assert list_b.status_code == 200
     assert list_b.json()["items"][0]["is_active"] is True
 
-    # Hospital B adds Pediatrics; Hospital A cannot view or toggle it
+    # Hospital B adopts Pediatrics; Hospital A cannot view or toggle it
     add_b2 = world.client.post(
         "/api/v1/hospital/specializations",
         headers=hdr_b,
-        json={"specialization_name": "Pediatrics"},
+        json={"specialization_id": peds_id},
     )
     assert add_b2.status_code == 201
     ped_id = add_b2.json()["specialization_id"]
@@ -251,7 +293,8 @@ def test_specialization_crud_catalogue_reuse_and_tenant_isolation(
 
     with session_factory() as db:
         specs = list(db.execute(select(Specialization)).scalars())
-        assert len(specs) == 2
+        assert len(specs) == 3
+        assert sum(1 for s in specs if s.source_type == "Global") == 2
 
 
 def test_department_cross_hospital_isolation_and_rbac_enforced(

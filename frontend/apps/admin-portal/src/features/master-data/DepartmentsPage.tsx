@@ -10,8 +10,10 @@ import {
   type DepartmentSortBy,
   extractApiErrorMessage,
   fetchDepartments,
+  fetchSpecializations,
   masterDataKeys,
   type MasterDataStatusFilter,
+  replaceDepartmentSpecializations,
   setDepartmentActive,
   type SortDirection,
   updateDepartment,
@@ -35,6 +37,8 @@ export function DepartmentsPage() {
   const [formMode, setFormMode] = useState<"create" | "edit" | null>(null);
   const [selectedDepartment, setSelectedDepartment] = useState<DepartmentResponse | null>(null);
   const [detailDepartment, setDetailDepartment] = useState<DepartmentResponse | null>(null);
+  const [editingSpecsDeptId, setEditingSpecsDeptId] = useState<number | null>(null);
+  const [draftDeptSpecIds, setDraftDeptSpecIds] = useState<number[]>([]);
   const [confirmToggle, setConfirmToggle] = useState<{
     department: DepartmentResponse;
     nextActive: boolean;
@@ -56,6 +60,50 @@ export function DepartmentsPage() {
     queryKey: masterDataKeys.departments(activeHospitalId, queryParams),
     queryFn: () => fetchDepartments(queryParams),
     enabled: activeHospitalId !== null,
+  });
+
+  const allSpecializationsQuery = useQuery({
+    queryKey: masterDataKeys.specializations(activeHospitalId, {
+      search: "",
+      status: "active",
+      sortBy: "specialization_name",
+      sortDir: "asc",
+      page: 1,
+      pageSize: 100,
+    }),
+    queryFn: () =>
+      fetchSpecializations({
+        search: "",
+        status: "active",
+        sortBy: "specialization_name",
+        sortDir: "asc",
+        page: 1,
+        pageSize: 100,
+      }),
+    enabled: activeHospitalId !== null,
+  });
+
+  const updateDeptSpecsMutation = useMutation({
+    mutationFn: (input: { departmentId: number; specializationIds: number[] }) =>
+      replaceDepartmentSpecializations(input.departmentId, input.specializationIds),
+    onSuccess: async (updated) => {
+      await invalidateDepartments();
+      await queryClient.invalidateQueries({
+        queryKey: masterDataKeys.specializationsAll(activeHospitalId),
+      });
+      setDetailDepartment(updated);
+      setEditingSpecsDeptId(null);
+      setBanner({
+        kind: "success",
+        message: `Updated specialization associations for "${updated.department_name}".`,
+      });
+    },
+    onError: (err) => {
+      setBanner({
+        kind: "error",
+        message: extractApiErrorMessage(err, "Unable to update department specializations."),
+      });
+    },
   });
 
   const form = useForm<DepartmentFormValues>({
@@ -233,6 +281,7 @@ export function DepartmentsPage() {
           </label>
           <input
             id="dept-search"
+            name="department_search"
             type="search"
             value={search}
             onChange={(e) => {
@@ -249,6 +298,7 @@ export function DepartmentsPage() {
           </label>
           <select
             id="dept-status-filter"
+            name="department_status_filter"
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value as MasterDataStatusFilter);
@@ -267,6 +317,7 @@ export function DepartmentsPage() {
           </label>
           <select
             id="dept-sort"
+            name="department_sort"
             value={sortOption}
             onChange={(e) => {
               setSortOption(e.target.value as "name_asc" | "name_desc" | "status_desc");
@@ -331,7 +382,8 @@ export function DepartmentsPage() {
               <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600">
                 <tr>
                   <th className="px-4 py-3">Department</th>
-                  <th className="px-4 py-3">Description</th>
+                  <th className="px-4 py-3">Specializations</th>
+                  <th className="px-4 py-3">Doctors</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
@@ -339,12 +391,29 @@ export function DepartmentsPage() {
               <tbody className="divide-y divide-slate-100">
                 {data.items.map((dept) => (
                   <tr key={dept.department_id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-medium text-slate-900">
-                      {dept.department_name}
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-slate-900">{dept.department_name}</div>
+                      {dept.description && (
+                        <div className="mt-0.5 text-xs text-slate-500">{dept.description}</div>
+                      )}
                     </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      {dept.description ?? <span className="text-slate-400">—</span>}
+                    <td className="px-4 py-3">
+                      {(dept.associated_specializations?.length ?? 0) > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {dept.associated_specializations!.map((s) => (
+                            <span
+                              key={s.specialization_id}
+                              className="inline-flex rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800"
+                            >
+                              {s.specialization_name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">None linked</span>
+                      )}
                     </td>
+                    <td className="px-4 py-3 text-slate-700">{dept.doctor_count ?? 0}</td>
                     <td className="px-4 py-3">
                       <StatusBadge tone={dept.is_active ? "success" : "neutral"}>
                         {dept.is_active ? "Active" : "Inactive"}
@@ -448,6 +517,7 @@ export function DepartmentsPage() {
                   id="department_name"
                   type="text"
                   {...form.register("department_name")}
+                  name="department_name"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
                 />
                 {form.formState.errors.department_name && (
@@ -464,6 +534,7 @@ export function DepartmentsPage() {
                   id="description"
                   rows={3}
                   {...form.register("description")}
+                  name="description"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
                 />
                 {form.formState.errors.description && (
@@ -525,6 +596,99 @@ export function DepartmentsPage() {
                 <dd className="text-slate-700">
                   {detailDepartment.description ?? "No description provided."}
                 </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium uppercase text-slate-500">Doctors Assigned</dt>
+                <dd className="text-slate-900">{detailDepartment.doctor_count ?? 0}</dd>
+              </div>
+              <div>
+                <div className="flex items-center justify-between">
+                  <dt className="text-xs font-medium uppercase text-slate-500">
+                    Associated Specializations
+                  </dt>
+                  {editingSpecsDeptId !== detailDepartment.department_id ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftDeptSpecIds(
+                          (detailDepartment.associated_specializations ?? []).map(
+                            (s) => s.specialization_id,
+                          ),
+                        );
+                        setEditingSpecsDeptId(detailDepartment.department_id);
+                      }}
+                      className="text-xs font-semibold text-teal-700 hover:underline"
+                    >
+                      Manage
+                    </button>
+                  ) : null}
+                </div>
+                {editingSpecsDeptId === detailDepartment.department_id ? (
+                  <div className="mt-2 space-y-2">
+                    <div className="flex max-h-36 flex-wrap gap-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2">
+                      {(allSpecializationsQuery.data?.items ?? []).map((spec) => {
+                        const checkboxId = `dept-spec-assoc-${spec.specialization_id}`;
+                        return (
+                          <label
+                            key={spec.specialization_id}
+                            htmlFor={checkboxId}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                          >
+                            <input
+                              id={checkboxId}
+                              name={`dept_specialization_${spec.specialization_id}`}
+                              type="checkbox"
+                              checked={draftDeptSpecIds.includes(spec.specialization_id)}
+                              onChange={() =>
+                                setDraftDeptSpecIds((prev) =>
+                                  prev.includes(spec.specialization_id)
+                                    ? prev.filter((id) => id !== spec.specialization_id)
+                                    : [...prev, spec.specialization_id],
+                                )
+                              }
+                            />
+                            {spec.specialization_name}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingSpecsDeptId(null)}
+                        className="rounded border border-slate-300 px-2.5 py-1 text-xs text-slate-600"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updateDeptSpecsMutation.isPending}
+                        onClick={() =>
+                          updateDeptSpecsMutation.mutate({
+                            departmentId: detailDepartment.department_id,
+                            specializationIds: draftDeptSpecIds,
+                          })
+                        }
+                        className="rounded bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white"
+                      >
+                        Save Links
+                      </button>
+                    </div>
+                  </div>
+                ) : (detailDepartment.associated_specializations?.length ?? 0) > 0 ? (
+                  <dd className="mt-1 flex flex-wrap gap-1.5">
+                    {detailDepartment.associated_specializations!.map((s) => (
+                      <span
+                        key={s.specialization_id}
+                        className="inline-flex rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-800"
+                      >
+                        {s.specialization_name}
+                      </span>
+                    ))}
+                  </dd>
+                ) : (
+                  <dd className="mt-1 text-xs text-slate-500">No specializations linked yet.</dd>
+                )}
               </div>
               <div>
                 <dt className="text-xs font-medium uppercase text-slate-500">Status</dt>

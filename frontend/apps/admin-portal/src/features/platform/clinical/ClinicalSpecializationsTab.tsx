@@ -37,11 +37,12 @@ export function ClinicalSpecializationsTab({
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
 
-  // Keep global catalog & hospital adoption strictly separate
-  const [viewMode, setViewMode] = useState<"hospital" | "global">(
+  // Keep global catalog, hospital adoption, and hospital-local specializations strictly separate
+  const [viewMode, setViewMode] = useState<"hospital" | "global" | "local">(
     selectedHospitalId ? "hospital" : "global",
   );
-  const effectiveView = selectedHospitalId === null ? "global" : viewMode;
+  const effectiveView =
+    viewMode === "hospital" && selectedHospitalId === null ? "global" : viewMode;
 
   const [search, setSearch] = useState("");
   const [activeFilter, setActiveFilter] = useState("");
@@ -55,6 +56,7 @@ export function ClinicalSpecializationsTab({
   const globalParams: Record<string, string> = {
     page: String(page),
     page_size: "15",
+    source_type: effectiveView === "local" ? "HospitalLocal" : "Global",
   };
   if (search.trim()) globalParams.search = search.trim();
   if (activeFilter) globalParams.is_active = activeFilter;
@@ -62,7 +64,7 @@ export function ClinicalSpecializationsTab({
   const globalQuery = useQuery({
     queryKey: platformKeys.specializations(globalParams),
     queryFn: () => fetchPlatformSpecializations(globalParams),
-    enabled: effectiveView === "global",
+    enabled: effectiveView === "global" || effectiveView === "local",
   });
 
   const adoptionQuery = useQuery({
@@ -192,8 +194,8 @@ export function ClinicalSpecializationsTab({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          {selectedHospital && (
-            <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+          <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+            {selectedHospital && (
               <button
                 type="button"
                 onClick={() => {
@@ -208,26 +210,44 @@ export function ClinicalSpecializationsTab({
               >
                 {selectedHospital.hospital_code} Adoption
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setViewMode("global");
-                  setActiveFilter("");
-                }}
-                className={`rounded px-3 py-1 font-semibold transition-colors ${
-                  effectiveView === "global"
-                    ? "bg-[#0B1528] text-white"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Global Canonical Catalogue
-              </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode("global");
+                setActiveFilter("");
+                setPage(1);
+              }}
+              className={`rounded px-3 py-1 font-semibold transition-colors ${
+                effectiveView === "global"
+                  ? "bg-[#0B1528] text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Global Canonical Catalogue
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode("local");
+                setActiveFilter("");
+                setPage(1);
+              }}
+              className={`rounded px-3 py-1 font-semibold transition-colors ${
+                effectiveView === "local"
+                  ? "bg-[#0B1528] text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Hospital-Specific Specializations
+            </button>
+          </div>
           <p className="text-xs text-slate-600">
             {effectiveView === "hospital" && selectedHospital
               ? `Hospital-level adoption for ${selectedHospital.hospital_name} (separate from global master data).`
-              : "Global canonical specialization catalogue shared across MediConnect hospitals."}
+              : effectiveView === "local"
+                ? "Hospital-specific specializations created by individual hospitals (isolated from global catalog)."
+                : "Global canonical specialization catalogue shared across MediConnect hospitals."}
           </p>
         </div>
 
@@ -425,8 +445,14 @@ export function ClinicalSpecializationsTab({
                 <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
                   <thead className="bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     <tr>
-                      <th className="px-4 py-3">Canonical Specialization</th>
-                      <th className="px-4 py-3">Hospital Adoption</th>
+                      <th className="px-4 py-3">
+                        {effectiveView === "local"
+                          ? "Hospital-Specific Specialization"
+                          : "Canonical Specialization"}
+                      </th>
+                      <th className="px-4 py-3">
+                        {effectiveView === "local" ? "Owning Hospital" : "Hospital Adoption"}
+                      </th>
                       <th className="px-4 py-3">Doctors</th>
                       <th className="px-4 py-3">Global Status</th>
                       <th className="px-4 py-3 text-right">Actions</th>
@@ -459,29 +485,40 @@ export function ClinicalSpecializationsTab({
                             )}
                           </td>
                           <td className="px-4 py-3 text-xs">
-                            <button
-                              type="button"
-                              disabled={hospitalsUsing.length === 0}
-                              onClick={() =>
-                                setExpandedSpecId(isExpanded ? null : item.specialization_id)
-                              }
-                              className="inline-flex items-center gap-1 font-medium tabular-nums text-slate-700 hover:text-indigo-700 disabled:cursor-default disabled:hover:text-slate-700"
-                            >
-                              <span>
-                                {formatNumber(item.active_hospital_count ?? item.hospital_count)} active
-                                {item.hospital_count > 0
-                                  ? ` / ${formatNumber(item.hospital_count)} adopting`
-                                  : " hospitals"}
+                            {effectiveView === "local" ? (
+                              <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                                <span>{item.hospital_name ?? `Hospital #${item.hospital_id ?? "?"}`}</span>
+                                {item.hospital_code && (
+                                  <span className="font-mono text-[11px] text-slate-500">
+                                    ({item.hospital_code})
+                                  </span>
+                                )}
                               </span>
-                              {hospitalsUsing.length > 0 && (
-                                <AdminIcon
-                                  name="chevronDown"
-                                  className={`h-3.5 w-3.5 transition-transform ${
-                                    isExpanded ? "rotate-180" : ""
-                                  }`}
-                                />
-                              )}
-                            </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={hospitalsUsing.length === 0}
+                                onClick={() =>
+                                  setExpandedSpecId(isExpanded ? null : item.specialization_id)
+                                }
+                                className="inline-flex items-center gap-1 font-medium tabular-nums text-slate-700 hover:text-indigo-700 disabled:cursor-default disabled:hover:text-slate-700"
+                              >
+                                <span>
+                                  {formatNumber(item.active_hospital_count ?? item.hospital_count)} active
+                                  {item.hospital_count > 0
+                                    ? ` / ${formatNumber(item.hospital_count)} adopting`
+                                    : " hospitals"}
+                                </span>
+                                {hospitalsUsing.length > 0 && (
+                                  <AdminIcon
+                                    name="chevronDown"
+                                    className={`h-3.5 w-3.5 transition-transform ${
+                                      isExpanded ? "rotate-180" : ""
+                                    }`}
+                                  />
+                                )}
+                              </button>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-xs tabular-nums text-slate-700">
                             {formatNumber(item.doctor_count ?? 0)}
@@ -490,27 +527,31 @@ export function ClinicalSpecializationsTab({
                             <SemanticBadge>{item.is_active ? "Active" : "Inactive"}</SemanticBadge>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEdit(item)}
-                                className="rounded-md px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  globalToggleMutation.mutate({
-                                    id: item.specialization_id,
-                                    isActive: !item.is_active,
-                                  })
-                                }
-                                className="rounded-md px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
-                              >
-                                {item.is_active ? "Disable" : "Enable"}
-                              </button>
-                            </div>
+                            {effectiveView === "local" ? (
+                              <span className="text-xs text-slate-400">Hospital-owned</span>
+                            ) : (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(item)}
+                                  className="rounded-md px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    globalToggleMutation.mutate({
+                                      id: item.specialization_id,
+                                      isActive: !item.is_active,
+                                    })
+                                  }
+                                  className="rounded-md px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
+                                >
+                                  {item.is_active ? "Disable" : "Enable"}
+                                </button>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );

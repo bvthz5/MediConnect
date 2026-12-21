@@ -116,6 +116,81 @@ class HospitalAddressPayload(BaseModel):
         return _normalize_required_text(value, field_label="Postal code", min_len=2, max_len=20)
 
 
+class HospitalIdentityInfo(BaseModel):
+    """Authoritative read-only hospital identity sourced from dbo.Hospital."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hospital_id: int
+    hospital_code: str
+    hospital_name: str
+    registration_number: str
+    hospital_status: str
+
+
+class PartialContactPayload(BaseModel):
+    """Partial/draft contact payload allowing incremental configuration saves."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str | None = Field(default=None, max_length=254)
+    phone: str | None = Field(default=None, max_length=20)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if len(cleaned) > 254 or not _EMAIL_PATTERN.match(cleaned):
+            raise ValueError("Hospital contact email address is invalid.")
+        return cleaned
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.strip().split())
+        if not cleaned:
+            return None
+        if len(cleaned) < 7 or len(cleaned) > 20 or not _PHONE_PATTERN.match(cleaned):
+            raise ValueError("Hospital telephone number format is invalid.")
+        return cleaned
+
+
+class PartialAddressPayload(BaseModel):
+    """Partial/draft address payload allowing incremental configuration saves."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    line1: str | None = Field(default=None, max_length=250)
+    line2: str | None = Field(default=None, max_length=250)
+    city: str | None = Field(default=None, max_length=100)
+    state: str | None = Field(default=None, max_length=100)
+    country: str | None = Field(default=None, max_length=100)
+    postal_code: str | None = Field(default=None, max_length=20)
+
+    @field_validator("line1", "line2", "city", "state", "country", "postal_code")
+    @classmethod
+    def normalize_optional(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.strip().split())
+        return cleaned or None
+
+
+class HospitalConfigurationDraftRequest(BaseModel):
+    """Draft save payload for permitted Hospital Configuration fields (excludes name/code)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    contact: PartialContactPayload | None = None
+    address: PartialAddressPayload | None = None
+
+
 class HospitalConfigurationUpsertRequest(BaseModel):
     """Atomic create/update payload for structured Hospital Configuration."""
 
@@ -127,17 +202,19 @@ class HospitalConfigurationUpsertRequest(BaseModel):
 
 
 class HospitalConfigurationResponse(BaseModel):
-    """Structured Hospital Configuration response derived from dbo.HospitalConfiguration."""
+    """Structured Hospital Configuration response from dbo.Hospital + HospitalConfiguration."""
 
     model_config = ConfigDict(extra="forbid")
 
     is_configured: bool
     is_active: bool
     is_complete: bool
+    completion_percentage: int = 0
     missing_required_fields: list[str]
+    hospital_identity: HospitalIdentityInfo | None = None
     profile: HospitalProfilePayload | None
-    contact: HospitalContactPayload | None
-    address: HospitalAddressPayload | None
+    contact: HospitalContactPayload | PartialContactPayload | None
+    address: HospitalAddressPayload | PartialAddressPayload | None
     last_updated_at: datetime | None
 
 

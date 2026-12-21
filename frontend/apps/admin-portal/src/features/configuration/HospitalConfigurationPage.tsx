@@ -24,6 +24,8 @@ import {
 } from "./components/ConfigurationValidationSummary";
 import { HospitalAddressSection } from "./components/HospitalAddressSection";
 import { HospitalContactSection } from "./components/HospitalContactSection";
+import { HospitalNameChangePanel } from "./components/HospitalNameChangePanel";
+import { HospitalPreferencesPanel } from "./components/HospitalPreferencesPanel";
 import { HospitalProfileSection } from "./components/HospitalProfileSection";
 
 const EMPTY_FORM_VALUES: HospitalConfigurationFormValues = {
@@ -40,25 +42,23 @@ const EMPTY_FORM_VALUES: HospitalConfigurationFormValues = {
 };
 
 function toFormValues(config: HospitalConfigurationResponse): HospitalConfigurationFormValues {
-  if (!config.profile || !config.contact || !config.address) {
-    return EMPTY_FORM_VALUES;
-  }
   return {
     profile: {
-      name: config.profile.name,
-      registration_number: config.profile.registration_number,
+      name: config.hospital_identity?.hospital_name ?? config.profile?.name ?? "",
+      registration_number:
+        config.hospital_identity?.registration_number ?? config.profile?.registration_number ?? "",
     },
     contact: {
-      email: config.contact.email,
-      phone: config.contact.phone,
+      email: config.contact?.email ?? "",
+      phone: config.contact?.phone ?? "",
     },
     address: {
-      line1: config.address.line1,
-      line2: config.address.line2 ?? "",
-      city: config.address.city,
-      state: config.address.state,
-      country: config.address.country,
-      postal_code: config.address.postal_code,
+      line1: config.address?.line1 ?? "",
+      line2: config.address?.line2 ?? "",
+      city: config.address?.city ?? "",
+      state: config.address?.state ?? "",
+      country: config.address?.country ?? "",
+      postal_code: config.address?.postal_code ?? "",
     },
   };
 }
@@ -154,6 +154,7 @@ export function HospitalConfigurationPage() {
     null,
   );
   const [confirmAction, setConfirmAction] = useState<"activate" | "deactivate" | null>(null);
+  const [nameChangeOpen, setNameChangeOpen] = useState(false);
 
   const configQuery = useQuery({
     queryKey: configQueryKey,
@@ -285,8 +286,44 @@ export function HospitalConfigurationPage() {
     },
   });
 
+  const draftMutation = useMutation({
+    mutationFn: (values: HospitalConfigurationFormValues) =>
+      adminApiClient.saveHospitalConfigurationDraft({
+        contact: {
+          email: values.contact.email.trim() || null,
+          phone: values.contact.phone.trim() || null,
+        },
+        address: {
+          line1: values.address.line1.trim() || null,
+          line2: values.address.line2?.trim() || null,
+          city: values.address.city.trim() || null,
+          state: values.address.state.trim() || null,
+          country: values.address.country.trim() || null,
+          postal_code: values.address.postal_code.trim() || null,
+        },
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(configQueryKey, updated);
+      reset(toFormValues(updated));
+      setSaveError(null);
+      setStatusError(null);
+      setValidationFeedback(null);
+      setSaveNotice("Hospital configuration draft saved.");
+    },
+    onError: (err) => {
+      setSaveNotice(null);
+      if (err instanceof ApiRequestError) {
+        applyServerValidationErrors(err.details);
+        setSaveError(err.message);
+      } else {
+        setSaveError("Unable to save configuration draft. Please try again.");
+      }
+    },
+  });
+
   const isMutating =
     saveMutation.isPending ||
+    draftMutation.isPending ||
     validateMutation.isPending ||
     activateMutation.isPending ||
     deactivateMutation.isPending;
@@ -404,11 +441,32 @@ export function HospitalConfigurationPage() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <form onSubmit={onSubmitSave} noValidate className="space-y-6 lg:col-span-2">
-          <HospitalProfileSection register={register} errors={errors} disabled={isMutating} />
+          <HospitalProfileSection
+            register={register}
+            errors={errors}
+            disabled={isMutating}
+            hospitalIdentity={config.hospital_identity}
+            onRequestNameChange={() => setNameChangeOpen(true)}
+          />
           <HospitalContactSection register={register} errors={errors} disabled={isMutating} />
           <HospitalAddressSection register={register} errors={errors} disabled={isMutating} />
 
           <div className="flex flex-wrap items-center justify-end gap-3 rounded-2xl border border-[#E5EAF1] bg-white px-5 py-4">
+            {typeof adminApiClient.saveHospitalConfigurationDraft === "function" && (
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={() => {
+                  setSaveNotice(null);
+                  setSaveError(null);
+                  clearErrors();
+                  draftMutation.mutate(getValues());
+                }}
+                className="cursor-pointer rounded-xl border border-[#E5EAF1] bg-white px-4 py-2.5 text-xs font-semibold text-[#14213D] transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {draftMutation.isPending ? "Saving Draft..." : "Save Draft"}
+              </button>
+            )}
             <button
               type="button"
               disabled={isMutating}
@@ -501,6 +559,16 @@ export function HospitalConfigurationPage() {
           </div>
         </div>
       )}
+
+      <HospitalNameChangePanel
+        currentHospitalName={
+          config.hospital_identity?.hospital_name ?? config.profile?.name ?? "Hospital"
+        }
+        openRequestForm={nameChangeOpen}
+        onToggleRequestForm={setNameChangeOpen}
+      />
+
+      <HospitalPreferencesPanel />
     </div>
   );
 }

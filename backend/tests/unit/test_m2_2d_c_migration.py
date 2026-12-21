@@ -3,6 +3,7 @@
 import importlib.util
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,7 @@ class _FakeResult:
 
 
 class _FakeConnection:
-    def __init__(self, responder: Any) -> None:
+    def __init__(self, responder: Callable[[str, dict[str, Any] | None], _FakeResult]) -> None:
         self._responder = responder
         self.executed: list[tuple[str, dict[str, Any] | None]] = []
 
@@ -129,7 +130,7 @@ def test_parent_child_mismatch_and_orphan_and_duplicate_guards() -> None:
 def test_upgrade_and_downgrade_operations_and_failure_propagation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ops_log: list[tuple[str, Any]] = []
+    ops_log: list[tuple[Any, ...]] = []
 
     class _FakeOp:
         def __init__(self, conn: _FakeConnection) -> None:
@@ -220,7 +221,7 @@ def test_offline_alembic_sql_generation_and_single_head() -> None:
     assert heads_proc.returncode == 0, heads_proc.stderr
     head_lines = [ln for ln in heads_proc.stdout.splitlines() if "(head)" in ln]
     assert len(head_lines) == 1
-    assert "b7e3d9c14a22 (head)" in heads_proc.stdout
+    assert "b3c4d5e6f7a8 (head)" in heads_proc.stdout
 
     up_proc = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "c4a9e2b17f30:d7e4b2a91c03", "--sql"],

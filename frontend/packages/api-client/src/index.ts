@@ -8,12 +8,54 @@ import type {
   DepartmentListResponse,
   DepartmentResponse,
   DepartmentUpdateRequest,
+  GlobalSpecializationCatalogResponse,
+  DoctorLeaveCreateRequest,
+  DoctorStatus,
   ErrorDetail,
   ErrorEnvelope,
   HospitalAdminInvitationAcceptResponse,
+  HospitalAppointmentDetailResponse,
+  HospitalAppointmentListResponse,
+  HospitalAppointmentRescheduleRequest,
+  HospitalAppointmentStatusUpdateRequest,
+  HospitalConfigurationDraftRequest,
   HospitalConfigurationResponse,
   HospitalConfigurationUpsertRequest,
   HospitalConfigurationValidationResponse,
+  HospitalDoctorCreateRequest,
+  HospitalDoctorDetailResponse,
+  HospitalDoctorLeaveItem,
+  HospitalDoctorListResponse,
+  HospitalDoctorSummary,
+  HospitalDoctorUpdateRequest,
+  HospitalDoctorWorkingHourItem,
+  HospitalHolidayCreateRequest,
+  HospitalHolidayItem,
+  HospitalNameChangeRequestCreate,
+  HospitalNameChangeRequestItem,
+  HospitalNameChangeRequestListResponse,
+  HospitalNotificationsResponse,
+  HospitalOperationsOverviewResponse,
+  HospitalPatientDetailResponse,
+  HospitalPatientListResponse,
+  HospitalPatientUpdateRequest,
+  HospitalPreferencesResponse,
+  HospitalPreferencesUpdateRequest,
+  HospitalProfileResponse,
+  HospitalProfileUpdateRequest,
+  HospitalReportsResponse,
+  HospitalRescheduleSlotListResponse,
+  HospitalScheduleBundleResponse,
+  HospitalStaffInviteRequest,
+  HospitalStaffInviteResponse,
+  HospitalStaffListResponse,
+  HospitalStaffMemberItem,
+  HospitalWaitingListCreateRequest,
+  HospitalWaitingListItem,
+  HospitalWaitingListPromoteRequest,
+  HospitalWaitingListResponse,
+  HospitalWaitingListUpdateRequest,
+  NameChangeDecisionRequest,
   PatientConsentsResponse,
   PatientConsentUpdateRequest,
   PatientProfile,
@@ -46,6 +88,7 @@ import type {
   PlatformHospitalSummary,
   PlatformHospitalUpdateRequest,
   PlatformLinkAdminIdentityRequest,
+  PlatformNameChangeRequestListResponse,
   PlatformNotificationsResponse,
   PlatformReportsResponse,
   PlatformRolesResponse,
@@ -56,19 +99,31 @@ import type {
   PlatformSpecializationUpdateRequest,
   PlatformSystemHealthResponse,
   PlatformUserActionReasonRequest,
+  PlatformUserDeprovisionRequest,
   PlatformUserDetailResponse,
   PlatformUserListResponse,
+  PlatformUserRestoreRequest,
   PlatformUserRoleAssignRequest,
   PlatformUserSummary,
   RoleName,
+  SlotGenerateRequest,
+  SlotGenerateResponse,
   SpecializationCreateRequest,
   SpecializationListResponse,
   SpecializationResponse,
+  SpecializationUpdateRequest,
+  WorkingHourCreateRequest,
+  WorkingHourUpdateRequest,
 } from "@mediconnect/shared-types";
 
 export interface ApiClientConfig {
   baseUrl: string;
   getAccessToken?: () => Promise<string | null> | string | null;
+  /**
+   * Optional forced refresh hook (e.g. MSAL acquireTokenSilent with forceRefresh: true)
+   * invoked once per failed request on HTTP 401 before failing the session.
+   */
+  refreshAccessToken?: () => Promise<string | null>;
   getHospitalId?: () => number | null;
   onUnauthorized?: () => void;
   timeoutMs?: number;
@@ -79,7 +134,9 @@ const GLOBAL_OR_SELF_SCOPED_PREFIXES = [
   "/health/ready",
   "/api/v1/health",
   "/api/v1/identity/me",
+  "/api/v1/identity/logout",
   "/api/v1/identity/register/patient",
+  "/api/v1/identity/invitations/accept",
   "/api/v1/patients/me",
   "/api/v1/platform",
 ] as const;
@@ -170,6 +227,7 @@ export interface MediConnectApiClient {
   readonly http: AxiosInstance;
   getApiHealth: () => Promise<ApiHealthResponse>;
   getCurrentPrincipal: () => Promise<CurrentPrincipal>;
+  logoutSession: () => Promise<{ status: string; revoked: boolean }>;
   acceptHospitalAdminInvitation: (
     invitationId?: number,
   ) => Promise<HospitalAdminInvitationAcceptResponse>;
@@ -185,6 +243,26 @@ export interface MediConnectApiClient {
   upsertHospitalConfiguration: (
     payload: HospitalConfigurationUpsertRequest,
   ) => Promise<HospitalConfigurationResponse>;
+  saveHospitalConfigurationDraft: (
+    payload: HospitalConfigurationDraftRequest,
+  ) => Promise<HospitalConfigurationResponse>;
+  listHospitalNameChangeRequests: () => Promise<HospitalNameChangeRequestListResponse>;
+  createHospitalNameChangeRequest: (
+    payload: HospitalNameChangeRequestCreate,
+  ) => Promise<HospitalNameChangeRequestItem>;
+  cancelHospitalNameChangeRequest: (requestId: number) => Promise<HospitalNameChangeRequestItem>;
+  listPlatformNameChangeRequests: (
+    params?: Record<string, string>,
+  ) => Promise<PlatformNameChangeRequestListResponse>;
+  reviewPlatformNameChangeRequest: (requestId: number) => Promise<HospitalNameChangeRequestItem>;
+  approvePlatformNameChangeRequest: (
+    requestId: number,
+    payload: NameChangeDecisionRequest,
+  ) => Promise<HospitalNameChangeRequestItem>;
+  rejectPlatformNameChangeRequest: (
+    requestId: number,
+    payload: NameChangeDecisionRequest,
+  ) => Promise<HospitalNameChangeRequestItem>;
   validateHospitalConfiguration: (
     payload: HospitalConfigurationUpsertRequest,
   ) => Promise<HospitalConfigurationValidationResponse>;
@@ -201,10 +279,116 @@ export interface MediConnectApiClient {
   deactivateDepartment: (departmentId: number) => Promise<DepartmentResponse>;
   listSpecializations: (params?: Record<string, string>) => Promise<SpecializationListResponse>;
   getSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
+  listGlobalSpecializationCatalog: () => Promise<GlobalSpecializationCatalogResponse>;
   addSpecialization: (payload: SpecializationCreateRequest) => Promise<SpecializationResponse>;
+  updateSpecialization: (
+    specializationId: number,
+    payload: SpecializationUpdateRequest,
+  ) => Promise<SpecializationResponse>;
+  replaceSpecializationDepartments: (
+    specializationId: number,
+    departmentIds: number[],
+  ) => Promise<SpecializationResponse>;
+  replaceDepartmentSpecializations: (
+    departmentId: number,
+    specializationIds: number[],
+  ) => Promise<DepartmentResponse>;
   activateSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
   deactivateSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
   listHospitalAuditLogs: (params?: Record<string, string>) => Promise<AuditLogListResponse>;
+  getHospitalOverview: () => Promise<HospitalOperationsOverviewResponse>;
+  getHospitalNotifications: () => Promise<HospitalNotificationsResponse>;
+  listHospitalDoctors: (params?: Record<string, string>) => Promise<HospitalDoctorListResponse>;
+  getHospitalDoctorDetail: (doctorId: number) => Promise<HospitalDoctorDetailResponse>;
+  createHospitalDoctor: (payload: HospitalDoctorCreateRequest) => Promise<HospitalDoctorSummary>;
+  updateHospitalDoctor: (
+    doctorId: number,
+    payload: HospitalDoctorUpdateRequest,
+  ) => Promise<HospitalDoctorSummary>;
+  setHospitalDoctorStatus: (
+    doctorId: number,
+    doctorStatus: DoctorStatus,
+  ) => Promise<HospitalDoctorSummary>;
+  replaceHospitalDoctorDepartments: (
+    doctorId: number,
+    departmentIds: number[],
+  ) => Promise<HospitalDoctorSummary>;
+  replaceHospitalDoctorSpecializations: (
+    doctorId: number,
+    specializationIds: number[],
+  ) => Promise<HospitalDoctorSummary>;
+  listHospitalStaff: (params?: Record<string, string>) => Promise<HospitalStaffListResponse>;
+  inviteHospitalStaff: (
+    payload: HospitalStaffInviteRequest,
+  ) => Promise<HospitalStaffInviteResponse>;
+  resendHospitalStaffInvitation: (membershipId: number) => Promise<HospitalStaffInviteResponse>;
+  activateHospitalStaff: (membershipId: number) => Promise<HospitalStaffMemberItem>;
+  suspendHospitalStaff: (membershipId: number) => Promise<HospitalStaffMemberItem>;
+  revokeHospitalStaff: (membershipId: number) => Promise<HospitalStaffMemberItem>;
+  getHospitalSchedules: (
+    params?: Record<string, string>,
+  ) => Promise<HospitalScheduleBundleResponse>;
+  createHospitalWorkingHour: (
+    payload: WorkingHourCreateRequest,
+  ) => Promise<HospitalDoctorWorkingHourItem>;
+  updateHospitalWorkingHour: (
+    workingHourId: number,
+    payload: WorkingHourUpdateRequest,
+  ) => Promise<HospitalDoctorWorkingHourItem>;
+  deleteHospitalWorkingHour: (workingHourId: number) => Promise<void>;
+  createHospitalDoctorLeave: (
+    payload: DoctorLeaveCreateRequest,
+  ) => Promise<HospitalDoctorLeaveItem>;
+  deleteHospitalDoctorLeave: (leaveId: number) => Promise<void>;
+  createHospitalHoliday: (payload: HospitalHolidayCreateRequest) => Promise<HospitalHolidayItem>;
+  deleteHospitalHoliday: (holidayId: number) => Promise<void>;
+  generateHospitalSlots: (payload: SlotGenerateRequest) => Promise<SlotGenerateResponse>;
+  listHospitalAppointments: (
+    params?: Record<string, string>,
+  ) => Promise<HospitalAppointmentListResponse>;
+  getHospitalAppointmentDetail: (
+    appointmentId: number,
+  ) => Promise<HospitalAppointmentDetailResponse>;
+  updateHospitalAppointmentStatus: (
+    appointmentId: number,
+    payload: HospitalAppointmentStatusUpdateRequest,
+  ) => Promise<HospitalAppointmentDetailResponse>;
+  listAvailableRescheduleSlots: (
+    params?: Record<string, string>,
+  ) => Promise<HospitalRescheduleSlotListResponse>;
+  rescheduleHospitalAppointment: (
+    appointmentId: number,
+    payload: HospitalAppointmentRescheduleRequest,
+  ) => Promise<HospitalAppointmentDetailResponse>;
+  listHospitalWaitingList: (
+    params?: Record<string, string>,
+  ) => Promise<HospitalWaitingListResponse>;
+  createHospitalWaitingListEntry: (
+    payload: HospitalWaitingListCreateRequest,
+  ) => Promise<HospitalWaitingListItem>;
+  updateHospitalWaitingListEntry: (
+    waitingListId: number,
+    payload: HospitalWaitingListUpdateRequest,
+  ) => Promise<HospitalWaitingListItem>;
+  promoteHospitalWaitingListEntry: (
+    waitingListId: number,
+    payload: HospitalWaitingListPromoteRequest,
+  ) => Promise<HospitalAppointmentDetailResponse>;
+  getHospitalProfile: () => Promise<HospitalProfileResponse>;
+  updateHospitalProfile: (
+    payload: HospitalProfileUpdateRequest,
+  ) => Promise<HospitalProfileResponse>;
+  getHospitalPreferences: () => Promise<HospitalPreferencesResponse>;
+  updateHospitalPreferences: (
+    payload: HospitalPreferencesUpdateRequest,
+  ) => Promise<HospitalPreferencesResponse>;
+  listHospitalPatients: (params?: Record<string, string>) => Promise<HospitalPatientListResponse>;
+  getHospitalPatientDetail: (patientId: number) => Promise<HospitalPatientDetailResponse>;
+  updateHospitalPatientEnrollment: (
+    patientId: number,
+    payload: HospitalPatientUpdateRequest,
+  ) => Promise<HospitalPatientDetailResponse>;
+  getHospitalReports: (params?: Record<string, string>) => Promise<HospitalReportsResponse>;
   getPlatformDashboard: (params?: Record<string, string>) => Promise<PlatformDashboardResponse>;
   listPlatformHospitals: (params?: Record<string, string>) => Promise<PlatformHospitalListResponse>;
   getPlatformHospitalDetail: (hospitalId: number) => Promise<PlatformHospitalDetailResponse>;
@@ -223,10 +407,22 @@ export interface MediConnectApiClient {
   listPlatformUsers: (params?: Record<string, string>) => Promise<PlatformUserListResponse>;
   getPlatformUserDetail: (userId: number) => Promise<PlatformUserDetailResponse>;
   activatePlatformUser: (userId: number) => Promise<PlatformUserSummary>;
+  reactivatePlatformUser: (
+    userId: number,
+    payload?: PlatformUserActionReasonRequest,
+  ) => Promise<PlatformUserSummary>;
   deactivatePlatformUser: (userId: number) => Promise<PlatformUserSummary>;
   suspendPlatformUser: (
     userId: number,
     payload?: PlatformUserActionReasonRequest,
+  ) => Promise<PlatformUserSummary>;
+  deprovisionPlatformUser: (
+    userId: number,
+    payload: PlatformUserDeprovisionRequest,
+  ) => Promise<PlatformUserSummary>;
+  restorePlatformUser: (
+    userId: number,
+    payload: PlatformUserRestoreRequest,
   ) => Promise<PlatformUserSummary>;
   blockPlatformUser: (
     userId: number,
@@ -257,11 +453,16 @@ export interface MediConnectApiClient {
   resendPlatformHospitalAdminInvitation: (
     membershipId: number,
   ) => Promise<PlatformHospitalAdminInviteResponse>;
+  createNewPlatformHospitalAdminInvitation: (
+    membershipId: number,
+  ) => Promise<PlatformHospitalAdminInviteResponse>;
   activatePlatformHospitalAdminMembership: (
     membershipId: number,
+    payload?: PlatformUserActionReasonRequest,
   ) => Promise<PlatformHospitalAdminMembershipItem>;
   deactivatePlatformHospitalAdminMembership: (
     membershipId: number,
+    payload?: PlatformUserActionReasonRequest,
   ) => Promise<PlatformHospitalAdminMembershipItem>;
   revokePlatformHospitalAdminMembership: (
     membershipId: number,
@@ -372,9 +573,28 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     },
   });
 
+  let inFlightRefresh: Promise<string | null> | null = null;
+
+  const runSingleFlightRefresh = async (): Promise<string | null> => {
+    if (!config.refreshAccessToken) {
+      return null;
+    }
+    if (!inFlightRefresh) {
+      inFlightRefresh = Promise.resolve(config.refreshAccessToken())
+        .catch(() => null)
+        .finally(() => {
+          inFlightRefresh = null;
+        });
+    }
+    return inFlightRefresh;
+  };
+
   http.interceptors.request.use(async (reqConfig) => {
+    const taggedConfig = reqConfig as typeof reqConfig & { _mcAuthRetried?: boolean };
     let token: string | null = null;
-    if (config.getAccessToken) {
+    if (taggedConfig._mcAuthRetried && typeof reqConfig.headers.Authorization === "string") {
+      token = reqConfig.headers.Authorization.replace(/^Bearer\s+/i, "");
+    } else if (config.getAccessToken) {
       token = await config.getAccessToken();
       if (token) {
         reqConfig.headers.Authorization = `Bearer ${token}`;
@@ -416,9 +636,38 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
 
   http.interceptors.response.use(
     (response) => response,
-    (error: unknown) => {
+    async (error: unknown) => {
       const normalized = normalizeAxiosError(error);
       if (normalized.statusCode === 401) {
+        const axiosErr = axios.isAxiosError(error) ? error : null;
+        const origConfig = axiosErr?.config as
+          | (NonNullable<typeof axiosErr>["config"] & { _mcAuthRetried?: boolean })
+          | undefined;
+        const normalizedPath = normalizeApiPath(origConfig?.url);
+        const canRetryWithRefresh =
+          Boolean(origConfig) &&
+          !origConfig?._mcAuthRetried &&
+          normalizedPath !== "/api/v1/identity/logout" &&
+          Boolean(config.refreshAccessToken);
+
+        if (canRetryWithRefresh && origConfig) {
+          const freshToken = await runSingleFlightRefresh();
+          if (freshToken) {
+            origConfig._mcAuthRetried = true;
+            origConfig.headers = origConfig.headers ?? {};
+            origConfig.headers.Authorization = `Bearer ${freshToken}`;
+            try {
+              return await http.request(origConfig);
+            } catch (retryError: unknown) {
+              const retryNormalized = normalizeAxiosError(retryError);
+              if (retryNormalized.statusCode === 401) {
+                config.onUnauthorized?.();
+              }
+              return Promise.reject(retryNormalized);
+            }
+          }
+        }
+
         config.onUnauthorized?.();
       }
       return Promise.reject(normalized);
@@ -433,6 +682,12 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     },
     async getCurrentPrincipal(): Promise<CurrentPrincipal> {
       const response = await http.get<CurrentPrincipal>("/api/v1/identity/me");
+      return response.data;
+    },
+    async logoutSession(): Promise<{ status: string; revoked: boolean }> {
+      const response = await http.post<{ status: string; revoked: boolean }>(
+        "/api/v1/identity/logout",
+      );
       return response.data;
     },
     async acceptHospitalAdminInvitation(
@@ -561,6 +816,32 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
+    async listGlobalSpecializationCatalog(): Promise<GlobalSpecializationCatalogResponse> {
+      const response = await http.get<GlobalSpecializationCatalogResponse>(
+        "/api/v1/hospital/specializations/catalog",
+      );
+      return response.data;
+    },
+    async replaceSpecializationDepartments(
+      specializationId: number,
+      departmentIds: number[],
+    ): Promise<SpecializationResponse> {
+      const response = await http.put<SpecializationResponse>(
+        `/api/v1/hospital/specializations/${specializationId}/departments`,
+        { department_ids: departmentIds },
+      );
+      return response.data;
+    },
+    async replaceDepartmentSpecializations(
+      departmentId: number,
+      specializationIds: number[],
+    ): Promise<DepartmentResponse> {
+      const response = await http.put<DepartmentResponse>(
+        `/api/v1/hospital/departments/${departmentId}/specializations`,
+        { specialization_ids: specializationIds },
+      );
+      return response.data;
+    },
     async getSpecialization(specializationId: number): Promise<SpecializationResponse> {
       const response = await http.get<SpecializationResponse>(
         `/api/v1/hospital/specializations/${specializationId}`,
@@ -572,6 +853,16 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     ): Promise<SpecializationResponse> {
       const response = await http.post<SpecializationResponse>(
         "/api/v1/hospital/specializations",
+        payload,
+      );
+      return response.data;
+    },
+    async updateSpecialization(
+      specializationId: number,
+      payload: SpecializationUpdateRequest,
+    ): Promise<SpecializationResponse> {
+      const response = await http.patch<SpecializationResponse>(
+        `/api/v1/hospital/specializations/${specializationId}`,
         payload,
       );
       return response.data;
@@ -592,6 +883,390 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.get<AuditLogListResponse>("/api/v1/hospital/audit-logs", {
         params,
       });
+      return response.data;
+    },
+    // Hospital Operations Workspace (/api/v1/hospital/*)
+    async getHospitalOverview(): Promise<HospitalOperationsOverviewResponse> {
+      const response = await http.get<HospitalOperationsOverviewResponse>(
+        "/api/v1/hospital/overview",
+      );
+      return response.data;
+    },
+    async getHospitalNotifications(): Promise<HospitalNotificationsResponse> {
+      const response = await http.get<HospitalNotificationsResponse>(
+        "/api/v1/hospital/notifications",
+      );
+      return response.data;
+    },
+    async listHospitalDoctors(
+      params?: Record<string, string>,
+    ): Promise<HospitalDoctorListResponse> {
+      const response = await http.get<HospitalDoctorListResponse>("/api/v1/hospital/doctors", {
+        params,
+      });
+      return response.data;
+    },
+    async getHospitalDoctorDetail(doctorId: number): Promise<HospitalDoctorDetailResponse> {
+      const response = await http.get<HospitalDoctorDetailResponse>(
+        `/api/v1/hospital/doctors/${doctorId}`,
+      );
+      return response.data;
+    },
+    async createHospitalDoctor(
+      payload: HospitalDoctorCreateRequest,
+    ): Promise<HospitalDoctorSummary> {
+      const response = await http.post<HospitalDoctorSummary>("/api/v1/hospital/doctors", payload);
+      return response.data;
+    },
+    async updateHospitalDoctor(
+      doctorId: number,
+      payload: HospitalDoctorUpdateRequest,
+    ): Promise<HospitalDoctorSummary> {
+      const response = await http.patch<HospitalDoctorSummary>(
+        `/api/v1/hospital/doctors/${doctorId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async setHospitalDoctorStatus(
+      doctorId: number,
+      doctorStatus: DoctorStatus,
+    ): Promise<HospitalDoctorSummary> {
+      const response = await http.post<HospitalDoctorSummary>(
+        `/api/v1/hospital/doctors/${doctorId}/status`,
+        { doctor_status: doctorStatus },
+      );
+      return response.data;
+    },
+    async replaceHospitalDoctorDepartments(
+      doctorId: number,
+      departmentIds: number[],
+    ): Promise<HospitalDoctorSummary> {
+      const response = await http.put<HospitalDoctorSummary>(
+        `/api/v1/hospital/doctors/${doctorId}/departments`,
+        { department_ids: departmentIds },
+      );
+      return response.data;
+    },
+    async replaceHospitalDoctorSpecializations(
+      doctorId: number,
+      specializationIds: number[],
+    ): Promise<HospitalDoctorSummary> {
+      const response = await http.put<HospitalDoctorSummary>(
+        `/api/v1/hospital/doctors/${doctorId}/specializations`,
+        { specialization_ids: specializationIds },
+      );
+      return response.data;
+    },
+    async listHospitalStaff(params?: Record<string, string>): Promise<HospitalStaffListResponse> {
+      const response = await http.get<HospitalStaffListResponse>("/api/v1/hospital/staff", {
+        params,
+      });
+      return response.data;
+    },
+    async inviteHospitalStaff(
+      payload: HospitalStaffInviteRequest,
+    ): Promise<HospitalStaffInviteResponse> {
+      const response = await http.post<HospitalStaffInviteResponse>(
+        "/api/v1/hospital/staff/invitations",
+        payload,
+      );
+      return response.data;
+    },
+    async resendHospitalStaffInvitation(
+      membershipId: number,
+    ): Promise<HospitalStaffInviteResponse> {
+      const response = await http.post<HospitalStaffInviteResponse>(
+        `/api/v1/hospital/staff/${membershipId}/resend-invitation`,
+      );
+      return response.data;
+    },
+    async activateHospitalStaff(membershipId: number): Promise<HospitalStaffMemberItem> {
+      const response = await http.post<HospitalStaffMemberItem>(
+        `/api/v1/hospital/staff/${membershipId}/activate`,
+      );
+      return response.data;
+    },
+    async suspendHospitalStaff(membershipId: number): Promise<HospitalStaffMemberItem> {
+      const response = await http.post<HospitalStaffMemberItem>(
+        `/api/v1/hospital/staff/${membershipId}/suspend`,
+      );
+      return response.data;
+    },
+    async revokeHospitalStaff(membershipId: number): Promise<HospitalStaffMemberItem> {
+      const response = await http.post<HospitalStaffMemberItem>(
+        `/api/v1/hospital/staff/${membershipId}/revoke`,
+      );
+      return response.data;
+    },
+    async getHospitalSchedules(
+      params?: Record<string, string>,
+    ): Promise<HospitalScheduleBundleResponse> {
+      const response = await http.get<HospitalScheduleBundleResponse>(
+        "/api/v1/hospital/schedules",
+        { params },
+      );
+      return response.data;
+    },
+    async createHospitalWorkingHour(
+      payload: WorkingHourCreateRequest,
+    ): Promise<HospitalDoctorWorkingHourItem> {
+      const response = await http.post<HospitalDoctorWorkingHourItem>(
+        "/api/v1/hospital/schedules/working-hours",
+        payload,
+      );
+      return response.data;
+    },
+    async updateHospitalWorkingHour(
+      workingHourId: number,
+      payload: WorkingHourUpdateRequest,
+    ): Promise<HospitalDoctorWorkingHourItem> {
+      const response = await http.patch<HospitalDoctorWorkingHourItem>(
+        `/api/v1/hospital/schedules/working-hours/${workingHourId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async deleteHospitalWorkingHour(workingHourId: number): Promise<void> {
+      await http.delete(`/api/v1/hospital/schedules/working-hours/${workingHourId}`);
+    },
+    async createHospitalDoctorLeave(
+      payload: DoctorLeaveCreateRequest,
+    ): Promise<HospitalDoctorLeaveItem> {
+      const response = await http.post<HospitalDoctorLeaveItem>(
+        "/api/v1/hospital/schedules/leaves",
+        payload,
+      );
+      return response.data;
+    },
+    async deleteHospitalDoctorLeave(leaveId: number): Promise<void> {
+      await http.delete(`/api/v1/hospital/schedules/leaves/${leaveId}`);
+    },
+    async createHospitalHoliday(
+      payload: HospitalHolidayCreateRequest,
+    ): Promise<HospitalHolidayItem> {
+      const response = await http.post<HospitalHolidayItem>(
+        "/api/v1/hospital/schedules/holidays",
+        payload,
+      );
+      return response.data;
+    },
+    async deleteHospitalHoliday(holidayId: number): Promise<void> {
+      await http.delete(`/api/v1/hospital/schedules/holidays/${holidayId}`);
+    },
+    async generateHospitalSlots(payload: SlotGenerateRequest): Promise<SlotGenerateResponse> {
+      const response = await http.post<SlotGenerateResponse>(
+        "/api/v1/hospital/schedules/slots/generate",
+        payload,
+      );
+      return response.data;
+    },
+    async listHospitalAppointments(
+      params?: Record<string, string>,
+    ): Promise<HospitalAppointmentListResponse> {
+      const response = await http.get<HospitalAppointmentListResponse>(
+        "/api/v1/hospital/appointments",
+        { params },
+      );
+      return response.data;
+    },
+    async getHospitalAppointmentDetail(
+      appointmentId: number,
+    ): Promise<HospitalAppointmentDetailResponse> {
+      const response = await http.get<HospitalAppointmentDetailResponse>(
+        `/api/v1/hospital/appointments/${appointmentId}`,
+      );
+      return response.data;
+    },
+    async updateHospitalAppointmentStatus(
+      appointmentId: number,
+      payload: HospitalAppointmentStatusUpdateRequest,
+    ): Promise<HospitalAppointmentDetailResponse> {
+      const response = await http.patch<HospitalAppointmentDetailResponse>(
+        `/api/v1/hospital/appointments/${appointmentId}/status`,
+        payload,
+      );
+      return response.data;
+    },
+    async listHospitalPatients(
+      params?: Record<string, string>,
+    ): Promise<HospitalPatientListResponse> {
+      const response = await http.get<HospitalPatientListResponse>("/api/v1/hospital/patients", {
+        params,
+      });
+      return response.data;
+    },
+    async getHospitalPatientDetail(patientId: number): Promise<HospitalPatientDetailResponse> {
+      const response = await http.get<HospitalPatientDetailResponse>(
+        `/api/v1/hospital/patients/${patientId}`,
+      );
+      return response.data;
+    },
+    async updateHospitalPatientEnrollment(
+      patientId: number,
+      payload: HospitalPatientUpdateRequest,
+    ): Promise<HospitalPatientDetailResponse> {
+      const response = await http.patch<HospitalPatientDetailResponse>(
+        `/api/v1/hospital/patients/${patientId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async getHospitalReports(params?: Record<string, string>): Promise<HospitalReportsResponse> {
+      const response = await http.get<HospitalReportsResponse>("/api/v1/hospital/reports", {
+        params,
+      });
+      return response.data;
+    },
+    async listAvailableRescheduleSlots(
+      params?: Record<string, string>,
+    ): Promise<HospitalRescheduleSlotListResponse> {
+      const response = await http.get<HospitalRescheduleSlotListResponse>(
+        "/api/v1/hospital/appointments/available-slots",
+        { params },
+      );
+      return response.data;
+    },
+    async rescheduleHospitalAppointment(
+      appointmentId: number,
+      payload: HospitalAppointmentRescheduleRequest,
+    ): Promise<HospitalAppointmentDetailResponse> {
+      const response = await http.post<HospitalAppointmentDetailResponse>(
+        `/api/v1/hospital/appointments/${appointmentId}/reschedule`,
+        payload,
+      );
+      return response.data;
+    },
+    async listHospitalWaitingList(
+      params?: Record<string, string>,
+    ): Promise<HospitalWaitingListResponse> {
+      const response = await http.get<HospitalWaitingListResponse>(
+        "/api/v1/hospital/waiting-list",
+        { params },
+      );
+      return response.data;
+    },
+    async createHospitalWaitingListEntry(
+      payload: HospitalWaitingListCreateRequest,
+    ): Promise<HospitalWaitingListItem> {
+      const response = await http.post<HospitalWaitingListItem>(
+        "/api/v1/hospital/waiting-list",
+        payload,
+      );
+      return response.data;
+    },
+    async updateHospitalWaitingListEntry(
+      waitingListId: number,
+      payload: HospitalWaitingListUpdateRequest,
+    ): Promise<HospitalWaitingListItem> {
+      const response = await http.patch<HospitalWaitingListItem>(
+        `/api/v1/hospital/waiting-list/${waitingListId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async promoteHospitalWaitingListEntry(
+      waitingListId: number,
+      payload: HospitalWaitingListPromoteRequest,
+    ): Promise<HospitalAppointmentDetailResponse> {
+      const response = await http.post<HospitalAppointmentDetailResponse>(
+        `/api/v1/hospital/waiting-list/${waitingListId}/promote`,
+        payload,
+      );
+      return response.data;
+    },
+    async getHospitalProfile(): Promise<HospitalProfileResponse> {
+      const response = await http.get<HospitalProfileResponse>("/api/v1/hospital/profile");
+      return response.data;
+    },
+    async updateHospitalProfile(
+      payload: HospitalProfileUpdateRequest,
+    ): Promise<HospitalProfileResponse> {
+      const response = await http.put<HospitalProfileResponse>("/api/v1/hospital/profile", payload);
+      return response.data;
+    },
+    async getHospitalPreferences(): Promise<HospitalPreferencesResponse> {
+      const response = await http.get<HospitalPreferencesResponse>(
+        "/api/v1/hospital/configuration/preferences",
+      );
+      return response.data;
+    },
+    async updateHospitalPreferences(
+      payload: HospitalPreferencesUpdateRequest,
+    ): Promise<HospitalPreferencesResponse> {
+      const response = await http.put<HospitalPreferencesResponse>(
+        "/api/v1/hospital/configuration/preferences",
+        payload,
+      );
+      return response.data;
+    },
+    async saveHospitalConfigurationDraft(
+      payload: HospitalConfigurationDraftRequest,
+    ): Promise<HospitalConfigurationResponse> {
+      const response = await http.put<HospitalConfigurationResponse>(
+        "/api/v1/hospital/configuration/draft",
+        payload,
+      );
+      return response.data;
+    },
+    async listHospitalNameChangeRequests(): Promise<HospitalNameChangeRequestListResponse> {
+      const response = await http.get<HospitalNameChangeRequestListResponse>(
+        "/api/v1/hospital/name-change-requests",
+      );
+      return response.data;
+    },
+    async createHospitalNameChangeRequest(
+      payload: HospitalNameChangeRequestCreate,
+    ): Promise<HospitalNameChangeRequestItem> {
+      const response = await http.post<HospitalNameChangeRequestItem>(
+        "/api/v1/hospital/name-change-requests",
+        payload,
+      );
+      return response.data;
+    },
+    async cancelHospitalNameChangeRequest(
+      requestId: number,
+    ): Promise<HospitalNameChangeRequestItem> {
+      const response = await http.post<HospitalNameChangeRequestItem>(
+        `/api/v1/hospital/name-change-requests/${requestId}/cancel`,
+      );
+      return response.data;
+    },
+    async listPlatformNameChangeRequests(
+      params?: Record<string, string>,
+    ): Promise<PlatformNameChangeRequestListResponse> {
+      const response = await http.get<PlatformNameChangeRequestListResponse>(
+        "/api/v1/platform/name-change-requests",
+        { params },
+      );
+      return response.data;
+    },
+    async reviewPlatformNameChangeRequest(
+      requestId: number,
+    ): Promise<HospitalNameChangeRequestItem> {
+      const response = await http.post<HospitalNameChangeRequestItem>(
+        `/api/v1/platform/name-change-requests/${requestId}/review`,
+      );
+      return response.data;
+    },
+    async approvePlatformNameChangeRequest(
+      requestId: number,
+      payload: NameChangeDecisionRequest,
+    ): Promise<HospitalNameChangeRequestItem> {
+      const response = await http.post<HospitalNameChangeRequestItem>(
+        `/api/v1/platform/name-change-requests/${requestId}/approve`,
+        payload,
+      );
+      return response.data;
+    },
+    async rejectPlatformNameChangeRequest(
+      requestId: number,
+      payload: NameChangeDecisionRequest,
+    ): Promise<HospitalNameChangeRequestItem> {
+      const response = await http.post<HospitalNameChangeRequestItem>(
+        `/api/v1/platform/name-change-requests/${requestId}/reject`,
+        payload,
+      );
       return response.data;
     },
     async getPlatformDashboard(
@@ -680,6 +1355,16 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
+    async reactivatePlatformUser(
+      userId: number,
+      payload?: PlatformUserActionReasonRequest,
+    ): Promise<PlatformUserSummary> {
+      const response = await http.post<PlatformUserSummary>(
+        `/api/v1/platform/users/${userId}/reactivate`,
+        payload ?? {},
+      );
+      return response.data;
+    },
     async deactivatePlatformUser(userId: number): Promise<PlatformUserSummary> {
       const response = await http.post<PlatformUserSummary>(
         `/api/v1/platform/users/${userId}/deactivate`,
@@ -693,6 +1378,26 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.post<PlatformUserSummary>(
         `/api/v1/platform/users/${userId}/suspend`,
         payload ?? {},
+      );
+      return response.data;
+    },
+    async deprovisionPlatformUser(
+      userId: number,
+      payload: PlatformUserDeprovisionRequest,
+    ): Promise<PlatformUserSummary> {
+      const response = await http.post<PlatformUserSummary>(
+        `/api/v1/platform/users/${userId}/deprovision`,
+        payload,
+      );
+      return response.data;
+    },
+    async restorePlatformUser(
+      userId: number,
+      payload: PlatformUserRestoreRequest,
+    ): Promise<PlatformUserSummary> {
+      const response = await http.post<PlatformUserSummary>(
+        `/api/v1/platform/users/${userId}/restore`,
+        payload,
       );
       return response.data;
     },
@@ -780,19 +1485,31 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
+    async createNewPlatformHospitalAdminInvitation(
+      membershipId: number,
+    ): Promise<PlatformHospitalAdminInviteResponse> {
+      const response = await http.post<PlatformHospitalAdminInviteResponse>(
+        `/api/v1/platform/hospital-admins/memberships/${membershipId}/new-invitation`,
+      );
+      return response.data;
+    },
     async activatePlatformHospitalAdminMembership(
       membershipId: number,
+      payload?: PlatformUserActionReasonRequest,
     ): Promise<PlatformHospitalAdminMembershipItem> {
       const response = await http.post<PlatformHospitalAdminMembershipItem>(
         `/api/v1/platform/hospital-admins/memberships/${membershipId}/activate`,
+        payload ?? {},
       );
       return response.data;
     },
     async deactivatePlatformHospitalAdminMembership(
       membershipId: number,
+      payload?: PlatformUserActionReasonRequest,
     ): Promise<PlatformHospitalAdminMembershipItem> {
       const response = await http.post<PlatformHospitalAdminMembershipItem>(
         `/api/v1/platform/hospital-admins/memberships/${membershipId}/deactivate`,
+        payload ?? {},
       );
       return response.data;
     },

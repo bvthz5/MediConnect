@@ -126,9 +126,24 @@ def platform_world(
             """
             CREATE TABLE Specialization (
                 SpecializationID INTEGER PRIMARY KEY AUTOINCREMENT,
-                SpecializationName TEXT NOT NULL UNIQUE,
-                IsActive INTEGER NOT NULL DEFAULT 1
+                HospitalID INTEGER NULL,
+                SpecializationName TEXT NOT NULL,
+                NormalizedName TEXT NOT NULL,
+                Description TEXT NULL,
+                SourceType TEXT NOT NULL DEFAULT 'Global',
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                CreatedByUserID INTEGER NULL,
+                CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UpdatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
+            """,
+            """
+            CREATE UNIQUE INDEX UX_Specialization_Global_NormalizedName
+            ON Specialization (NormalizedName) WHERE HospitalID IS NULL
+            """,
+            """
+            CREATE UNIQUE INDEX UX_Specialization_HospitalLocal_NormalizedName
+            ON Specialization (HospitalID, NormalizedName) WHERE HospitalID IS NOT NULL
             """,
             """
             CREATE TABLE HospitalSpecialization (
@@ -604,7 +619,7 @@ def test_superadmin_governance_roles_reports_settings_health_and_lifecycle(
         json={"reason": "Routine compliance hold"},
     )
     assert susp_user.status_code == 200
-    assert susp_user.json()["account_status"] == "Disabled"
+    assert susp_user.json()["account_status"] == "Suspended"
 
     react_user = world.client.post("/api/v1/platform/users/10/activate", headers=hdr_super)
     assert react_user.status_code == 200

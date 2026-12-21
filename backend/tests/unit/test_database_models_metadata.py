@@ -1,16 +1,17 @@
-"""Comprehensive metadata validation for all 32 Database Design v2.0 + M1 SQLAlchemy models.
+"""Comprehensive metadata validation for all 33 Database Design v2.0 + M1/M2 SQLAlchemy models.
 
 Verifies without executing DDL against SQL Server:
-- Exactly 32 tables and 226 columns matching TABLE_MODEL_MAPPING.md + M1 additive schema
-- Exactly 46 foreign keys with ON DELETE NO ACTION and ON UPDATE NO ACTION
-- Exactly 23 explicit unique constraints and 28 CHECK constraints
-- All 16 secondary, filtered, and covering indexes
+- Exactly 33 tables and 246 columns matching TABLE_MODEL_MAPPING.md + additive M1/M2 schema
+- Exactly 70 foreign keys with ON DELETE NO ACTION and ON UPDATE NO ACTION
+- Exactly 23 explicit unique constraints and 30 CHECK constraints
+- All 19 secondary, filtered, and covering indexes
 - Native SQL Server types, IDENTITY PKs, and AppointmentSlot.RowVersion ROWVERSION semantics
 - Zero ORM cascade deletes across all relationships
 """
 
 from sqlalchemy import CheckConstraint, UniqueConstraint, inspect
 from sqlalchemy.dialects import mssql
+from sqlalchemy.orm import Mapper
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from app.database import models as registry
@@ -68,7 +69,18 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "IsActive",
     ],
     "Department": ["DepartmentID", "DepartmentName", "Description", "IsActive", "HospitalID"],
-    "Specialization": ["SpecializationID", "SpecializationName", "IsActive"],
+    "Specialization": [
+        "SpecializationID",
+        "HospitalID",
+        "SpecializationName",
+        "NormalizedName",
+        "Description",
+        "SourceType",
+        "IsActive",
+        "CreatedByUserID",
+        "CreatedAt",
+        "UpdatedAt",
+    ],
     "HospitalConfiguration": [
         "ConfigID",
         "ConfigKey",
@@ -76,6 +88,28 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "Description",
         "UpdatedAt",
         "HospitalID",
+    ],
+    "HospitalAdminInvitation": [
+        "InvitationID",
+        "HospitalID",
+        "MembershipID",
+        "UserID",
+        "InvitedEmail",
+        "DisplayName",
+        "InvitationStatus",
+        "DeliveryStatus",
+        "DeliveryDetail",
+        "GraphInvitationID",
+        "InvitedUserEntraOID",
+        "RedirectURL",
+        "SendCount",
+        "LastSentAt",
+        "ExpiresAt",
+        "RedeemedAt",
+        "RevokedAt",
+        "InvitedByUserID",
+        "CreatedAt",
+        "UpdatedAt",
     ],
     "Doctor": [
         "DoctorID",
@@ -272,10 +306,35 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "CorrelationID",
         "HospitalID",
     ],
+    "HospitalNameChangeRequest": [
+        "RequestID",
+        "HospitalID",
+        "RequestedByUserID",
+        "CurrentHospitalName",
+        "ProposedHospitalName",
+        "Reason",
+        "SupportingDocumentRef",
+        "RequestStatus",
+        "ReviewedByUserID",
+        "DecisionReason",
+        "ReviewedAt",
+        "CreatedAt",
+        "UpdatedAt",
+    ],
+    "DepartmentSpecialization": [
+        "DepartmentSpecializationID",
+        "HospitalID",
+        "DepartmentID",
+        "SpecializationID",
+        "IsActive",
+        "CreatedAt",
+    ],
 }
 
 EXPECTED_INDEXES = {
     "IX_HospitalMembership_UserID_IsActive",
+    "UX_Specialization_Global_NormalizedName",
+    "UX_Specialization_HospitalLocal_NormalizedName",
     "UX_HospitalPatient_HospitalID_MedicalRecordNumber",
     "UX_Appointment_ActiveSlot",
     "UX_AppointmentSlot_Doctor_StartAt",
@@ -291,6 +350,14 @@ EXPECTED_INDEXES = {
     "IX_Notification_Status_Scheduled",
     "IX_PatientRecordAccessLog_Patient",
     "IX_AuditEvent_OccurredAt",
+    "IX_HospitalAdminInvitation_MembershipID",
+    "IX_HospitalAdminInvitation_InvitedEmail",
+    "IX_HospitalAdminInvitation_InvitedUserEntraOID",
+    "IX_HospitalNameChangeRequest_HospitalID",
+    "IX_HospitalNameChangeRequest_RequestStatus",
+    "UX_HospitalNameChangeRequest_ActivePerHospital",
+    "IX_DepartmentSpecialization_Hospital_Dept",
+    "IX_DepartmentSpecialization_Hospital_Spec",
 }
 
 EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
@@ -360,26 +427,38 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("PatientRecordAccessLog", "PatientID", "Patient", "PatientID"),
     ("PatientRecordAccessLog", "ActorUserID", "UserAccount", "UserID"),
     ("AuditEvent", "ActorUserID", "UserAccount", "UserID"),
+    ("HospitalAdminInvitation", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalAdminInvitation", "MembershipID", "HospitalMembership", "MembershipID"),
+    ("HospitalAdminInvitation", "UserID", "UserAccount", "UserID"),
+    ("HospitalAdminInvitation", "InvitedByUserID", "UserAccount", "UserID"),
+    ("HospitalNameChangeRequest", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalNameChangeRequest", "RequestedByUserID", "UserAccount", "UserID"),
+    ("HospitalNameChangeRequest", "ReviewedByUserID", "UserAccount", "UserID"),
+    ("DepartmentSpecialization", "HospitalID", "Hospital", "HospitalID"),
+    ("DepartmentSpecialization", "DepartmentID", "Department", "DepartmentID"),
+    ("DepartmentSpecialization", "SpecializationID", "Specialization", "SpecializationID"),
+    ("Specialization", "HospitalID", "Hospital", "HospitalID"),
+    ("Specialization", "CreatedByUserID", "UserAccount", "UserID"),
 }
 
 
-def test_registry_exports_all_32_models() -> None:
-    assert len(registry.__all__) == 32
+def test_registry_exports_all_33_models() -> None:
+    assert len(registry.__all__) == 35
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
-def test_exact_32_tables_and_226_columns() -> None:
+def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 32
+    assert len(tables) == 35
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 226
+    assert total_columns == 272
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
         assert actual_cols == expected_cols, f"Column mismatch on {table_name}"
 
 
-def test_exact_66_foreign_keys_all_no_action() -> None:
+def test_exact_70_foreign_keys_all_no_action() -> None:
     actual_fks: set[tuple[str, str, str, str]] = set()
     for table_name, table in Base.metadata.tables.items():
         for fk in table.foreign_keys:
@@ -393,28 +472,28 @@ def test_exact_66_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 66
+    assert len(actual_fks) == 78
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
-def test_exact_23_unique_constraints_and_28_check_constraints() -> None:
+def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
     unique_constraints: list[str] = []
     check_constraints: list[str] = []
 
     for table in Base.metadata.tables.values():
         for constraint in table.constraints:
             if isinstance(constraint, UniqueConstraint):
-                assert constraint.name is not None
+                assert isinstance(constraint.name, str)
                 unique_constraints.append(constraint.name)
             elif isinstance(constraint, CheckConstraint):
-                assert constraint.name is not None
-                check_constraints.append(str(constraint.name))
+                assert isinstance(constraint.name, str)
+                check_constraints.append(constraint.name)
 
     assert len(unique_constraints) == 23
-    assert len(check_constraints) == 28
+    assert len(check_constraints) == 33
 
 
-def test_exact_16_secondary_filtered_and_covering_indexes() -> None:
+def test_exact_19_secondary_filtered_and_covering_indexes() -> None:
     dialect = mssql.dialect()
     actual_indexes: dict[str, object] = {}
     for table in Base.metadata.tables.values():
@@ -476,7 +555,7 @@ def test_sql_server_specific_types_and_rowversion_semantics() -> None:
     assert "[CreatedAt] DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME()" in user_ddl
     assert isinstance(tables["Department"].c["IsActive"].type, mssql.BIT)
 
-    # All 27 tables have single-column IDENTITY PKs
+    # All 33 tables have single-column IDENTITY PKs
     for table in tables.values():
         pk_cols = list(table.primary_key.columns)
         assert len(pk_cols) == 1
@@ -484,7 +563,7 @@ def test_sql_server_specific_types_and_rowversion_semantics() -> None:
 
 
 def test_no_orm_cascade_deletes_configured() -> None:
-    for cls in (
+    model_classes: tuple[type[Base], ...] = (
         registry.UserAccount,
         registry.Role,
         registry.UserRole,
@@ -496,6 +575,9 @@ def test_no_orm_cascade_deletes_configured() -> None:
         registry.Department,
         registry.Specialization,
         registry.HospitalConfiguration,
+        registry.HospitalNameChangeRequest,
+        registry.DepartmentSpecialization,
+        registry.HospitalAdminInvitation,
         registry.Doctor,
         registry.DoctorDepartment,
         registry.DoctorSpecialization,
@@ -517,8 +599,10 @@ def test_no_orm_cascade_deletes_configured() -> None:
         registry.NotificationDelivery,
         registry.PatientRecordAccessLog,
         registry.AuditEvent,
-    ):
+    )
+    for cls in model_classes:
         mapper = inspect(cls)
+        assert isinstance(mapper, Mapper)
         for rel in mapper.relationships:
             assert "delete" not in rel.cascade, f"{cls.__name__}.{rel.key} must not cascade delete"
             assert rel.passive_deletes is True

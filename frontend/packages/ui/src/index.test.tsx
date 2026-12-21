@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { useEffect, useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   HospitalSelector,
@@ -152,5 +153,50 @@ describe("@mediconnect/ui", () => {
 
     expect(screen.getByTestId("auth-count")).toHaveTextContent("0");
     expect(screen.getByTestId("selected-id")).toHaveTextContent("none");
+  });
+
+  it("syncs onActiveHospitalChange before child useEffect API calls execute", () => {
+    const principal: TenantPrincipal = {
+      roles: ["HospitalAdmin"],
+      hospital_memberships: [
+        {
+          hospital_id: 42,
+          hospital_code: "APOLLO_BLR",
+          hospital_name: "Apollo Medical Centre",
+          hospital_status: "Active",
+          role: "HospitalAdmin",
+          is_active: true,
+        },
+      ],
+    };
+    const activeRef: { current: number | null } = { current: null };
+    const capturedOnChildMount: Array<number | null> = [];
+
+    function ChildFetcher() {
+      const { selectedHospitalId } = useTenantContext();
+      const firedRef = useRef(false);
+      useEffect(() => {
+        if (selectedHospitalId !== null && !firedRef.current) {
+          firedRef.current = true;
+          capturedOnChildMount.push(activeRef.current);
+        }
+      }, [selectedHospitalId]);
+      return <span data-testid="child-hid">{selectedHospitalId ?? "none"}</span>;
+    }
+
+    render(
+      <TenantProvider
+        principal={principal}
+        allowedRoles={["HospitalAdmin"]}
+        onActiveHospitalChange={(id) => {
+          activeRef.current = id;
+        }}
+      >
+        <ChildFetcher />
+      </TenantProvider>,
+    );
+
+    expect(screen.getByTestId("child-hid")).toHaveTextContent("42");
+    expect(capturedOnChildMount).toEqual([42]);
   });
 });

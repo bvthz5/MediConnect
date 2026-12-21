@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -46,7 +47,7 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
     }
   }, [isMsalAuthenticated]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     registerDoctorHospitalIdProvider?.(() => activeHospitalIdRef.current);
     return () => {
       registerDoctorHospitalIdProvider?.(null);
@@ -54,7 +55,7 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     registerDoctorUnauthorizedHandler?.(() => {
       activeHospitalIdRef.current = null;
       setSessionExpired(true);

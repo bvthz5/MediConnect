@@ -1,7 +1,7 @@
 """SuperAdmin-only platform governance routes (/api/v1/platform/*)."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 from sqlalchemy.orm import Session
@@ -16,6 +16,7 @@ from app.modules.platform.clinical_router import router as clinical_router
 from app.modules.platform.schemas import (
     AuditLogListResponse,
     AuditOutcomeValue,
+    NameChangeDecisionRequest,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
     PlatformHospitalAdminInviteRequest,
@@ -28,6 +29,8 @@ from app.modules.platform.schemas import (
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
     PlatformLinkAdminIdentityRequest,
+    PlatformNameChangeRequestItem,
+    PlatformNameChangeRequestListResponse,
     PlatformNotificationsResponse,
     PlatformReportsResponse,
     PlatformRolesResponse,
@@ -38,8 +41,10 @@ from app.modules.platform.schemas import (
     PlatformSpecializationUpdateRequest,
     PlatformSystemHealthResponse,
     PlatformUserActionReasonRequest,
+    PlatformUserDeprovisionRequest,
     PlatformUserDetailResponse,
     PlatformUserListResponse,
+    PlatformUserRestoreRequest,
     PlatformUserRoleAssignRequest,
     PlatformUserSummary,
     RoleNameValue,
@@ -230,8 +235,33 @@ def activate_platform_user(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
 ) -> PlatformUserSummary:
-    return service.set_user_account_status(principal, user_id, "Active", correlation_id)
+    return service.set_user_account_status(
+        principal,
+        user_id,
+        "Active",
+        correlation_id,
+        reason=payload.reason if payload else None,
+    )
+
+
+@router.post("/users/{user_id}/reactivate", response_model=PlatformUserSummary)
+def reactivate_platform_user(
+    user_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
+) -> PlatformUserSummary:
+    return service.set_user_account_status(
+        principal,
+        user_id,
+        "Active",
+        correlation_id,
+        event_override="PlatformUserReactivated",
+        reason=payload.reason if payload else None,
+    )
 
 
 @router.post("/users/{user_id}/deactivate", response_model=PlatformUserSummary)
@@ -255,11 +285,33 @@ def suspend_platform_user(
     return service.set_user_account_status(
         principal,
         user_id,
-        "Disabled",
+        "Suspended",
         correlation_id,
         event_override="PlatformUserSuspended",
         reason=payload.reason if payload else None,
     )
+
+
+@router.post("/users/{user_id}/deprovision", response_model=PlatformUserSummary)
+def deprovision_platform_user(
+    user_id: int,
+    payload: PlatformUserDeprovisionRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.deprovision_user(principal, user_id, payload, correlation_id)
+
+
+@router.post("/users/{user_id}/restore", response_model=PlatformUserSummary)
+def restore_platform_user(
+    user_id: int,
+    payload: PlatformUserRestoreRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformUserSummary:
+    return service.restore_user(principal, user_id, payload, correlation_id)
 
 
 @router.post("/users/{user_id}/block", response_model=PlatformUserSummary)
@@ -273,7 +325,7 @@ def block_platform_user(
     return service.set_user_account_status(
         principal,
         user_id,
-        "Disabled",
+        "Suspended",
         correlation_id,
         event_override="PlatformUserBlocked",
         deactivate_memberships=True,
@@ -396,6 +448,20 @@ def resend_platform_hospital_admin_invitation(
 
 
 @router.post(
+    "/hospital-admins/memberships/{membership_id}/new-invitation",
+    response_model=PlatformHospitalAdminInviteResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_new_platform_hospital_admin_invitation(
+    membership_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformHospitalAdminInviteResponse:
+    return service.create_new_hospital_admin_invitation(principal, membership_id, correlation_id)
+
+
+@router.post(
     "/hospital-admins/memberships/{membership_id}/activate",
     response_model=PlatformHospitalAdminMembershipItem,
 )
@@ -404,9 +470,14 @@ def activate_platform_hospital_admin_membership(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
 ) -> PlatformHospitalAdminMembershipItem:
     return service.set_hospital_admin_membership_active(
-        principal, membership_id, True, correlation_id
+        principal,
+        membership_id,
+        True,
+        correlation_id,
+        reason=payload.reason if payload else None,
     )
 
 
@@ -419,9 +490,14 @@ def deactivate_platform_hospital_admin_membership(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformUserActionReasonRequest | None, Body()] = None,
 ) -> PlatformHospitalAdminMembershipItem:
     return service.set_hospital_admin_membership_active(
-        principal, membership_id, False, correlation_id
+        principal,
+        membership_id,
+        False,
+        correlation_id,
+        reason=payload.reason if payload else None,
     )
 
 
@@ -444,6 +520,7 @@ def list_platform_specializations(
     service: Annotated[PlatformService, Depends(get_platform_service)],
     search: Annotated[str | None, Query(max_length=100)] = None,
     is_active: Annotated[bool | None, Query()] = None,
+    source_type: Annotated[Literal["Global", "HospitalLocal"] | None, Query()] = "Global",
     sort_by: Annotated[str, Query(max_length=40)] = "specialization_name",
     sort_dir: Annotated[SortDirection, Query()] = "asc",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -453,6 +530,7 @@ def list_platform_specializations(
         principal,
         search=search,
         is_active=is_active,
+        source_type=source_type,
         sort_by=sort_by,
         sort_dir=sort_dir,
         page=page,
@@ -558,6 +636,73 @@ def get_platform_system_health(
     service: Annotated[PlatformService, Depends(get_platform_service)],
 ) -> PlatformSystemHealthResponse:
     return service.get_system_health(principal)
+
+
+@router.get("/name-change-requests", response_model=PlatformNameChangeRequestListResponse)
+def list_platform_name_change_requests(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    request_status: Annotated[str | None, Query(max_length=30)] = None,
+    hospital_id: Annotated[int | None, Query(ge=1)] = None,
+    search: Annotated[str | None, Query(max_length=100)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> PlatformNameChangeRequestListResponse:
+    return service.list_name_change_requests(
+        principal,
+        request_status=request_status,
+        hospital_id=hospital_id,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post(
+    "/name-change-requests/{request_id}/review",
+    response_model=PlatformNameChangeRequestItem,
+)
+def review_platform_name_change_request(
+    request_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformNameChangeRequestItem:
+    return service.mark_name_change_under_review(
+        principal, request_id, correlation_id=correlation_id
+    )
+
+
+@router.post(
+    "/name-change-requests/{request_id}/approve",
+    response_model=PlatformNameChangeRequestItem,
+)
+def approve_platform_name_change_request(
+    request_id: int,
+    payload: NameChangeDecisionRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformNameChangeRequestItem:
+    return service.approve_name_change_request(
+        principal, request_id, payload.decision_reason, correlation_id=correlation_id
+    )
+
+
+@router.post(
+    "/name-change-requests/{request_id}/reject",
+    response_model=PlatformNameChangeRequestItem,
+)
+def reject_platform_name_change_request(
+    request_id: int,
+    payload: NameChangeDecisionRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformNameChangeRequestItem:
+    return service.reject_name_change_request(
+        principal, request_id, payload.decision_reason, correlation_id=correlation_id
+    )
 
 
 router.include_router(clinical_router)

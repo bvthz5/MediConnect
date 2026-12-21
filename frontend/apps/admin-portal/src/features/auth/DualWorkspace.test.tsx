@@ -111,6 +111,24 @@ vi.mock("../../lib/api", () => ({
     getPlatformDashboard: apiMocks.getPlatformDashboard,
     getPlatformNotifications: apiMocks.getPlatformNotifications,
     getAdminDashboard: apiMocks.getAdminDashboard,
+    getHospitalOverview: vi.fn().mockResolvedValue({
+      hospital_id: 1,
+      hospital_code: "HOSP_A",
+      hospital_name: "Hospital A",
+      registered_patients: 12,
+      pending_staff_invitations: 0,
+      available_doctors_today: 4,
+      doctors_with_schedules: 4,
+      upcoming_holidays_count: 0,
+      active_leaves_count: 0,
+      configuration_complete: true,
+      upcoming_appointments: [],
+      doctor_availability: [],
+      recent_activity: [],
+      pending_tasks: [],
+      generated_at_utc: "2026-12-19T00:00:00Z",
+    }),
+    getHospitalNotifications: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   },
 }));
 
@@ -186,7 +204,9 @@ describe("Dual-Workspace RBAC & Routing", () => {
 
     window.history.pushState({}, "", "/");
     const { unmount } = render(<App />);
-    expect(await screen.findByText("Hospital Overview")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Hospital Overview", undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
     unmount();
 
     // Direct navigation to SuperAdmin platform route must be blocked

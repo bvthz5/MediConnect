@@ -267,6 +267,7 @@ export function FilterBar({
   hasActiveFilters?: boolean;
   onReset?: () => void;
 }) {
+  const searchInputId = useId();
   return (
     <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-slate-200/90 bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
       {onSearchChange !== undefined && (
@@ -276,6 +277,8 @@ export function FilterBar({
             className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
           />
           <input
+            id={searchInputId}
+            name="search"
             type="search"
             aria-label={searchLabel}
             value={searchValue ?? ""}
@@ -400,11 +403,13 @@ export function SegmentedTabs<T extends string>({
   activeTab,
   onChange,
   ariaLabel = "Section tabs",
+  accent = "indigo",
 }: {
   tabs: readonly TabOption<T>[];
   activeTab: T;
   onChange: (next: T) => void;
   ariaLabel?: string;
+  accent?: "indigo" | "teal";
 }) {
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const idx = tabs.findIndex((t) => t.id === activeTab);
@@ -419,6 +424,11 @@ export function SegmentedTabs<T extends string>({
       if (prev) onChange(prev.id);
     }
   };
+
+  const activeText = accent === "teal" ? "text-teal-800" : "text-indigo-700";
+  const activeRing = accent === "teal" ? "focus-visible:ring-teal-500" : "focus-visible:ring-indigo-500";
+  const activeCount = accent === "teal" ? "bg-teal-100 text-teal-900" : "bg-indigo-100 text-indigo-800";
+  const activeBar = accent === "teal" ? "bg-teal-700" : "bg-indigo-700";
 
   return (
     <div
@@ -436,9 +446,9 @@ export function SegmentedTabs<T extends string>({
             role="tab"
             aria-selected={selected}
             onClick={() => onChange(tab.id)}
-            className={`relative inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            className={`relative inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 ${activeRing} ${
               selected
-                ? "text-indigo-700"
+                ? activeText
                 : "text-slate-600 hover:bg-slate-100/70 hover:text-slate-900"
             }`}
           >
@@ -447,7 +457,7 @@ export function SegmentedTabs<T extends string>({
             {tab.count !== undefined && (
               <span
                 className={`rounded-full px-1.5 py-px text-[10px] tabular-nums ${
-                  selected ? "bg-indigo-100 text-indigo-800" : "bg-slate-100 text-slate-600"
+                  selected ? activeCount : "bg-slate-100 text-slate-600"
                 }`}
               >
                 {formatNumber(tab.count)}
@@ -456,7 +466,7 @@ export function SegmentedTabs<T extends string>({
             {selected && (
               <span
                 aria-hidden="true"
-                className="absolute bottom-0 left-0 right-0 h-0.5 bg-indigo-700"
+                className={`absolute bottom-0 left-0 right-0 h-0.5 ${activeBar}`}
               />
             )}
           </button>
@@ -594,6 +604,7 @@ export function ConfirmDialog({
   errorMessage,
   reasonLabel,
   reasonPlaceholder,
+  requireReason = false,
   onConfirm,
   onCancel,
 }: {
@@ -608,6 +619,7 @@ export function ConfirmDialog({
   errorMessage?: string | null;
   reasonLabel?: string;
   reasonPlaceholder?: string;
+  requireReason?: boolean;
   onConfirm: (reason?: string) => void;
   onCancel: () => void;
 }) {
@@ -686,6 +698,7 @@ export function ConfirmDialog({
             </label>
             <input
               id={reasonId}
+              name="confirmation_reason"
               type="text"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
@@ -716,7 +729,7 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            disabled={pending}
+            disabled={pending || (requireReason && reason.trim().length < 3)}
             onClick={() => onConfirm(reason.trim() || undefined)}
             className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:opacity-50 ${confirmBtnClass}`}
           >

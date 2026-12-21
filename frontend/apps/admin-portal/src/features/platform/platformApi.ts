@@ -37,8 +37,10 @@ import type {
   PlatformSpecializationUpdateRequest,
   PlatformSystemHealthResponse,
   PlatformUserActionReasonRequest,
+  PlatformUserDeprovisionRequest,
   PlatformUserDetailResponse,
   PlatformUserListResponse,
+  PlatformUserRestoreRequest,
   PlatformUserRoleAssignRequest,
   PlatformUserSummary,
   RoleName,
@@ -174,11 +176,32 @@ export function setPlatformUserActive(
     : adminApiClient.deactivatePlatformUser(userId);
 }
 
+export function reactivatePlatformUser(
+  userId: number,
+  payload?: PlatformUserActionReasonRequest,
+): Promise<PlatformUserSummary> {
+  return adminApiClient.reactivatePlatformUser(userId, payload);
+}
+
 export function suspendPlatformUser(
   userId: number,
   payload?: PlatformUserActionReasonRequest,
 ): Promise<PlatformUserSummary> {
   return adminApiClient.suspendPlatformUser(userId, payload);
+}
+
+export function deprovisionPlatformUser(
+  userId: number,
+  payload: PlatformUserDeprovisionRequest,
+): Promise<PlatformUserSummary> {
+  return adminApiClient.deprovisionPlatformUser(userId, payload);
+}
+
+export function restorePlatformUser(
+  userId: number,
+  payload: PlatformUserRestoreRequest,
+): Promise<PlatformUserSummary> {
+  return adminApiClient.restorePlatformUser(userId, payload);
 }
 
 export function blockPlatformUser(
@@ -240,13 +263,20 @@ export function resendPlatformHospitalAdminInvitation(
   return adminApiClient.resendPlatformHospitalAdminInvitation(membershipId);
 }
 
+export function createNewPlatformHospitalAdminInvitation(
+  membershipId: number,
+): Promise<PlatformHospitalAdminInviteResponse> {
+  return adminApiClient.createNewPlatformHospitalAdminInvitation(membershipId);
+}
+
 export function setPlatformHospitalAdminActive(
   membershipId: number,
   active: boolean,
+  payload?: PlatformUserActionReasonRequest,
 ): Promise<PlatformHospitalAdminMembershipItem> {
   return active
-    ? adminApiClient.activatePlatformHospitalAdminMembership(membershipId)
-    : adminApiClient.deactivatePlatformHospitalAdminMembership(membershipId);
+    ? adminApiClient.activatePlatformHospitalAdminMembership(membershipId, payload)
+    : adminApiClient.deactivatePlatformHospitalAdminMembership(membershipId, payload);
 }
 
 export function revokePlatformHospitalAdmin(

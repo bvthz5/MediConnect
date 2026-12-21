@@ -1,5 +1,7 @@
 import type {
   PlatformHospitalAdminMembershipItem,
+  PlatformInvitationDeliveryStatus,
+  PlatformInvitationLifecycleStage,
   PlatformUserSummary,
   RoleName,
 } from "@mediconnect/shared-types";
@@ -26,27 +28,25 @@ import {
 } from "./components/PlatformPrimitives";
 import { useToast } from "./components/ToastProvider";
 import {
-  assignPlatformUserRole,
-  blockPlatformUser,
+  createNewPlatformHospitalAdminInvitation,
+  deprovisionPlatformUser,
   extractPlatformError,
   fetchPlatformHospitalAdmins,
   fetchPlatformHospitals,
   fetchPlatformUserDetail,
   fetchPlatformUsers,
   invitePlatformHospitalAdmin,
-  linkPlatformHospitalAdminIdentity,
-  linkPlatformUserIdentity,
   platformKeys,
+  reactivatePlatformUser,
   resendPlatformHospitalAdminInvitation,
+  restorePlatformUser,
   revokePlatformHospitalAdmin,
-  revokePlatformUserRole,
   setPlatformHospitalAdminActive,
-  setPlatformUserActive,
   suspendPlatformUser,
 } from "./platformApi";
 
 type PeopleTab = "users" | "admins";
-type UserLifecycleAction = "activate" | "deactivate" | "suspend" | "block";
+type UserLifecycleAction = "reactivate" | "suspend" | "deprovision";
 
 const CANONICAL_ROLES: readonly RoleName[] = [
   "SuperAdmin",
@@ -54,6 +54,195 @@ const CANONICAL_ROLES: readonly RoleName[] = [
   "Doctor",
   "Patient",
 ];
+
+function deriveLifecycleStage(
+  item: PlatformHospitalAdminMembershipItem,
+): PlatformInvitationLifecycleStage {
+  if (item.lifecycle_stage) return item.lifecycle_stage;
+  if (item.identity_linked) {
+    if (item.account_status === "Deprovisioned") return "Deprovisioned";
+    if (item.account_status === "Suspended" || item.account_status === "Disabled") {
+      return "Suspended";
+    }
+    if (item.is_active && item.account_status === "Active") return "Membership Active";
+    return "Identity Verified";
+  }
+  if (item.invitation_status === "Revoked") return "Revoked";
+  if (item.invitation_status === "Expired") return "Expired";
+  if (item.delivery_status === "delivery_failed" || item.invitation_status === "Failed") {
+    return "Delivery Failed";
+  }
+  if (item.delivery_status === "invitation_redeemed") return "Invitation Redeemed";
+  if (item.delivery_status === "invitation_created") return "Invitation Sent";
+  if (item.delivery_status === "graph_request_accepted") return "Delivery Pending";
+  return "Created";
+}
+
+function lifecycleBadgeTone(
+  stage: PlatformInvitationLifecycleStage,
+): "success" | "warning" | "danger" | "info" | "indigo" | "neutral" {
+  switch (stage) {
+    case "Membership Active":
+      return "success";
+    case "Delivery Failed":
+    case "Revoked":
+    case "Deprovisioned":
+      return "danger";
+    case "Expired":
+    case "Created":
+    case "Suspended":
+      return "warning";
+    case "Invitation Sent":
+    case "Delivery Pending":
+      return "info";
+    case "Invitation Redeemed":
+    case "Identity Verified":
+      return "indigo";
+  }
+}
+
+function accountStatusTone(
+  status: string,
+): "success" | "warning" | "danger" | "info" | "indigo" | "neutral" {
+  switch (status) {
+    case "Active":
+      return "success";
+    case "Deprovisioned":
+      return "danger";
+    case "Suspended":
+    case "Disabled":
+    case "Pending":
+      return "warning";
+    default:
+      return "neutral";
+  }
+}
+
+function deliveryStatusLabel(status?: PlatformInvitationDeliveryStatus): string {
+  switch (status) {
+    case "membership_active":
+      return "Membership Active";
+    case "account_provisioned":
+      return "Identity Verified";
+    case "invitation_redeemed":
+      return "Invitation Redeemed";
+    case "invitation_created":
+      return "Submitted to Microsoft Entra";
+    case "graph_request_accepted":
+      return "Graph Request Accepted";
+    case "delivery_failed":
+      return "Submission Failed";
+    default:
+      return "Not Configured";
+  }
+}
+
+function deliveryStatusTone(
+  status?: PlatformInvitationDeliveryStatus,
+): "success" | "warning" | "danger" | "info" | "indigo" | "neutral" {
+  switch (status) {
+    case "membership_active":
+      return "success";
+    case "delivery_failed":
+      return "danger";
+    case "invitation_redeemed":
+    case "account_provisioned":
+      return "indigo";
+    case "invitation_created":
+    case "graph_request_accepted":
+      return "info";
+    default:
+      return "warning";
+  }
+}
+
+function maskEntraIdForDisplay(subjectId?: string | null): string {
+  if (!subjectId) return "Not yet assigned by Microsoft Entra";
+  const cleaned = subjectId.trim();
+  if (!cleaned || cleaned.startsWith("pending-invite:")) {
+    return "Not yet assigned by Microsoft Entra";
+  }
+  if (cleaned.length <= 14) return cleaned;
+  return `${cleaned.slice(0, 8)}-****-****-${cleaned.slice(-6)}`;
+}
+
+function getInvitationStatusBanner(item: PlatformHospitalAdminMembershipItem): {
+  tone: "success" | "warning" | "danger" | "info";
+  title: string;
+  body: string;
+} {
+  const stage = deriveLifecycleStage(item);
+  if (stage === "Membership Active") {
+    return {
+      tone: "success",
+      title: "HospitalAdmin membership active",
+      body: `Verified Microsoft Entra identity linked and active for ${item.hospital_name} (${item.hospital_code}).`,
+    };
+  }
+  if (stage === "Deprovisioned") {
+    return {
+      tone: "danger",
+      title: "Account soft-deprovisioned",
+      body: "Active login and hospital access have been removed while preserving identity, invitation, clinical, and audit history. Use Restore Account to explicitly reactivate eligible hospital memberships.",
+    };
+  }
+  if (stage === "Suspended") {
+    return {
+      tone: "warning",
+      title: "Account suspended",
+      body: "MediConnect authentication is blocked while preserving role and membership records. Use Reactivate Account after compliance review.",
+    };
+  }
+  if (stage === "Delivery Failed") {
+    return {
+      tone: "danger",
+      title: "Invitation submission failed",
+      body:
+        item.delivery_detail ||
+        "Microsoft Graph rejected the invitation submission. No invitation email was sent.",
+    };
+  }
+  if (stage === "Revoked") {
+    return {
+      tone: "danger",
+      title: "Invitation revoked",
+      body: "This invitation has been revoked. The recipient cannot redeem it or activate hospital access.",
+    };
+  }
+  if (stage === "Expired") {
+    return {
+      tone: "warning",
+      title: "Invitation expired",
+      body: "This invitation has passed its expiry window. Use Resend Invitation to submit a new invitation via Microsoft Entra ID.",
+    };
+  }
+  if (stage === "Identity Verified") {
+    return {
+      tone: "info",
+      title: "Identity verified; awaiting activation",
+      body: "The invitee's Microsoft Entra Object ID is verified, and the membership is currently inactive.",
+    };
+  }
+  if (stage === "Invitation Redeemed") {
+    return {
+      tone: "info",
+      title: "Invitation redeemed — waiting for MediConnect sign-in",
+      body: "Microsoft Entra indicates this guest invitation was redeemed. HospitalAdmin access will activate automatically once the user signs in to MediConnect with MFA.",
+    };
+  }
+  if (stage === "Invitation Sent" || stage === "Delivery Pending") {
+    return {
+      tone: "info",
+      title: "Invitation successfully submitted to Microsoft Entra — waiting for recipient redemption",
+      body: "Microsoft Graph accepted the B2B invitation request. Microsoft Entra dispatches the email; Graph submission alone does not guarantee recipient inbox placement (recipient should also check spam/junk folders). Access activates automatically only after Entra redemption and MFA sign-in.",
+    };
+  }
+  return {
+    tone: "warning",
+    title: "Invitation created locally only (email delivery not configured)",
+    body: "Microsoft Graph delivery is not configured in this environment, so no invitation email was dispatched.",
+  };
+}
 
 export function PlatformPeopleAccessPage() {
   const queryClient = useQueryClient();
@@ -85,9 +274,8 @@ export function PlatformPeopleAccessPage() {
   const [adminSortDir, setAdminSortDir] = useState<"asc" | "desc">("asc");
   const [adminPage, setAdminPage] = useState(1);
 
-  // Selected user detail drawer
+  // Selected user / invitation detail drawer
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
-  const [roleToAssign, setRoleToAssign] = useState<RoleName>("HospitalAdmin");
 
   // Invite HospitalAdmin modal
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -95,27 +283,17 @@ export function PlatformPeopleAccessPage() {
   const [inviteName, setInviteName] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
 
-  // Link Verified Entra Identity modal (works for user OR admin membership)
-  const [linkTarget, setLinkTarget] = useState<
-    | { kind: "membership"; item: PlatformHospitalAdminMembershipItem }
-    | { kind: "user"; user: PlatformUserSummary }
-    | null
-  >(null);
-  const [linkOidValue, setLinkOidValue] = useState("");
-
-  // Confirmation dialogs
+  // Confirmation dialogs & Restore Account modal
   const [userConfirm, setUserConfirm] = useState<{
     user: PlatformUserSummary;
     action: UserLifecycleAction;
   } | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<PlatformUserSummary | null>(null);
+  const [restoreReason, setRestoreReason] = useState("");
+  const [restoreMembershipIds, setRestoreMembershipIds] = useState<number[]>([]);
   const [adminConfirm, setAdminConfirm] = useState<{
     membership: PlatformHospitalAdminMembershipItem;
     action: "activate" | "deactivate" | "revoke";
-  } | null>(null);
-  const [roleRevokeConfirm, setRoleRevokeConfirm] = useState<{
-    userId: number;
-    displayName: string;
-    role: RoleName;
   } | null>(null);
 
   const switchTab = (next: PeopleTab) => {
@@ -127,9 +305,19 @@ export function PlatformPeopleAccessPage() {
 
   // Fetch hospitals list for filter dropdowns & invite modal
   const hospitalsQuery = useQuery({
-    queryKey: platformKeys.hospitals({ page: "1", page_size: "100", sort_by: "hospital_name", sort_dir: "asc" }),
+    queryKey: platformKeys.hospitals({
+      page: "1",
+      page_size: "100",
+      sort_by: "hospital_name",
+      sort_dir: "asc",
+    }),
     queryFn: () =>
-      fetchPlatformHospitals({ page: "1", page_size: "100", sort_by: "hospital_name", sort_dir: "asc" }),
+      fetchPlatformHospitals({
+        page: "1",
+        page_size: "100",
+        sort_by: "hospital_name",
+        sort_dir: "asc",
+      }),
   });
 
   // Users query
@@ -169,7 +357,7 @@ export function PlatformPeopleAccessPage() {
     enabled: activeTab === "admins",
   });
 
-  // User Detail Drawer query
+  // User / Invitation Detail Drawer query
   const detailQuery = useQuery({
     queryKey: platformKeys.userDetail(selectedUserId ?? 0),
     queryFn: () => fetchPlatformUserDetail(selectedUserId ?? 0),
@@ -201,8 +389,13 @@ export function PlatformPeopleAccessPage() {
       reason?: string;
     }) => {
       if (action === "suspend") return suspendPlatformUser(userId, { reason });
-      if (action === "block") return blockPlatformUser(userId, { reason });
-      return setPlatformUserActive(userId, action === "activate");
+      if (action === "deprovision") {
+        return deprovisionPlatformUser(userId, {
+          confirm: true,
+          reason: reason ?? "Administrative deprovisioning",
+        });
+      }
+      return reactivatePlatformUser(userId, { reason });
     },
     onSuccess: async (updated) => {
       await invalidatePeople(updated.user_id);
@@ -222,6 +415,62 @@ export function PlatformPeopleAccessPage() {
     },
   });
 
+  const restoreMutation = useMutation({
+    mutationFn: ({
+      userId,
+      reason,
+      membershipIds,
+    }: {
+      userId: number;
+      reason: string;
+      membershipIds: number[];
+    }) =>
+      restorePlatformUser(userId, {
+        reason,
+        membership_ids: membershipIds,
+      }),
+    onSuccess: async (updated) => {
+      await invalidatePeople(updated.user_id);
+      setRestoreTarget(null);
+      setRestoreReason("");
+      setRestoreMembershipIds([]);
+      pushToast({
+        tone: "success",
+        title: "Account restored",
+        description: `${updated.display_name} is now ${updated.account_status}. Only explicitly selected memberships were restored.`,
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Restore failed",
+        description: extractPlatformError(err, "Unable to restore account."),
+      });
+    },
+  });
+
+  const createNewInviteMutation = useMutation({
+    mutationFn: (membershipId: number) => createNewPlatformHospitalAdminInvitation(membershipId),
+    onSuccess: async (res) => {
+      await invalidatePeople(res.membership.user_id);
+      pushToast({
+        tone: res.email_delivery_status === "delivery_failed" ? "error" : "success",
+        title:
+          res.email_delivery_status === "delivery_failed"
+            ? "New invitation submission failed"
+            : "New invitation created",
+        description: `${res.membership.email}: ${res.email_delivery_note}`,
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Create new invitation failed",
+        description: extractPlatformError(err, "Unable to create new invitation."),
+      });
+    },
+  });
+
   const inviteMutation = useMutation({
     mutationFn: () =>
       invitePlatformHospitalAdmin({
@@ -230,60 +479,46 @@ export function PlatformPeopleAccessPage() {
         email: inviteEmail.trim(),
       }),
     onSuccess: async (res) => {
-      await invalidatePeople();
+      await invalidatePeople(res.membership.user_id);
       setInviteOpen(false);
       setInviteHospitalId("");
       setInviteName("");
       setInviteEmail("");
+      const failed = res.email_delivery_status === "delivery_failed";
+      const notConfigured = res.email_delivery_status === "not_configured";
       pushToast({
-        tone: res.email_delivery_status === "delivery_failed" ? "warning" : "success",
-        title:
-          res.email_delivery_status === "invitation_created"
-            ? "HospitalAdmin invitation created"
-            : "HospitalAdmin invitation recorded",
-        description: `${res.membership.display_name} (${res.invitation_status}) for ${res.membership.hospital_name}. ${res.email_delivery_note}`,
+        tone: failed ? "error" : notConfigured ? "warning" : "success",
+        title: failed
+          ? "Invitation submission failed"
+          : notConfigured
+            ? "Invitation saved locally (Graph not configured)"
+            : "Invitation submitted to Microsoft Entra",
+        description: `${res.membership.display_name} (${res.membership.hospital_name}): ${res.email_delivery_note}`,
       });
-    },
-  });
-
-  const linkMutation = useMutation({
-    mutationFn: async () => {
-      if (!linkTarget) throw new Error("No identity selected.");
-      if (linkTarget.kind === "membership") {
-        return linkPlatformHospitalAdminIdentity(linkTarget.item.membership_id, {
-          external_subject_id: linkOidValue.trim(),
-        });
-      }
-      return linkPlatformUserIdentity(linkTarget.user.user_id, {
-        external_subject_id: linkOidValue.trim(),
-      });
-    },
-    onSuccess: async () => {
-      const uid = linkTarget?.kind === "user" ? linkTarget.user.user_id : linkTarget?.item.user_id;
-      await invalidatePeople(uid);
-      setLinkTarget(null);
-      setLinkOidValue("");
-      pushToast({
-        tone: "success",
-        title: "Verified Entra identity linked",
-        description: "Immutable Entra Object ID bound and account activated.",
-      });
+      setSelectedUserId(res.membership.user_id);
     },
   });
 
   const resendMutation = useMutation({
     mutationFn: (membershipId: number) => resendPlatformHospitalAdminInvitation(membershipId),
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
+      await invalidatePeople(res.membership.user_id);
+      const failed = res.email_delivery_status === "delivery_failed";
+      const notConfigured = res.email_delivery_status === "not_configured";
       pushToast({
-        tone: "info",
-        title: "Invitation resend logged",
+        tone: failed ? "error" : notConfigured ? "warning" : "success",
+        title: failed
+          ? "Invitation submission failed"
+          : notConfigured
+            ? "Microsoft Graph not configured"
+            : "Invitation resubmitted to Microsoft Entra",
         description: `${res.membership.email}: ${res.email_delivery_note}`,
       });
     },
     onError: (err) => {
       pushToast({
         tone: "error",
-        title: "Resend failed",
+        title: "Resend rejected",
         description: extractPlatformError(err, "Unable to resend invitation."),
       });
     },
@@ -293,12 +528,18 @@ export function PlatformPeopleAccessPage() {
     mutationFn: ({
       membershipId,
       action,
+      reason,
     }: {
       membershipId: number;
       action: "activate" | "deactivate" | "revoke";
+      reason?: string;
     }) => {
       if (action === "revoke") return revokePlatformHospitalAdmin(membershipId);
-      return setPlatformHospitalAdminActive(membershipId, action === "activate");
+      return setPlatformHospitalAdminActive(
+        membershipId,
+        action === "activate",
+        reason ? { reason } : undefined,
+      );
     },
     onSuccess: async (updated) => {
       await invalidatePeople(updated.user_id);
@@ -306,7 +547,7 @@ export function PlatformPeopleAccessPage() {
       pushToast({
         tone: "success",
         title: "Membership updated",
-        description: `${updated.display_name} (${updated.hospital_code}) is now ${updated.is_active ? "Active" : "Inactive/Revoked"}.`,
+        description: `${updated.display_name} (${updated.hospital_code}) is now ${updated.is_active ? "Active" : updated.invitation_status}.`,
       });
     },
     onError: (err) => {
@@ -314,47 +555,6 @@ export function PlatformPeopleAccessPage() {
         tone: "error",
         title: "Membership update failed",
         description: extractPlatformError(err, "Unable to update membership."),
-      });
-    },
-  });
-
-  const assignRoleMutation = useMutation({
-    mutationFn: ({ userId, role }: { userId: number; role: RoleName }) =>
-      assignPlatformUserRole(userId, { role_name: role }),
-    onSuccess: async (updated) => {
-      await invalidatePeople(updated.user_id);
-      pushToast({
-        tone: "success",
-        title: "Role assigned",
-        description: `Updated roles for ${updated.display_name}.`,
-      });
-    },
-    onError: (err) => {
-      pushToast({
-        tone: "error",
-        title: "Role assignment rejected",
-        description: extractPlatformError(err, "Unable to assign role."),
-      });
-    },
-  });
-
-  const revokeRoleMutation = useMutation({
-    mutationFn: ({ userId, role }: { userId: number; role: RoleName }) =>
-      revokePlatformUserRole(userId, role),
-    onSuccess: async (updated) => {
-      await invalidatePeople(updated.user_id);
-      setRoleRevokeConfirm(null);
-      pushToast({
-        tone: "success",
-        title: "Role revoked",
-        description: `Updated roles for ${updated.display_name}.`,
-      });
-    },
-    onError: (err) => {
-      pushToast({
-        tone: "error",
-        title: "Role revocation blocked",
-        description: extractPlatformError(err, "Unable to revoke role."),
       });
     },
   });
@@ -379,19 +579,26 @@ export function PlatformPeopleAccessPage() {
 
   const hospitals = hospitalsQuery.data?.items ?? [];
   const hasUserFilters = Boolean(
-    userSearch.trim() || roleFilter || statusFilter || providerFilter || hospitalFilter || linkedFilter,
+    userSearch.trim() ||
+      roleFilter ||
+      statusFilter ||
+      providerFilter ||
+      hospitalFilter ||
+      linkedFilter,
   );
   const hasAdminFilters = Boolean(adminSearch.trim() || adminHospitalFilter || invitationFilter);
 
   const detail = detailQuery.data;
   const isSelfDetail = detail ? detail.user_id === principal?.user_id : false;
+  const primaryInvitation = detail?.memberships?.[0] ?? null;
+  const primaryBanner = primaryInvitation ? getInvitationStatusBanner(primaryInvitation) : null;
 
   return (
     <div className="space-y-5">
       <PageHeader
         eyebrow="Identity & Access Governance"
         title="People & Access"
-        description="Manage platform user identities, immutable Microsoft Entra ID bindings, HospitalAdmin onboarding, and account lifecycle controls."
+        description="Manage platform user identities, Microsoft Entra ID B2B HospitalAdmin onboarding, delivery diagnostics, and account lifecycle controls."
         actions={
           <>
             <button
@@ -489,6 +696,8 @@ export function PlatformPeopleAccessPage() {
               <option value="">All statuses</option>
               <option value="Active">Active</option>
               <option value="Pending">Pending</option>
+              <option value="Suspended">Suspended</option>
+              <option value="Deprovisioned">Deprovisioned</option>
               <option value="Disabled">Disabled</option>
             </select>
             <select
@@ -530,8 +739,8 @@ export function PlatformPeopleAccessPage() {
               className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
             >
               <option value="">All identity states</option>
-              <option value="true">Linked OID</option>
-              <option value="false">Pending Identity Link</option>
+              <option value="true">Verified Entra OID</option>
+              <option value="false">Awaiting Entra Redemption</option>
             </select>
           </FilterBar>
 
@@ -619,13 +828,13 @@ export function PlatformPeopleAccessPage() {
                             {u.identity_linked ? (
                               <p
                                 className="mt-0.5 max-w-[190px] truncate font-mono text-[11px] text-slate-500"
-                                title={u.external_subject_id}
+                                title={maskEntraIdForDisplay(u.external_subject_id)}
                               >
-                                {u.external_subject_id || "Verified OID"}
+                                {maskEntraIdForDisplay(u.external_subject_id)}
                               </p>
                             ) : (
                               <SemanticBadge tone="warning" className="mt-0.5">
-                                Pending Entra Link
+                                Awaiting Entra Redemption
                               </SemanticBadge>
                             )}
                           </td>
@@ -649,7 +858,9 @@ export function PlatformPeopleAccessPage() {
                             )}
                           </td>
                           <td className="px-4 py-3">
-                            <SemanticBadge>{u.account_status}</SemanticBadge>
+                            <SemanticBadge tone={accountStatusTone(u.account_status)}>
+                              {u.account_status}
+                            </SemanticBadge>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-xs tabular-nums text-slate-500">
                             {formatDateTime(u.created_at)}
@@ -663,58 +874,56 @@ export function PlatformPeopleAccessPage() {
                               >
                                 Inspect
                               </button>
-                              {!u.identity_linked && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    linkMutation.reset();
-                                    setLinkOidValue("");
-                                    setLinkTarget({ kind: "user", user: u });
-                                  }}
-                                  className="rounded-md px-2 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50"
-                                >
-                                  Link ID
-                                </button>
-                              )}
-                              {!isSelf &&
-                                (u.is_active ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setUserConfirm({ user: u, action: "suspend" })
-                                      }
-                                      className="rounded-md px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
-                                    >
-                                      Suspend
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setUserConfirm({ user: u, action: "block" })
-                                      }
-                                      className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
-                                    >
-                                      Block
-                                    </button>
-                                  </>
-                                ) : (
+                              {!isSelf && u.identity_linked && u.account_status === "Active" && (
+                                <>
                                   <button
                                     type="button"
-                                    disabled={!u.identity_linked}
-                                    onClick={() =>
-                                      setUserConfirm({ user: u, action: "activate" })
-                                    }
-                                    title={
-                                      !u.identity_linked
-                                        ? "Link a verified Entra Object ID before activating"
-                                        : undefined
-                                    }
-                                    className="rounded-md px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40"
+                                    onClick={() => setUserConfirm({ user: u, action: "suspend" })}
+                                    className="rounded-md px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
                                   >
-                                    Activate
+                                    Suspend
                                   </button>
-                                ))}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setUserConfirm({ user: u, action: "deprovision" })
+                                    }
+                                    className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                                  >
+                                    Deprovision
+                                  </button>
+                                </>
+                              )}
+                              {!isSelf &&
+                                u.identity_linked &&
+                                (u.account_status === "Suspended" ||
+                                  u.account_status === "Disabled") && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setUserConfirm({ user: u, action: "reactivate" })
+                                    }
+                                    className="rounded-md px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                                  >
+                                    Reactivate
+                                  </button>
+                                )}
+                              {!isSelf &&
+                                u.identity_linked &&
+                                u.account_status === "Deprovisioned" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedUserId(u.user_id);
+                                      setRestoreReason("");
+                                      setRestoreMembershipIds([]);
+                                      setRestoreTarget(u);
+                                    }}
+                                    className="rounded-md px-2 py-1 text-xs font-semibold text-teal-700 hover:bg-teal-50"
+                                  >
+                                    Restore
+                                  </button>
+                                )}
                             </div>
                           </td>
                         </tr>
@@ -780,8 +989,8 @@ export function PlatformPeopleAccessPage() {
               className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
             >
               <option value="">All onboarding states</option>
-              <option value="Active">Active</option>
-              <option value="PendingInvitation">Pending Invitation</option>
+              <option value="Active">Membership Active</option>
+              <option value="PendingInvitation">Pending / Failed Invitation</option>
               <option value="Suspended">Suspended / Revoked</option>
             </select>
           </FilterBar>
@@ -839,10 +1048,10 @@ export function PlatformPeopleAccessPage() {
                         />
                       </th>
                       <th className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Identity Linkage
+                        Lifecycle Stage
                       </th>
                       <th className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Onboarding Status
+                        Graph Delivery
                       </th>
                       <th className="px-4 py-3 text-right text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                         Actions
@@ -850,126 +1059,141 @@ export function PlatformPeopleAccessPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {adminsQuery.data.items.map((m) => (
-                      <tr key={m.membership_id} className="transition-colors hover:bg-slate-50/70">
-                        <td className="px-4 py-3">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedUserId(m.user_id)}
-                            className="text-left font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
-                          >
-                            {m.display_name}
-                          </button>
-                          <p className="mt-0.5 text-xs text-slate-500">{m.email}</p>
-                        </td>
-                        <td className="px-4 py-3">
-                          <Link
-                            to={`/platform/hospitals/${m.hospital_id}`}
-                            className="font-medium text-slate-900 hover:text-indigo-700 hover:underline"
-                          >
-                            {m.hospital_name}
-                          </Link>
-                          <p className="font-mono text-[11px] text-slate-500">{m.hospital_code}</p>
-                        </td>
-                        <td className="px-4 py-3">
-                          <SemanticBadge tone={m.identity_linked ? "success" : "warning"}>
-                            {m.identity_linked ? "Entra OID Linked" : "Pending Link"}
-                          </SemanticBadge>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <SemanticBadge>
-                              {m.invitation_status === "PendingInvitation"
-                                ? "Pending Invitation"
-                                : m.invitation_status}
-                            </SemanticBadge>
-                            {m.delivery_status && (
-                              <SemanticBadge
-                                tone={
-                                  m.delivery_status === "membership_active"
-                                    ? "success"
-                                    : m.delivery_status === "delivery_failed"
-                                      ? "danger"
-                                      : m.delivery_status === "not_configured"
-                                        ? "neutral"
-                                        : "info"
-                                }
-                              >
-                                {m.delivery_status === "invitation_created"
-                                  ? "Invitation Created (Graph)"
-                                  : m.delivery_status === "membership_active"
-                                    ? "Membership Active"
-                                    : m.delivery_status === "delivery_failed"
-                                      ? "Delivery Failed"
-                                      : m.delivery_status === "invitation_redeemed"
-                                        ? "Redeemed"
-                                        : m.delivery_status === "account_provisioned"
-                                          ? "Account Provisioned"
-                                          : m.delivery_status === "graph_request_accepted"
-                                            ? "Request Accepted"
-                                            : "Not Configured"}
-                              </SemanticBadge>
-                            )}
-                          </div>
-                          {m.delivery_detail && (
-                            <p className="mt-1 max-w-xs truncate text-[11px] text-slate-500" title={m.delivery_detail}>
-                              {m.delivery_detail}
+                    {adminsQuery.data.items.map((m) => {
+                      const stage = deriveLifecycleStage(m);
+                      const invRecordStatus = m.invitation_record_status ?? null;
+                      const isUnredeemedPending =
+                        !m.identity_linked &&
+                        invRecordStatus !== "Revoked" &&
+                        invRecordStatus !== "Expired" &&
+                        m.invitation_status !== "Revoked" &&
+                        m.invitation_status !== "Expired";
+                      const isUnredeemedRevokedOrExpired =
+                        !m.identity_linked &&
+                        (invRecordStatus === "Revoked" ||
+                          invRecordStatus === "Expired" ||
+                          m.invitation_status === "Revoked" ||
+                          m.invitation_status === "Expired");
+                      const canManageMembership =
+                        m.identity_linked && m.account_status === "Active";
+                      return (
+                        <tr key={m.membership_id} className="transition-colors hover:bg-slate-50/70">
+                          <td className="px-4 py-3">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedUserId(m.user_id)}
+                              className="text-left font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
+                            >
+                              {m.display_name}
+                            </button>
+                            <p className="mt-0.5 text-xs text-slate-500">{m.email}</p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <Link
+                              to={`/platform/hospitals/${m.hospital_id}`}
+                              className="font-medium text-slate-900 hover:text-indigo-700 hover:underline"
+                            >
+                              {m.hospital_name}
+                            </Link>
+                            <p className="font-mono text-[11px] text-slate-500">
+                              {m.hospital_code} · HospitalAdmin
                             </p>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {!m.identity_linked && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    linkMutation.reset();
-                                    setLinkOidValue("");
-                                    setLinkTarget({ kind: "membership", item: m });
-                                  }}
-                                  className="rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
-                                >
-                                  Link Entra ID
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => resendMutation.mutate(m.membership_id)}
-                                  className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                                >
-                                  Resend
-                                </button>
-                              </>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <SemanticBadge tone={lifecycleBadgeTone(stage)}>
+                                {stage}
+                              </SemanticBadge>
+                              <SemanticBadge tone={accountStatusTone(m.account_status)} showDot={false}>
+                                Account: {m.account_status}
+                              </SemanticBadge>
+                            </div>
+                            {m.invited_user_entra_oid_masked && (
+                              <p className="mt-1 font-mono text-[10px] text-slate-500">
+                                Entra OID: {m.invited_user_entra_oid_masked}
+                              </p>
                             )}
-                            {m.identity_linked && (
+                          </td>
+                          <td className="px-4 py-3">
+                            <SemanticBadge tone={deliveryStatusTone(m.delivery_status)}>
+                              {deliveryStatusLabel(m.delivery_status)}
+                            </SemanticBadge>
+                            {m.delivery_detail && (
+                              <p
+                                className={`mt-1 max-w-xs truncate text-[11px] ${
+                                  m.delivery_status === "delivery_failed"
+                                    ? "font-medium text-rose-700"
+                                    : "text-slate-500"
+                                }`}
+                                title={m.delivery_detail}
+                              >
+                                {m.delivery_detail}
+                              </p>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setAdminConfirm({
-                                    membership: m,
-                                    action: m.is_active ? "deactivate" : "activate",
-                                  })
-                                }
-                                className="rounded-md px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
+                                onClick={() => setSelectedUserId(m.user_id)}
+                                className="rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
                               >
-                                {m.is_active ? "Suspend" : "Activate"}
+                                Inspect
                               </button>
-                            )}
-                            {(m.is_active || !m.identity_linked) && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setAdminConfirm({ membership: m, action: "revoke" })
-                                }
-                                className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
-                              >
-                                Revoke
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              {isUnredeemedPending && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={resendMutation.isPending}
+                                    onClick={() => resendMutation.mutate(m.membership_id)}
+                                    className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45"
+                                  >
+                                    Resend
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setAdminConfirm({ membership: m, action: "revoke" })
+                                    }
+                                    className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                                  >
+                                    Revoke Invitation
+                                  </button>
+                                </>
+                              )}
+                              {isUnredeemedRevokedOrExpired && (
+                                <button
+                                  type="button"
+                                  disabled={createNewInviteMutation.isPending}
+                                  onClick={() => createNewInviteMutation.mutate(m.membership_id)}
+                                  className="rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-45"
+                                >
+                                  Create New Invitation
+                                </button>
+                              )}
+                              {canManageMembership && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAdminConfirm({
+                                      membership: m,
+                                      action: m.is_active ? "deactivate" : "activate",
+                                    })
+                                  }
+                                  className={`rounded-md px-2 py-1 text-xs font-medium ${
+                                    m.is_active
+                                      ? "text-amber-700 hover:bg-amber-50"
+                                      : "text-emerald-700 hover:bg-emerald-50"
+                                  }`}
+                                >
+                                  {m.is_active ? "Remove Hospital Access" : "Activate Membership"}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -985,12 +1209,18 @@ export function PlatformPeopleAccessPage() {
         </div>
       )}
 
-      {/* User Profile & Identity Inspector Drawer */}
+      {/* User & Invitation Details Drawer */}
       <DetailDrawer
         open={selectedUserId !== null}
         title={detail?.display_name ?? `User #${selectedUserId}`}
         subtitle={detail?.email || undefined}
-        badge={detail ? <SemanticBadge>{detail.account_status}</SemanticBadge> : undefined}
+        badge={
+          detail ? (
+            <SemanticBadge tone={accountStatusTone(detail.account_status)}>
+              Account: {detail.account_status}
+            </SemanticBadge>
+          ) : undefined
+        }
         onClose={() => setSelectedUserId(null)}
         width="xl"
       >
@@ -1003,69 +1233,108 @@ export function PlatformPeopleAccessPage() {
             onRetry={() => void detailQuery.refetch()}
           />
         ) : detail ? (
-          <div className="space-y-6">
-            {/* Identity Linkage Card */}
+          <div className="space-y-5">
+            {/* Verified Status Banner for HospitalAdmin Invitation / Account */}
+            {primaryBanner && (
+              <div
+                role="status"
+                className={`rounded-lg border px-4 py-3 text-xs ${
+                  primaryBanner.tone === "danger"
+                    ? "border-rose-200 bg-rose-50 text-rose-900"
+                    : primaryBanner.tone === "warning"
+                      ? "border-amber-200 bg-amber-50 text-amber-950"
+                      : primaryBanner.tone === "success"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-950"
+                        : "border-sky-200 bg-sky-50 text-sky-950"
+                }`}
+              >
+                <p className="font-semibold">{primaryBanner.title}</p>
+                <p className="mt-1 leading-relaxed">{primaryBanner.body}</p>
+              </div>
+            )}
+
+            {/* SECTION 1: Independent Lifecycle Summary (Account, Identity, Invitation, Membership) */}
             <section className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-                  Identity Provider Linkage
+                  Identity &amp; Invitation
                 </h4>
                 <SemanticBadge tone={detail.identity_linked ? "success" : "warning"}>
-                  {detail.identity_linked ? "Verified Immutable ID" : "Pending Identity Link"}
+                  {detail.identity_linked ? "Verified Entra Identity" : "Awaiting Entra Verification"}
                 </SemanticBadge>
               </div>
               <dl className="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
                 <div>
-                  <dt className="text-slate-500">Provider</dt>
+                  <dt className="text-slate-500">Account Status</dt>
+                  <dd className="mt-1">
+                    <SemanticBadge tone={accountStatusTone(detail.account_status)}>
+                      {detail.account_status}
+                    </SemanticBadge>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Entra Identity Status</dt>
                   <dd className="mt-0.5 font-semibold text-slate-900">
-                    {detail.identity_provider}
+                    {detail.identity_linked ? "Verified (Immutable OID Linked)" : "Pending Verification"}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">External Subject ID (oid / sub)</dt>
+                  <dt className="text-slate-500">Latest Invitation Status</dt>
+                  <dd className="mt-0.5 font-semibold text-slate-900">
+                    {primaryInvitation?.invitation_record_status ??
+                      (primaryInvitation ? primaryInvitation.invitation_status : "No invitation record")}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Hospital Membership Status</dt>
+                  <dd className="mt-0.5 font-semibold text-slate-900">
+                    {primaryInvitation
+                      ? primaryInvitation.membership_status ??
+                        (primaryInvitation.is_active ? "Active" : "Inactive")
+                      : (detail.all_memberships ?? []).some((m) => m.is_active)
+                        ? "Active"
+                        : "None / Inactive"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Recipient</dt>
+                  <dd className="mt-0.5 font-semibold text-slate-900">{detail.display_name}</dd>
+                  <dd className="text-[11px] text-slate-600">{detail.email || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Identity Provider</dt>
+                  <dd className="mt-0.5 font-semibold text-slate-900">
+                    {detail.identity_provider === "EntraID"
+                      ? "Microsoft Entra ID (Workforce / B2B)"
+                      : detail.identity_provider}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Entra Guest Object ID (Masked)</dt>
                   <dd className="mt-0.5 break-all font-mono text-[11px] text-slate-800">
-                    {detail.external_subject_id || "—"}
+                    {primaryInvitation?.invited_user_entra_oid_masked ??
+                      maskEntraIdForDisplay(detail.external_subject_id)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">Account Created</dt>
+                  <dt className="text-slate-500">Created</dt>
                   <dd className="mt-0.5 tabular-nums text-slate-800">
                     {formatDateTime(detail.created_at)}
                   </dd>
                 </div>
-                <div>
-                  <dt className="text-slate-500">Last Audited Activity</dt>
-                  <dd className="mt-0.5 tabular-nums text-slate-800">
-                    {detail.last_activity_at
-                      ? formatDateTime(detail.last_activity_at)
-                      : "No recorded activity"}
-                  </dd>
-                </div>
               </dl>
-              {!detail.last_sign_in_supported && (
-                <p className="mt-2.5 text-[11px] text-slate-500">
-                  Note: Microsoft Entra interactive sign-in timestamps are not persisted in{" "}
-                  <code className="rounded bg-slate-200/70 px-1">UserAccount</code>; activity above
-                  reflects audited API actions.
+
+              {!detail.identity_linked && (
+                <p className="mt-3 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+                  Identity linking is automatic and immutable: MediConnect binds the Entra Object ID
+                  returned by Microsoft Graph only after the invitee redeems the B2B invitation and
+                  authenticates with verified MFA. Manual Object ID entry is disabled.
                 </p>
               )}
-              <div className="mt-3 flex flex-wrap gap-2">
-                {!detail.identity_linked && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      linkMutation.reset();
-                      setLinkOidValue("");
-                      setLinkTarget({ kind: "user", user: detail });
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800"
-                  >
-                    <AdminIcon name="link" className="h-3.5 w-3.5" />
-                    Link Verified Entra ID
-                  </button>
-                )}
-                {!isSelfDetail &&
-                  (detail.is_active ? (
+
+              {!isSelfDetail && detail.identity_linked && (
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-200/80 pt-3">
+                  {detail.account_status === "Active" && (
                     <>
                       <button
                         type="button"
@@ -1076,138 +1345,312 @@ export function PlatformPeopleAccessPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setUserConfirm({ user: detail, action: "block" })}
+                        onClick={() => setUserConfirm({ user: detail, action: "deprovision" })}
                         className="rounded-md bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
                       >
-                        Block Login &amp; Revoke Sessions
+                        Deprovision User
                       </button>
                     </>
-                  ) : (
+                  )}
+                  {(detail.account_status === "Suspended" ||
+                    detail.account_status === "Disabled") && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setUserConfirm({ user: detail, action: "reactivate" })}
+                        className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                      >
+                        Reactivate Account
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUserConfirm({ user: detail, action: "deprovision" })}
+                        className="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                      >
+                        Deprovision User
+                      </button>
+                    </>
+                  )}
+                  {detail.account_status === "Deprovisioned" && (
                     <button
                       type="button"
-                      disabled={!detail.identity_linked}
-                      onClick={() => setUserConfirm({ user: detail, action: "activate" })}
-                      className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-45"
+                      onClick={() => {
+                        setRestoreReason("");
+                        setRestoreMembershipIds([]);
+                        setRestoreTarget(detail);
+                      }}
+                      className="rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
                     >
-                      Activate Account
+                      Restore Account
                     </button>
-                  ))}
-              </div>
-            </section>
-
-            {/* Assigned Roles & Authorized Role Governance */}
-            <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-                Assigned Canonical Roles
-              </h4>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {detail.roles.length === 0 ? (
-                  <p className="text-xs text-slate-500">No active roles assigned.</p>
-                ) : (
-                  detail.roles.map((role) => (
-                    <span
-                      key={role}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800"
-                    >
-                      <span>{role}</span>
-                      {!isSelfDetail && (
-                        <button
-                          type="button"
-                          aria-label={`Revoke ${role} role`}
-                          onClick={() =>
-                            setRoleRevokeConfirm({
-                              userId: detail.user_id,
-                              displayName: detail.display_name,
-                              role: role as RoleName,
-                            })
-                          }
-                          className="rounded p-0.5 text-slate-400 hover:bg-rose-100 hover:text-rose-700"
-                        >
-                          <AdminIcon name="close" className="h-3 w-3" />
-                        </button>
-                      )}
-                    </span>
-                  ))
-                )}
-              </div>
-              {isSelfDetail ? (
-                <p className="mt-3 text-[11px] text-amber-800">
-                  Self-modification protection: you cannot grant or revoke roles on your own account.
-                </p>
-              ) : (
-                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                  <select
-                    aria-label="Role to assign"
-                    value={roleToAssign}
-                    onChange={(e) => setRoleToAssign(e.target.value as RoleName)}
-                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
-                  >
-                    {CANONICAL_ROLES.filter((r) => !detail.roles.includes(r)).map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={
-                      assignRoleMutation.isPending ||
-                      CANONICAL_ROLES.every((r) => detail.roles.includes(r))
-                    }
-                    onClick={() =>
-                      assignRoleMutation.mutate({ userId: detail.user_id, role: roleToAssign })
-                    }
-                    className="rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-45"
-                  >
-                    Assign Role
-                  </button>
+                  )}
                 </div>
               )}
             </section>
 
-            {/* Hospital Memberships (All Roles) */}
-            <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-                Hospital Memberships ({(detail.all_memberships ?? detail.memberships).length})
-              </h4>
-              {(detail.all_memberships ?? []).length === 0 && detail.memberships.length === 0 ? (
-                <p className="mt-2 text-xs text-slate-500">No hospital memberships assigned.</p>
-              ) : (
-                <ul className="mt-3 space-y-2">
-                  {(detail.all_memberships ?? []).map((m) => (
-                    <li
-                      key={m.membership_id}
-                      className="flex items-center justify-between gap-3 rounded-md border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs"
-                    >
-                      <div>
-                        <Link
-                          to={`/platform/hospitals/${m.hospital_id}`}
-                          onClick={() => setSelectedUserId(null)}
-                          className="font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
-                        >
-                          {m.hospital_name}
-                        </Link>
-                        <p className="text-[11px] text-slate-500">
-                          {m.hospital_code} · Role: {m.role_name}
-                        </p>
+            {/* SECTION 2: Delivery (Microsoft Graph B2B Invitations) */}
+            {detail.memberships.length > 0 && (
+              <section className="rounded-lg border border-slate-200 bg-white p-4">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  Delivery
+                </h4>
+                <div className="mt-3 space-y-4">
+                  {detail.memberships.map((inv) => {
+                    const invRecordStatus = inv.invitation_record_status ?? null;
+                    const isUnredeemedPending =
+                      !inv.identity_linked &&
+                      invRecordStatus !== "Revoked" &&
+                      invRecordStatus !== "Expired" &&
+                      inv.invitation_status !== "Revoked" &&
+                      inv.invitation_status !== "Expired";
+                    const isUnredeemedRevokedOrExpired =
+                      !inv.identity_linked &&
+                      (invRecordStatus === "Revoked" ||
+                        invRecordStatus === "Expired" ||
+                        inv.invitation_status === "Revoked" ||
+                        inv.invitation_status === "Expired");
+                    const canManageMembership =
+                      inv.identity_linked && detail.account_status === "Active";
+                    return (
+                      <div
+                        key={inv.membership_id}
+                        className="rounded-lg border border-slate-200/80 bg-slate-50/50 p-3.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900">
+                            {inv.hospital_name} ({inv.hospital_code})
+                          </span>
+                          <SemanticBadge tone={deliveryStatusTone(inv.delivery_status)}>
+                            {deliveryStatusLabel(inv.delivery_status)}
+                          </SemanticBadge>
+                        </div>
+
+                        <dl className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <dt className="text-slate-500">Invitation Record Status</dt>
+                            <dd className="mt-0.5 font-medium text-slate-900">
+                              {invRecordStatus ?? "No invitation record"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Email Delivery Status</dt>
+                            <dd className="mt-0.5 font-medium text-slate-900">
+                              {deliveryStatusLabel(inv.delivery_status)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Redemption Status</dt>
+                            <dd className="mt-0.5 font-medium text-slate-900">
+                              {inv.graph_redemption_status ?? "Not submitted to Graph"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Graph Invitation ID</dt>
+                            <dd className="mt-0.5 break-all font-mono text-[11px] text-slate-700">
+                              {inv.graph_invitation_id ?? "None (not created in Graph)"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Last Submitted / Attempts</dt>
+                            <dd className="mt-0.5 tabular-nums text-slate-800">
+                              {inv.last_sent_at
+                                ? `${formatDateTime(inv.last_sent_at)} (${inv.send_count ?? 0} sent)`
+                                : `Not yet submitted (${inv.send_count ?? 0} sent)`}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Hospital Membership Status</dt>
+                            <dd className="mt-0.5 font-medium text-slate-900">
+                              {inv.is_active ? "Active" : "Inactive"}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        {inv.delivery_status === "delivery_failed" && (
+                          <div className="mt-3 rounded-md border border-rose-200 bg-rose-50/80 p-3 text-[11px] text-rose-900">
+                            <p className="font-semibold">Failure Reason</p>
+                            <p className="mt-0.5">
+                              {inv.delivery_detail || "Microsoft Graph rejected the invitation."}
+                            </p>
+                            {inv.failure_guidance && (
+                              <>
+                                <p className="mt-2 font-semibold text-rose-950">
+                                  Recovery Guidance
+                                </p>
+                                <p className="mt-0.5 leading-relaxed">{inv.failure_guidance}</p>
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        {inv.delivery_status === "not_configured" && inv.failure_guidance && (
+                          <div className="mt-3 rounded-md border border-amber-200 bg-amber-50/80 p-3 text-[11px] text-amber-950">
+                            <p className="font-semibold">Configuration Required</p>
+                            <p className="mt-0.5 leading-relaxed">{inv.failure_guidance}</p>
+                          </div>
+                        )}
+
+                        {(isUnredeemedPending ||
+                          isUnredeemedRevokedOrExpired ||
+                          canManageMembership) && (
+                          <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-200/70 pt-3">
+                            {isUnredeemedPending && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={resendMutation.isPending}
+                                  onClick={() => resendMutation.mutate(inv.membership_id)}
+                                  className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
+                                >
+                                  <AdminIcon name="refresh" className="h-3.5 w-3.5" />
+                                  {resendMutation.isPending
+                                    ? "Submitting to Entra..."
+                                    : "Resend Invitation"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAdminConfirm({ membership: inv, action: "revoke" })
+                                  }
+                                  className="rounded-md border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                                >
+                                  Revoke Invitation
+                                </button>
+                              </>
+                            )}
+                            {isUnredeemedRevokedOrExpired && (
+                              <button
+                                type="button"
+                                disabled={createNewInviteMutation.isPending}
+                                onClick={() => createNewInviteMutation.mutate(inv.membership_id)}
+                                className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
+                              >
+                                <AdminIcon name="plus" className="h-3.5 w-3.5" />
+                                Create New Invitation
+                              </button>
+                            )}
+                            {canManageMembership && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAdminConfirm({
+                                    membership: inv,
+                                    action: inv.is_active ? "deactivate" : "activate",
+                                  })
+                                }
+                                className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
+                                  inv.is_active
+                                    ? "border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                    : "bg-emerald-700 text-white hover:bg-emerald-800"
+                                }`}
+                              >
+                                {inv.is_active
+                                  ? "Remove Hospital Access"
+                                  : "Activate Hospital Membership"}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
-                      <SemanticBadge>{m.is_active ? "Active" : "Inactive"}</SemanticBadge>
-                    </li>
-                  ))}
-                </ul>
-              )}
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* SECTION 3: Assigned Access (Read-Only Canonical Roles & Hospital Memberships) */}
+            <section className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  Assigned Access
+                </h4>
+                <Link
+                  to="/platform/roles"
+                  onClick={() => setSelectedUserId(null)}
+                  className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                >
+                  Role Governance Policy
+                </Link>
+              </div>
+
+              <div className="mt-3">
+                <p className="text-[11px] font-medium text-slate-500">
+                  Assigned Canonical Roles (Read-Only)
+                </p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {detail.roles.length === 0 ? (
+                    <span className="text-xs text-slate-500">No active canonical roles.</span>
+                  ) : (
+                    detail.roles.map((role) => (
+                      <SemanticBadge
+                        key={role}
+                        tone={
+                          role === "SuperAdmin"
+                            ? "indigo"
+                            : role === "HospitalAdmin"
+                              ? "info"
+                              : "neutral"
+                        }
+                        showDot={false}
+                      >
+                        {role}
+                      </SemanticBadge>
+                    ))
+                  )}
+                </div>
+                <p className="mt-2 text-[11px] text-slate-500">
+                  HospitalAdmin invitations are fixed to the HospitalAdmin role. SuperAdmin access
+                  cannot be granted from People &amp; Access or ordinary role controls.
+                </p>
+              </div>
+
+              <div className="mt-4 border-t border-slate-100 pt-3">
+                <p className="text-[11px] font-medium text-slate-500">
+                  Hospital Memberships ({(detail.all_memberships ?? detail.memberships).length})
+                </p>
+                {(detail.all_memberships ?? []).length === 0 && detail.memberships.length === 0 ? (
+                  <p className="mt-2 text-xs text-slate-500">No hospital memberships assigned.</p>
+                ) : (
+                  <ul className="mt-2 space-y-2">
+                    {(detail.all_memberships ?? []).map((m) => (
+                      <li
+                        key={m.membership_id}
+                        className="flex items-center justify-between gap-3 rounded-md border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs"
+                      >
+                        <div>
+                          <Link
+                            to={`/platform/hospitals/${m.hospital_id}`}
+                            onClick={() => setSelectedUserId(null)}
+                            className="font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
+                          >
+                            {m.hospital_name}
+                          </Link>
+                          <p className="text-[11px] text-slate-500">
+                            {m.hospital_code} · Role: {m.role_name} (Fixed)
+                          </p>
+                        </div>
+                        <SemanticBadge tone={m.is_active ? "success" : "warning"}>
+                          {m.is_active ? "Membership Active" : "Inactive — Awaiting Verification"}
+                        </SemanticBadge>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </section>
 
-            {/* Audit History */}
+            {/* SECTION 4: Audit History */}
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-                Recent Audit History ({detail.audit_history.length})
+                Audit History ({detail.audit_history.length})
               </h4>
               {detail.audit_history.length === 0 ? (
-                <p className="mt-2 text-xs text-slate-500">No audit events recorded for this user.</p>
+                <p className="mt-2 text-xs text-slate-500">
+                  No audit events recorded for this user or invitation yet.
+                </p>
               ) : (
                 <ul className="mt-3 divide-y divide-slate-100">
-                  {detail.audit_history.slice(0, 10).map((ev) => (
+                  {detail.audit_history.slice(0, 15).map((ev) => (
                     <li key={ev.audit_event_id} className="py-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-slate-900">{ev.event_type}</span>
@@ -1229,7 +1672,7 @@ export function PlatformPeopleAccessPage() {
       <FormModal
         open={inviteOpen}
         title="Invite Hospital Administrator"
-        description="Sends a Microsoft Entra ID B2B invitation for HospitalAdmin access. Authentication is handled by Microsoft Entra ID."
+        description="Creates a Microsoft Entra ID B2B guest invitation fixed to the HospitalAdmin role for the selected hospital."
         errorMessage={
           inviteMutation.isError
             ? extractPlatformError(inviteMutation.error, "Unable to invite administrator.")
@@ -1258,20 +1701,24 @@ export function PlatformPeopleAccessPage() {
             />
           </div>
           <div>
-            <label htmlFor="people_inv_email" className="block text-xs font-semibold text-slate-700">
+            <label
+              htmlFor="people_inv_email"
+              className="block text-xs font-semibold text-slate-700"
+            >
               Email Address <span className="text-rose-600">*</span>
             </label>
             <input
               id="people_inv_email"
               type="email"
               required
-              placeholder="name@hospital.org or personal@outlook.com"
+              placeholder="name@hospital.org or personal@gmail.com"
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
             />
             <p className="mt-1 text-[11px] text-slate-500">
-              Personal and official email addresses are supported according to Microsoft Entra tenant policy.
+              Personal and official email addresses are supported according to Microsoft Entra
+              tenant external collaboration policy.
             </p>
           </div>
           <div>
@@ -1296,11 +1743,14 @@ export function PlatformPeopleAccessPage() {
           <div className="rounded-md border border-slate-200 bg-slate-50/80 p-3 text-xs text-slate-700">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-slate-800">Assigned Role (Fixed)</span>
-              <SemanticBadge tone="indigo">HospitalAdmin</SemanticBadge>
+              <SemanticBadge tone="indigo" showDot={false}>
+                HospitalAdmin
+              </SemanticBadge>
             </div>
             <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">
-              Authentication is handled by Microsoft Entra ID. MediConnect never generates or emails
-              passwords, and hospital access activates only after Entra identity verification.
+              Microsoft Graph dispatches the B2B invitation email through Microsoft Entra ID.
+              MediConnect never generates or emails passwords; HospitalAdmin access activates
+              automatically after Entra redemption and MFA sign-in.
             </p>
           </div>
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
@@ -1316,67 +1766,7 @@ export function PlatformPeopleAccessPage() {
               disabled={inviteMutation.isPending}
               className="rounded-md bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
             >
-              {inviteMutation.isPending ? "Recording..." : "Send Invitation"}
-            </button>
-          </div>
-        </form>
-      </FormModal>
-
-      {/* Link Verified Identity Modal */}
-      <FormModal
-        open={linkTarget !== null}
-        title="Link Verified Entra Identity"
-        description={
-          linkTarget
-            ? `Bind an immutable Microsoft Entra Object ID (oid) for ${
-                linkTarget.kind === "membership"
-                  ? `${linkTarget.item.display_name} (${linkTarget.item.email})`
-                  : `${linkTarget.user.display_name} (${linkTarget.user.email})`
-              }.`
-            : undefined
-        }
-        errorMessage={
-          linkMutation.isError
-            ? extractPlatformError(linkMutation.error, "Unable to link Entra Object ID.")
-            : null
-        }
-        onClose={() => setLinkTarget(null)}
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            linkMutation.mutate();
-          }}
-          className="space-y-4"
-        >
-          <div>
-            <label htmlFor="people_link_oid" className="block text-xs font-semibold text-slate-700">
-              Immutable Entra Object ID (oid) <span className="text-rose-600">*</span>
-            </label>
-            <input
-              id="people_link_oid"
-              required
-              minLength={6}
-              value={linkOidValue}
-              onChange={(e) => setLinkOidValue(e.target.value)}
-              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
-            />
-          </div>
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-            <button
-              type="button"
-              onClick={() => setLinkTarget(null)}
-              className="rounded-md border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={linkMutation.isPending}
-              className="rounded-md bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
-            >
-              {linkMutation.isPending ? "Linking..." : "Link & Activate"}
+              {inviteMutation.isPending ? "Submitting..." : "Send Invitation"}
             </button>
           </div>
         </form>
@@ -1386,44 +1776,55 @@ export function PlatformPeopleAccessPage() {
       <ConfirmDialog
         open={userConfirm !== null}
         title={
-          userConfirm?.action === "block"
-            ? `Block Login for ${userConfirm.user.display_name}`
+          userConfirm?.action === "deprovision"
+            ? `Deprovision ${userConfirm.user.display_name}`
             : userConfirm?.action === "suspend"
               ? `Suspend ${userConfirm.user.display_name}`
-              : userConfirm?.action === "activate"
-                ? `Activate ${userConfirm.user.display_name}`
-                : `Deactivate ${userConfirm?.user.display_name ?? ""}`
+              : `Reactivate ${userConfirm?.user.display_name ?? ""}`
         }
         description={
           userConfirm
-            ? `Confirm updating account status for ${userConfirm.user.display_name} (${userConfirm.user.email})?`
+            ? userConfirm.action === "deprovision"
+              ? `Controlled soft-deprovisioning for ${userConfirm.user.display_name} (${userConfirm.user.email}).`
+              : `Confirm updating account status for ${userConfirm.user.display_name} (${userConfirm.user.email})?`
             : ""
         }
         consequence={
-          userConfirm?.action === "block"
-            ? "Disables the login account immediately and deactivates all active hospital memberships. Recorded as a security event."
+          userConfirm?.action === "deprovision"
+            ? "Removes active MediConnect login, revokes active sessions, deactivates all hospital memberships, and revokes unredeemed invitations. Immutable Entra OID mapping, invitation history, clinical/business records, and audit history are strictly retained and never deleted. The Microsoft Entra guest account is not deleted."
             : userConfirm?.action === "suspend"
-              ? "Disables sign-in access immediately while retaining existing membership configuration for later review."
-              : "Restores Active login status for this verified identity."
+              ? "Blocks MediConnect sign-in and revokes active sessions immediately while retaining existing hospital memberships and audit history for compliance review."
+              : "Restores Active login status for this verified Microsoft Entra identity."
         }
         tone={
-          userConfirm?.action === "block"
+          userConfirm?.action === "deprovision"
             ? "danger"
-            : userConfirm?.action === "suspend" || userConfirm?.action === "deactivate"
+            : userConfirm?.action === "suspend"
               ? "warning"
               : "primary"
         }
         confirmLabel={
-          userConfirm?.action === "block"
-            ? "Block Login"
+          userConfirm?.action === "deprovision"
+            ? "Confirm Deprovision"
             : userConfirm?.action === "suspend"
               ? "Suspend Account"
-              : "Confirm"
+              : "Reactivate Account"
         }
         reasonLabel={
-          userConfirm && (userConfirm.action === "block" || userConfirm.action === "suspend")
-            ? "Audit Reason (optional)"
-            : undefined
+          userConfirm &&
+          (userConfirm.action === "deprovision" || userConfirm.action === "suspend")
+            ? "Audit Reason (required)"
+            : "Audit Reason (optional)"
+        }
+        reasonPlaceholder={
+          userConfirm?.action === "deprovision"
+            ? "e.g., Offboarded from hospital administration"
+            : userConfirm?.action === "suspend"
+              ? "e.g., Temporary compliance hold"
+              : "Optional audit note..."
+        }
+        requireReason={
+          userConfirm?.action === "deprovision" || userConfirm?.action === "suspend"
         }
         pending={userLifecycleMutation.isPending}
         onCancel={() => setUserConfirm(null)}
@@ -1437,15 +1838,127 @@ export function PlatformPeopleAccessPage() {
         }}
       />
 
-      {/* HospitalAdmin Membership Confirm Dialog */}
+      {/* Restore Deprovisioned Account Modal (Explicit Membership Selection) */}
+      <FormModal
+        open={restoreTarget !== null}
+        title={`Restore Account — ${restoreTarget?.display_name ?? ""}`}
+        description="Reuses the existing immutable Microsoft Entra Object ID without creating a duplicate account. Select only the eligible hospital memberships you want to restore."
+        errorMessage={
+          restoreMutation.isError
+            ? extractPlatformError(restoreMutation.error, "Unable to restore account.")
+            : null
+        }
+        onClose={() => setRestoreTarget(null)}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!restoreTarget) return;
+            restoreMutation.mutate({
+              userId: restoreTarget.user_id,
+              reason: restoreReason.trim(),
+              membershipIds: restoreMembershipIds,
+            });
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label
+              htmlFor="restore_account_reason"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Restoration Reason <span className="text-rose-600">*</span>
+            </label>
+            <input
+              id="restore_account_reason"
+              required
+              minLength={3}
+              maxLength={240}
+              placeholder="e.g., Reassigned as HospitalAdmin for Apollo Medical Centre"
+              value={restoreReason}
+              onChange={(e) => setRestoreReason(e.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <p className="text-xs font-semibold text-slate-700">
+              Select Eligible Hospital Memberships to Restore (None selected automatically)
+            </p>
+            {(detail?.all_memberships ?? []).length === 0 ? (
+              <p className="mt-1.5 text-xs text-slate-500">
+                No previous hospital memberships found. Account will be restored to Active without
+                hospital memberships.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {(detail?.all_memberships ?? []).map((m) => {
+                  const eligible = m.hospital_status === "Active" && m.role_name !== "SuperAdmin";
+                  const checked = restoreMembershipIds.includes(m.membership_id);
+                  return (
+                    <li
+                      key={m.membership_id}
+                      className="flex items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs"
+                    >
+                      <label className="flex cursor-pointer items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          disabled={!eligible}
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setRestoreMembershipIds((prev) => [...prev, m.membership_id]);
+                            } else {
+                              setRestoreMembershipIds((prev) =>
+                                prev.filter((id) => id !== m.membership_id),
+                              );
+                            }
+                          }}
+                          className="h-4 w-4 rounded border-slate-300 text-teal-700"
+                        />
+                        <span>
+                          <span className="font-semibold text-slate-900">{m.hospital_name}</span> (
+                          {m.hospital_code}) · {m.role_name}
+                        </span>
+                      </label>
+                      <SemanticBadge tone={eligible ? "info" : "warning"} showDot={false}>
+                        {eligible ? "Eligible" : `Hospital ${m.hospital_status}`}
+                      </SemanticBadge>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={() => setRestoreTarget(null)}
+              className="rounded-md border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={restoreMutation.isPending || restoreReason.trim().length < 3}
+              className="rounded-md bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+            >
+              {restoreMutation.isPending ? "Restoring..." : "Restore Account"}
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      {/* HospitalAdmin Membership / Invitation Confirm Dialog */}
       <ConfirmDialog
         open={adminConfirm !== null}
         title={
           adminConfirm?.action === "revoke"
-            ? "Revoke HospitalAdmin Membership"
+            ? "Revoke Unredeemed Invitation"
             : adminConfirm?.action === "deactivate"
-              ? "Suspend HospitalAdmin Membership"
-              : "Activate HospitalAdmin Membership"
+              ? "Remove Hospital Access"
+              : "Activate Hospital Membership"
         }
         description={
           adminConfirm
@@ -1454,10 +1967,10 @@ export function PlatformPeopleAccessPage() {
         }
         consequence={
           adminConfirm?.action === "revoke"
-            ? "Immediately terminates HospitalAdmin access to this hospital tenant and writes an immutable revocation audit event."
+            ? "Revokes this unredeemed invitation so the link can no longer be redeemed. Does not delete the user account or affect other hospital memberships."
             : adminConfirm?.action === "deactivate"
-              ? "Temporarily suspends hospital workspace access for this membership."
-              : "Enables HospitalAdmin access for this verified Entra identity."
+              ? "Removes HospitalAdmin access for this specific hospital only. Does not delete the global UserAccount, does not affect other hospital memberships, and preserves audit history."
+              : "Activates HospitalAdmin access for this verified Entra identity at this hospital."
         }
         tone={
           adminConfirm?.action === "revoke"
@@ -1468,41 +1981,28 @@ export function PlatformPeopleAccessPage() {
         }
         confirmLabel={
           adminConfirm?.action === "revoke"
-            ? "Revoke Membership"
+            ? "Revoke Invitation"
             : adminConfirm?.action === "deactivate"
-              ? "Suspend Membership"
+              ? "Remove Hospital Access"
               : "Activate Membership"
         }
+        reasonLabel={
+          adminConfirm?.action === "deactivate" ? "Audit Reason (required)" : undefined
+        }
+        reasonPlaceholder={
+          adminConfirm?.action === "deactivate"
+            ? "e.g., Reassigned to another hospital"
+            : undefined
+        }
+        requireReason={adminConfirm?.action === "deactivate"}
         pending={adminMembershipMutation.isPending}
         onCancel={() => setAdminConfirm(null)}
-        onConfirm={() => {
+        onConfirm={(reason) => {
           if (!adminConfirm) return;
           adminMembershipMutation.mutate({
             membershipId: adminConfirm.membership.membership_id,
             action: adminConfirm.action,
-          });
-        }}
-      />
-
-      {/* Role Revocation Confirm Dialog */}
-      <ConfirmDialog
-        open={roleRevokeConfirm !== null}
-        title={`Revoke ${roleRevokeConfirm?.role ?? ""} Role`}
-        description={
-          roleRevokeConfirm
-            ? `Remove the ${roleRevokeConfirm.role} role from ${roleRevokeConfirm.displayName}?`
-            : ""
-        }
-        consequence="Deactivates this role immediately and deactivates any hospital-scoped memberships tied to this role. The last active SuperAdmin cannot be removed."
-        tone="danger"
-        confirmLabel="Revoke Role"
-        pending={revokeRoleMutation.isPending}
-        onCancel={() => setRoleRevokeConfirm(null)}
-        onConfirm={() => {
-          if (!roleRevokeConfirm) return;
-          revokeRoleMutation.mutate({
-            userId: roleRevokeConfirm.userId,
-            role: roleRevokeConfirm.role,
+            reason,
           });
         }}
       />

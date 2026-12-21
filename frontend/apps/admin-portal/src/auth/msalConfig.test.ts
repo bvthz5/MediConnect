@@ -4,6 +4,7 @@ import {
   acquireAdminApiAccessToken,
   adminLoginRequest,
   adminMsalEnv,
+  clearAllMsalClientTokens,
   msalConfig,
   msalInstance,
 } from "./msalConfig";
@@ -18,6 +19,7 @@ describe("Admin Portal MSAL Configuration & Token Acquisition", () => {
     expect(msalConfig.auth.authority).toBe(
       "https://login.microsoftonline.com/0fce2308-ea37-48d6-9489-e2f6db9686ca",
     );
+    expect(msalConfig.auth.authority).not.toMatch(/\/(common|consumers|organizations)$/i);
     expect(msalConfig.auth.redirectUri).toBe("http://localhost:5175");
     expect(msalConfig.cache?.cacheLocation).toBe(BrowserCacheLocation.SessionStorage);
     expect(msalConfig.system?.loggerOptions?.piiLoggingEnabled).toBe(false);
@@ -25,6 +27,46 @@ describe("Admin Portal MSAL Configuration & Token Acquisition", () => {
       "api://4103395f-96a3-4b31-98ba-3af1b69ddfc8/access_as_user",
     );
     expect(adminLoginRequest.scopes).toContain(adminMsalEnv.apiScope);
+    expect(adminLoginRequest.scopes).toContain("offline_access");
+  });
+
+  it("forces refresh-token exchange when requested and purges all client tokens on clear", async () => {
+    vi.spyOn(msalInstance, "initialize").mockResolvedValue(undefined);
+    vi.spyOn(msalInstance, "handleRedirectPromise").mockResolvedValue(null);
+    vi.spyOn(msalInstance, "addEventCallback").mockReturnValue("cb-2");
+
+    const mockAccount = {
+      homeAccountId: "home-adm-2",
+      environment: "login.microsoftonline.com",
+      tenantId: "0fce2308-ea37-48d6-9489-e2f6db9686ca",
+      username: "superadmin@hospital.local",
+      localAccountId: "local-adm-2",
+    };
+
+    vi.spyOn(msalInstance, "getActiveAccount").mockReturnValue(mockAccount);
+    const silentSpy = vi.spyOn(msalInstance, "acquireTokenSilent").mockResolvedValue({
+      accessToken: "fresh-rotated-access-token",
+      expiresOn: new Date(Date.now() + 3600_000),
+    } as never);
+
+    const token = await acquireAdminApiAccessToken({ forceRefresh: true });
+    expect(token).toBe("fresh-rotated-access-token");
+    expect(silentSpy).toHaveBeenCalledWith({
+      scopes: ["api://4103395f-96a3-4b31-98ba-3af1b69ddfc8/access_as_user"],
+      account: mockAccount,
+      forceRefresh: true,
+    });
+
+    window.sessionStorage.setItem("msal.token.keys.test", "secret-token");
+    window.sessionStorage.setItem("mediconnect.activeHospitalId", "10");
+    window.sessionStorage.setItem("mc_admin_signed_out", "1");
+    await clearAllMsalClientTokens({ preserveLoggedOutFlag: true });
+    expect(window.sessionStorage.getItem("msal.token.keys.test")).toBeNull();
+    expect(window.sessionStorage.getItem("mediconnect.activeHospitalId")).toBeNull();
+    expect(window.sessionStorage.getItem("mc_admin_signed_out")).toBe("1");
+
+    await clearAllMsalClientTokens();
+    expect(window.sessionStorage.getItem("mc_admin_signed_out")).toBeNull();
   });
 
   it("returns accessToken (never idToken) and handles missing account and InteractionRequiredAuthError", async () => {

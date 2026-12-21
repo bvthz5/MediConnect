@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { HospitalSelector, StatePanel, useTenantContext } from "@mediconnect/ui";
 import { type AdminWorkspace, useAdminAuth } from "../auth/useAdminAuth";
 import { AdminLoginPage } from "../features/auth/AdminLoginPage";
@@ -18,8 +19,16 @@ export function AdminRouteGuard({
   requireHospitalContext = true,
   requiredWorkspace,
 }: AdminRouteGuardProps) {
-  const { status, errorMessage, isHospitalAdmin, isSuperAdmin, signOut, retryVerification } =
-    useAdminAuth();
+  const {
+    status,
+    signedInUsername,
+    errorMessage,
+    isHospitalAdmin,
+    isSuperAdmin,
+    switchAccount,
+    signOut,
+    retryVerification,
+  } = useAdminAuth();
   const {
     authorizedHospitals,
     selectedHospitalId,
@@ -41,23 +50,47 @@ export function AdminRouteGuard({
     );
   }
 
-  if (status === "not_provisioned") {
+  if (status === "invitation_pending" || status === "not_provisioned") {
+    const isPendingInvitation = status === "invitation_pending";
+    const accountNote = signedInUsername ? ` (Signed in as ${signedInUsername})` : "";
     return (
       <StatePanel
-        variant="error"
-        title="MediConnect Account Not Provisioned"
+        variant={isPendingInvitation ? "empty" : "error"}
+        title={
+          isPendingInvitation
+            ? "Complete Your HospitalAdmin Invitation"
+            : "MediConnect Account Not Provisioned"
+        }
         description={
-          errorMessage ??
-          "Your Microsoft Entra ID sign-in succeeded, but no MediConnect administrator account is provisioned for your Entra Object ID."
+          (errorMessage ??
+            (isPendingInvitation
+              ? "Your Microsoft Entra ID invitation is ready to complete. Continue to invitation onboarding to verify MFA and activate your workspace."
+              : "Your Microsoft Entra ID sign-in succeeded, but no MediConnect administrator account is provisioned for your Entra Object ID.")) +
+          accountNote
         }
         action={
-          <button
-            type="button"
-            onClick={() => void signOut()}
-            className="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-800 hover:bg-rose-50"
-          >
-            Sign Out &amp; Switch Account
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Link
+              to="/onboarding/invitation"
+              className="rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800"
+            >
+              Complete Invitation Onboarding
+            </Link>
+            <button
+              type="button"
+              onClick={() => void switchAccount()}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
+            >
+              Switch Account
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-800 hover:bg-rose-50"
+            >
+              Sign Out &amp; Switch Account
+            </button>
+          </div>
         }
       />
     );

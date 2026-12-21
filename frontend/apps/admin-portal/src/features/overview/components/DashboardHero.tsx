@@ -54,30 +54,25 @@ export function DashboardHero({ dataState, generatedAtUtc, apiState }: Dashboard
   return (
     <section
       aria-labelledby="dashboard-hero-title"
-      className="mc-enter-up relative overflow-hidden rounded-2xl bg-[#0B1428] px-6 py-6 text-white sm:px-8 sm:py-7"
+      className="mc-enter-up relative overflow-hidden rounded-xl border border-teal-900/20 bg-[#06272E] px-6 py-5 text-white shadow-sm sm:px-7 sm:py-6"
     >
-      <div aria-hidden="true" className="mc-command-grid pointer-events-none absolute inset-0 opacity-70" />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-[radial-gradient(circle,rgba(20,184,166,0.20)_0%,transparent_70%)]"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -bottom-28 -left-16 h-64 w-64 rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.18)_0%,transparent_70%)]"
+        className="pointer-events-none absolute -right-20 -top-24 h-60 w-60 rounded-full bg-[radial-gradient(circle,rgba(45,212,191,0.16)_0%,transparent_70%)]"
       />
 
-      <div className="relative flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+      <div className="relative flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-teal-300">
-            MediConnect · Command Center
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#5EEAD4]">
+            MediConnect · Hospital Operations
           </p>
           <h2
             id="dashboard-hero-title"
-            className="mt-2 text-2xl font-semibold tracking-tight sm:text-[28px]"
+            className="mt-1.5 text-xl font-semibold tracking-tight sm:text-2xl"
           >
             Hospital Overview
           </h2>
-          <p className="mt-1.5 max-w-xl text-sm text-slate-300">
+          <p className="mt-1 max-w-xl text-sm text-teal-100/80">
             Monitor hospital administration and operational performance.
           </p>
         </div>

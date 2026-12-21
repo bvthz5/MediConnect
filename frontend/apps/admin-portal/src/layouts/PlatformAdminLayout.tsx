@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAdminAuth } from "../auth/useAdminAuth";
+import { SessionSecurityGuard } from "../features/auth/SessionSecurityGuard";
 import { PlatformNotificationCenter } from "../features/platform/components/PlatformNotificationCenter";
 import { ToastProvider } from "../features/platform/components/ToastProvider";
 import { AdminRouteGuard } from "../routes/AdminRouteGuard";
@@ -34,7 +35,8 @@ export function PlatformAdminLayout() {
   return (
     <AdminRouteGuard requireHospitalContext={false} requiredWorkspace="platform">
       <ToastProvider>
-        <div className="flex min-h-screen bg-[#F6F8FB] text-slate-900">
+        <SessionSecurityGuard />
+        <div className="flex min-h-screen overflow-x-clip bg-[#F6F8FB] text-slate-900">
           <a
             href="#main-content"
             className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-lg focus:bg-[#0B1528] focus:px-3.5 focus:py-2 text-sm text-white"
@@ -78,7 +80,19 @@ export function PlatformAdminLayout() {
               key={location.pathname}
               className="mc-page-enter mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8"
             >
-              <Outlet />
+              <Suspense
+                fallback={
+                  <div
+                    role="status"
+                    aria-label="Loading platform module"
+                    className="flex min-h-[200px] items-center justify-center p-6 text-xs font-medium text-slate-500"
+                  >
+                    Loading module...
+                  </div>
+                }
+              >
+                <Outlet />
+              </Suspense>
             </main>
           </div>
         </div>

@@ -225,14 +225,43 @@ export interface HospitalConfigurationUpsertRequest {
   address: HospitalAddress;
 }
 
+export interface HospitalIdentityInfo {
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  registration_number: string;
+  hospital_status: string;
+}
+
+export interface PartialHospitalContact {
+  email?: string | null;
+  phone?: string | null;
+}
+
+export interface PartialHospitalAddress {
+  line1?: string | null;
+  line2?: string | null;
+  city?: string | null;
+  state?: string | null;
+  country?: string | null;
+  postal_code?: string | null;
+}
+
+export interface HospitalConfigurationDraftRequest {
+  contact?: PartialHospitalContact | null;
+  address?: PartialHospitalAddress | null;
+}
+
 export interface HospitalConfigurationResponse {
   is_configured: boolean;
   is_active: boolean;
   is_complete: boolean;
+  completion_percentage?: number;
   missing_required_fields: string[];
+  hospital_identity?: HospitalIdentityInfo | null;
   profile: HospitalProfile | null;
-  contact: HospitalContact | null;
-  address: HospitalAddress | null;
+  contact: HospitalContact | PartialHospitalContact | null;
+  address: HospitalAddress | PartialHospitalAddress | null;
   last_updated_at: string | null;
 }
 
@@ -242,12 +271,26 @@ export interface HospitalConfigurationValidationResponse {
   errors: ErrorDetail[];
 }
 
+export interface DepartmentRef {
+  department_id: number;
+  department_name: string;
+  is_active: boolean;
+}
+
+export interface SpecializationRef {
+  specialization_id: number;
+  specialization_name: string;
+  is_active: boolean;
+}
+
 export interface DepartmentResponse {
   department_id: number;
   hospital_id: number;
   department_name: string;
   description: string | null;
   is_active: boolean;
+  doctor_count?: number;
+  associated_specializations?: SpecializationRef[];
 }
 
 export interface DepartmentListResponse {
@@ -270,11 +313,30 @@ export interface DepartmentUpdateRequest {
   description?: string | null;
 }
 
+export type SpecializationSourceType = "Global" | "HospitalLocal";
+
 export interface SpecializationResponse {
   specialization_id: number;
   hospital_id: number;
   specialization_name: string;
+  description?: string | null;
+  source_type?: SpecializationSourceType;
   is_active: boolean;
+  doctor_count?: number;
+  departments?: DepartmentRef[];
+}
+
+export interface GlobalSpecializationCatalogItem {
+  specialization_id: number;
+  specialization_name: string;
+  is_active: boolean;
+  adopted: boolean;
+  hospital_is_active: boolean | null;
+}
+
+export interface GlobalSpecializationCatalogResponse {
+  items: GlobalSpecializationCatalogItem[];
+  total: number;
 }
 
 export interface SpecializationListResponse {
@@ -288,7 +350,18 @@ export interface SpecializationListResponse {
 }
 
 export interface SpecializationCreateRequest {
-  specialization_name: string;
+  specialization_id?: number;
+  specialization_name?: string;
+  description?: string | null;
+  is_active?: boolean;
+  department_ids?: number[];
+}
+
+export interface SpecializationUpdateRequest {
+  specialization_name?: string;
+  description?: string | null;
+  is_active?: boolean;
+  department_ids?: number[];
 }
 
 export interface TimeSeriesPoint {
@@ -512,14 +585,32 @@ export interface PlatformUserActionReasonRequest {
   reason?: string | null;
 }
 
+export interface PlatformUserDeprovisionRequest {
+  confirm: boolean;
+  reason: string;
+}
+
+export interface PlatformUserRestoreRequest {
+  reason: string;
+  membership_ids: number[];
+}
+
 export interface PlatformUserRoleAssignRequest {
   role_name: RoleName;
 }
+
+export type PlatformInvitationRecordStatus =
+  | "Pending"
+  | "Accepted"
+  | "Expired"
+  | "Revoked"
+  | "Failed";
 
 export type PlatformInvitationStatus =
   | "PendingInvitation"
   | "Active"
   | "Suspended"
+  | "Deprovisioned"
   | "Expired"
   | "Revoked"
   | "Failed";
@@ -533,19 +624,42 @@ export type PlatformInvitationDeliveryStatus =
   | "membership_active"
   | "delivery_failed";
 
+export type PlatformInvitationLifecycleStage =
+  | "Created"
+  | "Delivery Pending"
+  | "Invitation Sent"
+  | "Delivery Failed"
+  | "Invitation Redeemed"
+  | "Identity Verified"
+  | "Membership Active"
+  | "Suspended"
+  | "Deprovisioned"
+  | "Expired"
+  | "Revoked";
+
 export interface PlatformHospitalAdminMembershipItem {
   membership_id: number;
+  invitation_id?: number | null;
   hospital_id: number;
   hospital_code: string;
   hospital_name: string;
+  role_name?: string;
   user_id: number;
   email: string;
   display_name: string;
   account_status: string;
   invitation_status: PlatformInvitationStatus;
+  invitation_record_status?: PlatformInvitationRecordStatus | null;
+  membership_status?: "Active" | "Inactive";
+  entra_identity_status?: "Verified" | "PendingVerification";
+  lifecycle_stage?: PlatformInvitationLifecycleStage;
   delivery_status?: PlatformInvitationDeliveryStatus;
   delivery_detail?: string | null;
+  failure_guidance?: string | null;
   graph_invitation_id?: string | null;
+  invited_user_entra_oid_masked?: string | null;
+  graph_redemption_status?: string | null;
+  redirect_url?: string | null;
   expires_at?: string | null;
   send_count?: number;
   last_sent_at?: string | null;
@@ -561,14 +675,15 @@ export interface PlatformHospitalAdminInviteRequest {
   full_name: string;
   email?: string;
   work_email?: string;
-  external_subject_id?: string | null;
 }
 
 export interface PlatformHospitalAdminInviteResponse {
   membership: PlatformHospitalAdminMembershipItem;
   invitation_status: PlatformInvitationStatus;
+  lifecycle_stage?: PlatformInvitationLifecycleStage;
   email_delivery_status: PlatformInvitationDeliveryStatus;
   email_delivery_note: string;
+  graph_http_status?: number | null;
 }
 
 export interface HospitalAdminInvitationAcceptResponse {
@@ -613,6 +728,11 @@ export interface PlatformSpecializationHospitalUsage {
 export interface PlatformSpecializationItem {
   specialization_id: number;
   specialization_name: string;
+  description?: string | null;
+  source_type?: SpecializationSourceType;
+  hospital_id?: number | null;
+  hospital_code?: string | null;
+  hospital_name?: string | null;
   is_active: boolean;
   hospital_count: number;
   active_hospital_count?: number;
@@ -997,4 +1117,586 @@ export interface PlatformHospitalSpecializationAdoptionResponse {
   items: PlatformHospitalSpecializationAdoptionItem[];
   adopted_count: number;
   active_count: number;
+}
+
+// ---------------------------------------------------------------------------
+// HospitalAdmin Operations Workspace Contracts (/api/v1/hospital/*)
+// ---------------------------------------------------------------------------
+
+export type HospitalStaffRole = "HospitalAdmin" | "Doctor";
+export type AppointmentOperationalStatus = "Booked" | "Completed" | "Cancelled" | "NoShow";
+
+export interface HospitalUpcomingAppointmentItem {
+  appointment_id: number;
+  slot_id: number;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  doctor_id: number;
+  doctor_name: string;
+  department_name: string | null;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  appointment_mode: AppointmentMode | string;
+  appointment_status: AppointmentOperationalStatus | string;
+  created_at: string;
+}
+
+export interface HospitalDoctorAvailabilityItem {
+  doctor_id: number;
+  full_name: string;
+  doctor_status: DoctorStatus | string;
+  is_online_enabled: boolean;
+  department_names: string[];
+  working_days_count: number;
+  on_leave_today: boolean;
+  available_slots_7d: number;
+}
+
+export interface HospitalPendingTaskItem {
+  task_id: string;
+  category: "configuration" | "staff" | "doctors" | "schedules";
+  severity: "info" | "warning" | "critical";
+  title: string;
+  description: string;
+  target_path: string;
+  count: number;
+}
+
+export interface HospitalOperationsOverviewResponse {
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  registered_patients: number;
+  pending_staff_invitations: number;
+  available_doctors_today: number;
+  doctors_with_schedules: number;
+  upcoming_holidays_count: number;
+  active_leaves_count: number;
+  configuration_complete: boolean;
+  completed_appointments?: number;
+  cancelled_appointments?: number;
+  pending_appointments?: number;
+  upcoming_appointments: HospitalUpcomingAppointmentItem[];
+  doctor_availability: HospitalDoctorAvailabilityItem[];
+  recent_activity: AuditLogItem[];
+  pending_tasks: HospitalPendingTaskItem[];
+  generated_at_utc: string;
+}
+
+export interface HospitalNotificationItem {
+  notification_id: string;
+  category: "staff" | "doctors" | "schedules" | "configuration" | "audit";
+  severity: "info" | "warning" | "critical";
+  title: string;
+  description: string;
+  occurred_at: string;
+  target_path: string;
+}
+
+export interface HospitalNotificationsResponse {
+  items: HospitalNotificationItem[];
+  total: number;
+}
+
+export interface HospitalDoctorDepartmentRef {
+  department_id: number;
+  department_name: string;
+  is_active: boolean;
+}
+
+export interface HospitalDoctorSpecializationRef {
+  specialization_id: number;
+  specialization_name: string;
+  is_active: boolean;
+}
+
+export interface HospitalDoctorSummary {
+  doctor_id: number;
+  user_id: number;
+  hospital_doctor_id: number;
+  first_name: string;
+  last_name: string;
+  full_name: string;
+  professional_registration_no: string;
+  profile_summary: string | null;
+  email: string | null;
+  account_status: string;
+  identity_linked: boolean;
+  doctor_status: DoctorStatus | string;
+  is_online_enabled: boolean;
+  joined_at: string;
+  departments: HospitalDoctorDepartmentRef[];
+  specializations: HospitalDoctorSpecializationRef[];
+  working_hours_count: number;
+  upcoming_appointments_count: number;
+  membership_id?: number | null;
+  invitation_status?: PlatformInvitationStatus | null;
+  delivery_status?: PlatformInvitationDeliveryStatus | null;
+  delivery_detail?: string | null;
+}
+
+export interface HospitalDoctorWorkingHourItem {
+  working_hour_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  is_active: boolean;
+}
+
+export interface HospitalDoctorLeaveItem {
+  leave_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  start_date: string;
+  end_date: string;
+  leave_reason: string | null;
+  is_active: boolean;
+}
+
+export interface HospitalDoctorDetailResponse extends HospitalDoctorSummary {
+  working_hours: HospitalDoctorWorkingHourItem[];
+  leaves: HospitalDoctorLeaveItem[];
+  total_slots: number;
+  available_slots: number;
+  reserved_slots: number;
+  booked_appointments: number;
+  completed_appointments: number;
+}
+
+export interface HospitalDoctorListResponse {
+  items: HospitalDoctorSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface HospitalDoctorCreateRequest {
+  first_name: string;
+  last_name: string;
+  professional_registration_no: string;
+  email: string;
+  profile_summary?: string | null;
+  is_online_enabled?: boolean;
+  doctor_status?: DoctorStatus;
+  department_ids?: number[];
+  specialization_ids?: number[];
+  send_invitation?: boolean;
+}
+
+export interface HospitalDoctorUpdateRequest {
+  first_name?: string;
+  last_name?: string;
+  professional_registration_no?: string;
+  profile_summary?: string | null;
+  is_online_enabled?: boolean;
+  doctor_status?: DoctorStatus;
+}
+
+export interface HospitalStaffMemberItem {
+  membership_id: number;
+  user_id: number;
+  email: string;
+  display_name: string;
+  role_name: HospitalStaffRole | string;
+  account_status: string;
+  invitation_status: PlatformInvitationStatus;
+  delivery_status: PlatformInvitationDeliveryStatus;
+  delivery_detail: string | null;
+  graph_invitation_id: string | null;
+  expires_at: string | null;
+  send_count: number;
+  last_sent_at: string | null;
+  identity_linked: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface HospitalStaffListResponse {
+  items: HospitalStaffMemberItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface HospitalStaffInviteRequest {
+  full_name: string;
+  email: string;
+  role_name: HospitalStaffRole;
+}
+
+export interface HospitalStaffInviteResponse {
+  member: HospitalStaffMemberItem;
+  invitation_status: PlatformInvitationStatus;
+  email_delivery_status: PlatformInvitationDeliveryStatus;
+  email_delivery_note: string;
+}
+
+export interface WorkingHourCreateRequest {
+  doctor_id: number;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  is_active?: boolean;
+}
+
+export interface WorkingHourUpdateRequest {
+  day_of_week?: number;
+  start_time?: string;
+  end_time?: string;
+  is_active?: boolean;
+}
+
+export interface DoctorLeaveCreateRequest {
+  doctor_id: number;
+  start_date: string;
+  end_date: string;
+  leave_reason?: string | null;
+}
+
+export interface HospitalHolidayItem {
+  holiday_id: number;
+  holiday_date: string;
+  holiday_name: string;
+  is_active: boolean;
+}
+
+export interface HospitalHolidayCreateRequest {
+  holiday_date: string;
+  holiday_name: string;
+}
+
+export interface AppointmentSlotItem {
+  slot_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  slot_status: string;
+}
+
+export interface SlotGenerateRequest {
+  doctor_id: number;
+  start_date: string;
+  end_date: string;
+  slot_duration_minutes?: number;
+}
+
+export interface SlotGenerateResponse {
+  doctor_id: number;
+  created_count: number;
+  skipped_count: number;
+}
+
+export interface HospitalScheduleBundleResponse {
+  working_hours: HospitalDoctorWorkingHourItem[];
+  leaves: HospitalDoctorLeaveItem[];
+  holidays: HospitalHolidayItem[];
+  slots: AppointmentSlotItem[];
+}
+
+export interface HospitalAppointmentListResponse {
+  items: HospitalUpcomingAppointmentItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface HospitalAppointmentDetailResponse extends HospitalUpcomingAppointmentItem {
+  doctor_registration_no: string;
+  patient_email: string | null;
+  updated_at: string;
+}
+
+export interface HospitalAppointmentStatusUpdateRequest {
+  appointment_status: "Completed" | "Cancelled" | "NoShow";
+  reason?: string | null;
+}
+
+export interface HospitalPatientSummary {
+  patient_id: number;
+  hospital_patient_id: number;
+  medical_record_number: string | null;
+  first_name: string;
+  last_name: string;
+  full_name: string;
+  email: string | null;
+  date_of_birth: string | null;
+  is_active: boolean;
+  enrolled_at: string;
+  appointment_count: number;
+  upcoming_appointments_count: number;
+}
+
+export interface HospitalPatientConsentFlag {
+  consent_type: string;
+  is_granted: boolean;
+  policy_version: string;
+  updated_at: string;
+}
+
+export interface HospitalPatientDetailResponse extends HospitalPatientSummary {
+  restricted_clinical_phi_redacted: boolean;
+  consents: HospitalPatientConsentFlag[];
+  recent_appointments: HospitalUpcomingAppointmentItem[];
+}
+
+export interface HospitalPatientListResponse {
+  items: HospitalPatientSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface HospitalPatientUpdateRequest {
+  medical_record_number?: string | null;
+  is_active?: boolean;
+}
+
+export interface StatusCountBucket {
+  label: string;
+  count: number;
+}
+
+export interface DailyVolumePoint {
+  date_label: string;
+  booked: number;
+  completed: number;
+  cancelled: number;
+  no_show: number;
+}
+
+export interface DepartmentPerformanceRow {
+  department_id: number;
+  department_name: string;
+  is_active: boolean;
+  doctor_count: number;
+  booked_appointments: number;
+  completed_appointments: number;
+  cancelled_appointments: number;
+}
+
+export interface DoctorUtilizationRow {
+  doctor_id: number;
+  doctor_name: string;
+  doctor_status: string;
+  total_slots: number;
+  reserved_slots: number;
+  available_slots: number;
+  utilization_pct: number;
+  completed_appointments: number;
+  no_show_appointments: number;
+}
+
+export interface HospitalReportsResponse {
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  days: number;
+  total_appointments: number;
+  completed_appointments: number;
+  cancelled_appointments: number;
+  no_show_appointments: number;
+  completion_rate_pct: number;
+  no_show_rate_pct: number;
+  slot_utilization_pct: number;
+  registered_patients: number;
+  active_doctors: number;
+  status_distribution: StatusCountBucket[];
+  mode_distribution: StatusCountBucket[];
+  daily_volume: DailyVolumePoint[];
+  department_performance: DepartmentPerformanceRow[];
+  doctor_utilization: DoctorUtilizationRow[];
+  generated_at_utc: string;
+}
+
+export type WaitingListStatusValue = "Waiting" | "Notified" | "Fulfilled" | "Cancelled";
+
+export interface HospitalWaitingListItem {
+  waiting_list_id: number;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  doctor_id: number;
+  doctor_name: string;
+  preferred_date: string;
+  entry_status: WaitingListStatusValue;
+  created_at: string;
+}
+
+export interface HospitalWaitingListResponse {
+  items: HospitalWaitingListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface HospitalWaitingListCreateRequest {
+  patient_id: number;
+  doctor_id: number;
+  preferred_date: string;
+}
+
+export interface HospitalWaitingListUpdateRequest {
+  entry_status: WaitingListStatusValue;
+}
+
+export interface HospitalWaitingListPromoteRequest {
+  slot_id: number;
+  appointment_mode?: "InPerson" | "Online";
+  reason?: string | null;
+}
+
+export interface HospitalAppointmentRescheduleRequest {
+  new_slot_id: number;
+  reason?: string | null;
+}
+
+export interface HospitalRescheduleSlotItem {
+  slot_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  slot_status: string;
+}
+
+export interface HospitalRescheduleSlotListResponse {
+  items: HospitalRescheduleSlotItem[];
+}
+
+export interface HospitalProfileResponse {
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  registration_number: string;
+  hospital_status: string;
+  hospital_type: string | null;
+  description: string | null;
+  logo_url: string | null;
+  email: string | null;
+  phone: string | null;
+  website: string | null;
+  emergency_phone: string | null;
+  emergency_email: string | null;
+  line1: string | null;
+  line2: string | null;
+  city: string | null;
+  district: string | null;
+  state: string | null;
+  country: string | null;
+  postal_code: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  timezone: string | null;
+  last_updated_at: string | null;
+}
+
+export interface HospitalProfileUpdateRequest {
+  hospital_name: string;
+  registration_number: string;
+  hospital_type?: string | null;
+  description?: string | null;
+  logo_url?: string | null;
+  email: string;
+  phone: string;
+  website?: string | null;
+  emergency_phone?: string | null;
+  emergency_email?: string | null;
+  line1: string;
+  line2?: string | null;
+  city: string;
+  district?: string | null;
+  state: string;
+  country: string;
+  postal_code: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  timezone: string;
+}
+
+export interface HospitalPreferencesResponse {
+  timezone: string;
+  locale: string;
+  date_format: "YYYY-MM-DD" | "DD/MM/YYYY" | "MM/DD/YYYY";
+  opening_time: string;
+  closing_time: string;
+  working_days: ("Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun")[];
+  default_slot_minutes: number;
+  max_advance_days: number;
+  cancellation_window_hours: number;
+  allow_online_booking: boolean;
+  allow_waiting_list: boolean;
+  buffer_minutes: number;
+  reminder_24h_enabled: boolean;
+  reminder_1h_enabled: boolean;
+  waiting_list_alerts_enabled: boolean;
+  session_idle_minutes: number;
+  primary_color: string;
+  accent_color: string;
+  last_updated_at: string | null;
+}
+
+export type HospitalPreferencesUpdateRequest = Omit<HospitalPreferencesResponse, "last_updated_at">;
+
+export type NameChangeRequestStatusValue =
+  | "Draft"
+  | "Pending"
+  | "UnderReview"
+  | "Approved"
+  | "Rejected"
+  | "Cancelled";
+
+export interface HospitalNameChangeRequestItem {
+  request_id: number;
+  hospital_id: number;
+  hospital_code: string;
+  requested_by_user_id: number;
+  requested_by_name: string;
+  requested_by_email: string;
+  current_hospital_name: string;
+  proposed_hospital_name: string;
+  reason: string;
+  supporting_document_ref: string | null;
+  request_status: NameChangeRequestStatusValue;
+  reviewed_by_user_id: number | null;
+  reviewed_by_name: string | null;
+  decision_reason: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HospitalNameChangeRequestListResponse {
+  items: HospitalNameChangeRequestItem[];
+  total: number;
+}
+
+export interface HospitalNameChangeRequestCreate {
+  proposed_hospital_name: string;
+  reason: string;
+  supporting_document_ref?: string | null;
+  save_as_draft?: boolean;
+}
+
+export interface PlatformNameChangeRequestListResponse {
+  items: HospitalNameChangeRequestItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface NameChangeDecisionRequest {
+  decision_reason: string;
 }

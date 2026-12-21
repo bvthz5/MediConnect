@@ -413,29 +413,52 @@ def test_sqlserver_superadmin_acceptance_and_clinical_isolation(
             json={
                 "hospital_id": h1_id,
                 "full_name": "H1 Admin",
-                "work_email": "admin.h1@sqlmed.local",
+                "work_email": f"{admin_oid}@mediconnect.local",
             },
         )
         assert invite.status_code == 201
         admin_user_id = invite.json()["membership"]["user_id"]
         admin_membership_id = invite.json()["membership"]["membership_id"]
 
+        # Manual frontend OID linking is blocked (403); simulate Graph-persisted guest OID
+        # and verify automatic Entra OID-matched redemption via /api/v1/identity/invitations/accept
         assert (
             client.post(
                 f"/api/v1/platform/hospital-admins/memberships/{admin_membership_id}/link-identity",
                 headers=sa_headers,
                 json={"external_subject_id": admin_oid},
             ).status_code
-            == 200
+            == 403
         )
+        from app.modules.hospital.models import HospitalAdminInvitation
+
+        with session_factory() as db:
+            inv_row = db.execute(
+                select(HospitalAdminInvitation).where(
+                    HospitalAdminInvitation.membership_id == admin_membership_id
+                )
+            ).scalar_one()
+            inv_row.invited_user_entra_oid = admin_oid
+            inv_row.invitation_status = "Pending"
+            inv_row.delivery_status = "invitation_created"
+            db.commit()
+
+        accept_res = client.post(
+            "/api/v1/identity/invitations/accept",
+            headers={"Authorization": f"Bearer dev:hospitaladmin:{admin_oid}:mfa"},
+        )
+        assert accept_res.status_code == 200
+        assert accept_res.json()["invitation_status"] == "Accepted"
+
+        # Assign & remove Doctor role on admin user; SuperAdmin escalation is blocked (403)
         assert (
             client.post(
-                f"/api/v1/platform/users/{admin_user_id}/activate", headers=sa_headers
+                f"/api/v1/platform/users/{admin_user_id}/roles",
+                headers=sa_headers,
+                json={"role_name": "SuperAdmin"},
             ).status_code
-            == 200
+            == 403
         )
-
-        # Assign & remove Doctor role on admin user
         assert (
             client.post(
                 f"/api/v1/platform/users/{admin_user_id}/roles",

@@ -39,7 +39,7 @@ class UserAccount(Base):
             name="IdentityProvider",
         ),
         CheckConstraint(
-            "AccountStatus IN (N'Active', N'Disabled', N'Pending')",
+            "AccountStatus IN (N'Active', N'Disabled', N'Pending', N'Suspended', N'Deprovisioned')",
             name="AccountStatus",
         ),
     )

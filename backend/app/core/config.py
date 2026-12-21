@@ -15,12 +15,16 @@ from uuid import UUID
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.redirect_validation import validate_invitation_redirect_url
+
 EnvironmentName = Literal["local", "development", "test", "staging", "production"]
 DatabaseAuthMode = Literal["entra_managed_identity", "entra_default", "sql_password"]
 DatabaseBootstrapAuthMode = Literal["windows_integrated", "sql_password"]
 AuthMode = Literal["entra", "dev_mock"]
 EmailProviderName = Literal["none", "microsoft_graph", "azure_communication_services"]
+EmailHtmlTransport = Literal["auto", "acs", "graph_mail"]
 GraphAuthMode = Literal["managed_identity", "certificate", "client_secret"]
+TokenRevocationBackend = Literal["auto", "memory", "database", "redis"]
 
 _SAFE_DB_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 
@@ -143,6 +147,15 @@ class Settings(BaseSettings):
     # Operational defaults
     default_hospital_timezone: str = "Asia/Kolkata"
 
+    # API Anti-Abuse & Perimeter Security Controls
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = Field(default=300, ge=1, le=10000)
+    rate_limit_sensitive_requests_per_minute: int = Field(default=60, ge=1, le=5000)
+    max_request_body_bytes: int = Field(default=2_097_152, ge=1024, le=52_428_800)
+    token_revocation_backend: TokenRevocationBackend = "auto"  # noqa: S105
+    token_revocation_fail_closed: bool = True
+    redis_url: str | None = Field(default=None, repr=False)
+
     # Email Delivery & Microsoft Graph B2B Invitations
     email_provider: EmailProviderName = "none"
     email_from_name: str = "MediConnect"
@@ -154,8 +167,12 @@ class Settings(BaseSettings):
     graph_certificate_password: str | None = Field(default=None, repr=False)
     graph_client_secret: str | None = Field(default=None, repr=False)
     graph_base_url: str = "https://graph.microsoft.com/v1.0"
-    mediconnect_invitation_redirect_url: str = "http://localhost:5175/onboarding/invitation"
+    mediconnect_invitation_redirect_url: str = "https://myapplications.microsoft.com"
     invitation_expiry_days: int = Field(default=7, ge=1, le=90)
+    invitation_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
+    invitation_max_send_count: int = Field(default=10, ge=1, le=50)
+    email_branded_html_invitations: bool = False
+    email_html_transport: EmailHtmlTransport = "auto"
     acs_email_endpoint: str = ""
     acs_email_connection_string: str | None = Field(default=None, repr=False)
 
@@ -215,6 +232,20 @@ class Settings(BaseSettings):
                     "Entra External ID patient issuer and audience must be configured "
                     "in staging/production."
                 )
+            if self.token_revocation_backend == "memory":  # noqa: S105
+                raise ValueError(
+                    "TOKEN_REVOCATION_BACKEND=memory is prohibited in staging/production; "
+                    "use 'database' or 'redis'."
+                )
+            if not self.token_revocation_fail_closed:
+                raise ValueError(
+                    "TOKEN_REVOCATION_FAIL_CLOSED must be true in staging/production."
+                )
+
+        if self.token_revocation_backend == "redis" and not (self.redis_url or "").strip():  # noqa: S105
+            raise ValueError(
+                "REDIS_URL must be configured when TOKEN_REVOCATION_BACKEND=redis."
+            )
 
         if (
             self.resolved_staff_issuer
@@ -286,6 +317,22 @@ class Settings(BaseSettings):
             except ValueError as exc:
                 raise ValueError("GRAPH_CLIENT_ID must be a valid UUID.") from exc
 
+        if (
+            self.environment in ("staging", "production")
+            or self.email_provider == "microsoft_graph"
+        ):
+            redirect_error = validate_invitation_redirect_url(
+                self.mediconnect_invitation_redirect_url,
+                environment=self.environment,
+                cors_origins=self.cors_origins,
+                require_configured_domain=(
+                    self.environment in ("staging", "production")
+                    and self.email_provider == "microsoft_graph"
+                ),
+            )
+            if redirect_error is not None:
+                raise ValueError(redirect_error)
+
         return self
 
     @property
@@ -310,6 +357,30 @@ class Settings(BaseSettings):
             (self.acs_email_endpoint.strip() or self.azure_communication_endpoint.strip())
             and self.email_from_address.strip()
         )
+
+    @property
+    def is_graph_mail_configured(self) -> bool:
+        return bool(self.is_graph_invitation_configured and self.email_from_address.strip())
+
+    @property
+    def resolved_branded_html_transport(self) -> Literal["acs", "graph_mail"] | None:
+        """Select the active HTML delivery transport when branded invitations are enabled."""
+        if not self.email_branded_html_invitations:
+            return None
+        if self.email_html_transport == "acs":
+            return "acs" if self.is_acs_email_configured else None
+        if self.email_html_transport == "graph_mail":
+            return "graph_mail" if self.is_graph_mail_configured else None
+        if self.is_acs_email_configured:
+            return "acs"
+        if self.is_graph_mail_configured:
+            return "graph_mail"
+        return None
+
+    @property
+    def use_branded_html_invitations(self) -> bool:
+        """True when custom MediConnect HTML invitations dispatch via ACS or Graph Mail."""
+        return self.resolved_branded_html_transport is not None
 
     @property
     def is_local(self) -> bool:

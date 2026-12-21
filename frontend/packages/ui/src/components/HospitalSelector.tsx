@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useTenantContext } from "../tenant/TenantContext";
 
 export interface HospitalSelectorProps {
@@ -5,6 +6,7 @@ export interface HospitalSelectorProps {
 }
 
 export function HospitalSelector({ className = "" }: HospitalSelectorProps) {
+  const selectId = useId();
   const { authorizedHospitals, selectedHospitalId, selectedHospital, selectHospital } =
     useTenantContext();
 
@@ -28,9 +30,14 @@ export function HospitalSelector({ className = "" }: HospitalSelectorProps) {
   }
 
   return (
-    <label className={`inline-flex items-center gap-2 text-xs text-slate-700 ${className}`}>
+    <label
+      htmlFor={selectId}
+      className={`inline-flex items-center gap-2 text-xs text-slate-700 ${className}`}
+    >
       <span className="font-medium text-slate-600">Hospital:</span>
       <select
+        id={selectId}
+        name="active_hospital_id"
         aria-label="Active Hospital"
         value={selectedHospitalId ?? ""}
         onChange={(event) => {

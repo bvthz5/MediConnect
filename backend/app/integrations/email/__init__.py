@@ -11,7 +11,14 @@ from app.integrations.email.contracts import (
     TransactionalEmailReceipt,
     TransactionalEmailType,
 )
+from app.integrations.email.graph_mail import MicrosoftGraphMailProvider
 from app.integrations.email.microsoft_graph import MicrosoftGraphInvitationProvider
+from app.integrations.email.templates import (
+    RenderedEmail,
+    render_graph_b2b_custom_message,
+    render_hospital_admin_invitation_email,
+    render_transactional_notification_email,
+)
 
 __all__ = [
     "AzureCommunicationServicesEmailProvider",
@@ -20,8 +27,13 @@ __all__ = [
     "GraphInvitationRequest",
     "GraphInvitationResult",
     "MicrosoftGraphInvitationProvider",
+    "MicrosoftGraphMailProvider",
+    "RenderedEmail",
     "TransactionalEmailMessage",
     "TransactionalEmailProvider",
     "TransactionalEmailReceipt",
     "TransactionalEmailType",
+    "render_graph_b2b_custom_message",
+    "render_hospital_admin_invitation_email",
+    "render_transactional_notification_email",
 ]

@@ -3,9 +3,12 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel
 
-from app.core.dependencies import get_correlation_id, get_current_user
+from app.core.dependencies import bearer_scheme, get_correlation_id, get_current_user
 from app.core.security import AuthenticatedUser
+from app.core.token_revocation import get_token_revocation_store
 from app.modules.identity.dependencies import get_current_principal, get_identity_service
 from app.modules.identity.schemas import (
     AuthenticatedPrincipal,
@@ -61,6 +64,31 @@ async def read_current_principal(
             for m in principal.hospital_memberships
         ],
     )
+
+
+class LogoutResponse(BaseModel):
+    status: str
+    revoked: bool
+
+
+@router.post(
+    "/logout",
+    response_model=LogoutResponse,
+    summary="Revoke active bearer token and record an immutable sign-out audit event",
+)
+async def logout_current_session(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    service: Annotated[IdentityService, Depends(get_identity_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> LogoutResponse:
+    """Revoke the caller's active bearer token server-side so replayed tokens are rejected."""
+    revoked = False
+    if credentials is not None and credentials.credentials:
+        get_token_revocation_store().revoke_token(credentials.credentials)
+        revoked = True
+    service.record_logout(principal, correlation_id=correlation_id)
+    return LogoutResponse(status="signed_out", revoked=revoked)
 
 
 @router.post(
