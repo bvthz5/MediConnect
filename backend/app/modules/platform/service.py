@@ -1598,12 +1598,19 @@ class PlatformRepository:
         *,
         search: str | None = None,
         is_active: bool | None = None,
+        source_type: str | None = "Global",
         sort_by: str = "specialization_name",
         sort_dir: SortDirection = "asc",
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[PlatformSpecializationItem], int]:
         filters: list[ColumnElement[bool]] = []
+        if source_type == "Global":
+            filters.append(Specialization.source_type == "Global")
+            filters.append(Specialization.hospital_id.is_(None))
+        elif source_type == "HospitalLocal":
+            filters.append(Specialization.source_type == "HospitalLocal")
+            filters.append(Specialization.hospital_id.is_not(None))
         if search:
             term = search.strip().lower()
             if term:
@@ -1680,13 +1687,33 @@ class PlatformRepository:
         except SQLAlchemyError:
             doc_count_map = {}
 
+        owner_hospital_ids = sorted({int(s.hospital_id) for s in rows if s.hospital_id is not None})
+        owner_hospital_map: dict[int, tuple[str, str]] = {}
+        if owner_hospital_ids:
+            for ohid, ohcode, ohname in self.session.execute(
+                select(Hospital.hospital_id, Hospital.hospital_code, Hospital.hospital_name).where(
+                    Hospital.hospital_id.in_(owner_hospital_ids)
+                )
+            ).all():
+                owner_hospital_map[int(ohid)] = (str(ohcode), str(ohname))
+
         items: list[PlatformSpecializationItem] = []
         for s in rows:
             hospitals = usage_map.get(s.specialization_id, [])
+            owner_info = (
+                owner_hospital_map.get(int(s.hospital_id))
+                if s.hospital_id is not None
+                else None
+            )
             items.append(
                 PlatformSpecializationItem(
                     specialization_id=s.specialization_id,
                     specialization_name=s.specialization_name,
+                    description=s.description,
+                    source_type="HospitalLocal" if s.source_type == "HospitalLocal" else "Global",
+                    hospital_id=s.hospital_id,
+                    hospital_code=owner_info[0] if owner_info else None,
+                    hospital_name=owner_info[1] if owner_info else None,
                     is_active=bool(s.is_active),
                     hospital_count=len(hospitals),
                     active_hospital_count=sum(1 for h in hospitals if h.is_active),
@@ -3653,6 +3680,7 @@ class PlatformService:
         *,
         search: str | None = None,
         is_active: bool | None = None,
+        source_type: str | None = "Global",
         sort_by: str = "specialization_name",
         sort_dir: SortDirection = "asc",
         page: int = 1,
@@ -3662,6 +3690,7 @@ class PlatformService:
         items, total = self.repository.list_global_specializations(
             search=search,
             is_active=is_active,
+            source_type=source_type,
             sort_by=sort_by,
             sort_dir=sort_dir,
             page=page,
@@ -3685,13 +3714,20 @@ class PlatformService:
         _require_super_admin(principal)
         existing = self.repository.session.execute(
             select(Specialization).where(
-                func.lower(Specialization.specialization_name)
-                == payload.specialization_name.lower()
+                Specialization.hospital_id.is_(None),
+                Specialization.normalized_name == payload.specialization_name.strip().lower(),
             )
         ).scalar_one_or_none()
         if existing is not None:
             raise ConflictError("This specialization already exists in the global catalog.")
-        row = Specialization(specialization_name=payload.specialization_name, is_active=True)
+        row = Specialization(
+            specialization_name=payload.specialization_name,
+            normalized_name=payload.specialization_name.strip().lower(),
+            source_type="Global",
+            hospital_id=None,
+            is_active=True,
+            created_by_user_id=principal.user_id,
+        )
         self.repository.session.add(row)
         self.repository.session.flush()
         self.repository.add_audit(
@@ -3724,14 +3760,21 @@ class PlatformService:
         ).scalar_one_or_none()
         if row is None:
             raise NotFoundError(f"Specialization {specialization_id} was not found.")
+        if row.source_type != "Global" or row.hospital_id is not None:
+            raise DomainValidationError(
+                "Hospital-specific specializations cannot be modified or promoted "
+                "via the global catalog.",
+                error_code="hospital_local_specialization_immutable",
+            )
         changes = payload.model_dump(exclude_unset=True)
         if (
             "specialization_name" in changes
             and changes["specialization_name"] is not None
             and self.repository.session.execute(
                 select(Specialization.specialization_id).where(
-                    func.lower(Specialization.specialization_name)
-                    == str(changes["specialization_name"]).lower(),
+                    Specialization.hospital_id.is_(None),
+                    Specialization.normalized_name
+                    == str(changes["specialization_name"]).strip().lower(),
                     Specialization.specialization_id != specialization_id,
                 )
             ).scalar_one_or_none()

@@ -189,8 +189,12 @@ export function HospitalPreferencesPanel() {
           </h3>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700">Opening Time</label>
+              <label htmlFor="pref-opening-time" className="block text-xs font-medium text-slate-700">
+                Opening Time
+              </label>
               <input
+                id="pref-opening-time"
+                name="opening_time"
                 type="time"
                 value={form.opening_time}
                 onChange={(e) => setForm((f) => ({ ...f, opening_time: e.target.value }))}
@@ -198,8 +202,12 @@ export function HospitalPreferencesPanel() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Closing Time</label>
+              <label htmlFor="pref-closing-time" className="block text-xs font-medium text-slate-700">
+                Closing Time
+              </label>
               <input
+                id="pref-closing-time"
+                name="closing_time"
                 type="time"
                 value={form.closing_time}
                 onChange={(e) => setForm((f) => ({ ...f, closing_time: e.target.value }))}
@@ -238,10 +246,12 @@ export function HospitalPreferencesPanel() {
           </h3>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label htmlFor="pref-default-slot-minutes" className="block text-xs font-medium text-slate-700">
                 Default Slot (min)
               </label>
               <input
+                id="pref-default-slot-minutes"
+                name="default_slot_minutes"
                 type="number"
                 min={10}
                 max={120}
@@ -253,8 +263,12 @@ export function HospitalPreferencesPanel() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Buffer (min)</label>
+              <label htmlFor="pref-buffer-minutes" className="block text-xs font-medium text-slate-700">
+                Buffer (min)
+              </label>
               <input
+                id="pref-buffer-minutes"
+                name="buffer_minutes"
                 type="number"
                 min={0}
                 max={60}
@@ -266,8 +280,12 @@ export function HospitalPreferencesPanel() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Max Advance (days)</label>
+              <label htmlFor="pref-max-advance-days" className="block text-xs font-medium text-slate-700">
+                Max Advance (days)
+              </label>
               <input
+                id="pref-max-advance-days"
+                name="max_advance_days"
                 type="number"
                 min={1}
                 max={365}
@@ -279,10 +297,12 @@ export function HospitalPreferencesPanel() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label htmlFor="pref-cancellation-window-hours" className="block text-xs font-medium text-slate-700">
                 Cancel Notice (hrs)
               </label>
               <input
+                id="pref-cancellation-window-hours"
+                name="cancellation_window_hours"
                 type="number"
                 min={0}
                 max={168}
@@ -298,16 +318,20 @@ export function HospitalPreferencesPanel() {
             </div>
           </div>
           <div className="flex flex-wrap gap-4 pt-1 text-xs">
-            <label className="flex items-center gap-2">
+            <label htmlFor="pref-allow-online-booking" className="flex items-center gap-2">
               <input
+                id="pref-allow-online-booking"
+                name="allow_online_booking"
                 type="checkbox"
                 checked={form.allow_online_booking}
                 onChange={(e) => setForm((f) => ({ ...f, allow_online_booking: e.target.checked }))}
               />
               Allow Online Telehealth
             </label>
-            <label className="flex items-center gap-2">
+            <label htmlFor="pref-allow-waiting-list" className="flex items-center gap-2">
               <input
+                id="pref-allow-waiting-list"
+                name="allow_waiting_list"
                 type="checkbox"
                 checked={form.allow_waiting_list}
                 onChange={(e) => setForm((f) => ({ ...f, allow_waiting_list: e.target.checked }))}
@@ -323,24 +347,30 @@ export function HospitalPreferencesPanel() {
             Notifications &amp; Security
           </h3>
           <div className="space-y-2 text-xs">
-            <label className="flex items-center gap-2">
+            <label htmlFor="pref-reminder-24h" className="flex items-center gap-2">
               <input
+                id="pref-reminder-24h"
+                name="reminder_24h_enabled"
                 type="checkbox"
                 checked={form.reminder_24h_enabled}
                 onChange={(e) => setForm((f) => ({ ...f, reminder_24h_enabled: e.target.checked }))}
               />
               Send 24-hour appointment reminders
             </label>
-            <label className="flex items-center gap-2">
+            <label htmlFor="pref-reminder-1h" className="flex items-center gap-2">
               <input
+                id="pref-reminder-1h"
+                name="reminder_1h_enabled"
                 type="checkbox"
                 checked={form.reminder_1h_enabled}
                 onChange={(e) => setForm((f) => ({ ...f, reminder_1h_enabled: e.target.checked }))}
               />
               Send 1-hour appointment reminders
             </label>
-            <label className="flex items-center gap-2">
+            <label htmlFor="pref-waiting-list-alerts" className="flex items-center gap-2">
               <input
+                id="pref-waiting-list-alerts"
+                name="waiting_list_alerts_enabled"
                 type="checkbox"
                 checked={form.waiting_list_alerts_enabled}
                 onChange={(e) =>
@@ -351,10 +381,12 @@ export function HospitalPreferencesPanel() {
             </label>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label htmlFor="pref-session-idle-minutes" className="block text-xs font-medium text-slate-700">
               Idle Session Timeout (minutes)
             </label>
             <input
+              id="pref-session-idle-minutes"
+              name="session_idle_minutes"
               type="number"
               min={5}
               max={240}
@@ -374,8 +406,12 @@ export function HospitalPreferencesPanel() {
           </h3>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700">Timezone</label>
+              <label htmlFor="pref-timezone" className="block text-xs font-medium text-slate-700">
+                Timezone
+              </label>
               <select
+                id="pref-timezone"
+                name="timezone"
                 value={form.timezone}
                 onChange={(e) => setForm((f) => ({ ...f, timezone: e.target.value }))}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
@@ -388,8 +424,12 @@ export function HospitalPreferencesPanel() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Date Format</label>
+              <label htmlFor="pref-date-format" className="block text-xs font-medium text-slate-700">
+                Date Format
+              </label>
               <select
+                id="pref-date-format"
+                name="date_format"
                 value={form.date_format}
                 onChange={(e) =>
                   setForm((f) => ({
@@ -405,8 +445,12 @@ export function HospitalPreferencesPanel() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Primary Brand Hex</label>
+              <label htmlFor="pref-primary-color" className="block text-xs font-medium text-slate-700">
+                Primary Brand Hex
+              </label>
               <input
+                id="pref-primary-color"
+                name="primary_color"
                 type="text"
                 value={form.primary_color}
                 onChange={(e) => setForm((f) => ({ ...f, primary_color: e.target.value }))}
@@ -414,8 +458,12 @@ export function HospitalPreferencesPanel() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Accent Brand Hex</label>
+              <label htmlFor="pref-accent-color" className="block text-xs font-medium text-slate-700">
+                Accent Brand Hex
+              </label>
               <input
+                id="pref-accent-color"
+                name="accent_color"
                 type="text"
                 value={form.accent_color}
                 onChange={(e) => setForm((f) => ({ ...f, accent_color: e.target.value }))}

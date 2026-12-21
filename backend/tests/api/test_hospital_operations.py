@@ -161,9 +161,24 @@ def _create_sqlite_schema(engine) -> None:  # type: ignore[no-untyped-def]
         """
         CREATE TABLE Specialization (
             SpecializationID INTEGER PRIMARY KEY AUTOINCREMENT,
-            SpecializationName TEXT NOT NULL UNIQUE,
-            IsActive INTEGER NOT NULL DEFAULT 1
+            HospitalID INTEGER NULL,
+            SpecializationName TEXT NOT NULL,
+            NormalizedName TEXT NOT NULL,
+            Description TEXT NULL,
+            SourceType TEXT NOT NULL DEFAULT 'Global',
+            IsActive INTEGER NOT NULL DEFAULT 1,
+            CreatedByUserID INTEGER NULL,
+            CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UpdatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
+        """,
+        """
+        CREATE UNIQUE INDEX UX_Specialization_Global_NormalizedName
+        ON Specialization (NormalizedName) WHERE HospitalID IS NULL
+        """,
+        """
+        CREATE UNIQUE INDEX UX_Specialization_HospitalLocal_NormalizedName
+        ON Specialization (HospitalID, NormalizedName) WHERE HospitalID IS NOT NULL
         """,
         """
         CREATE TABLE HospitalSpecialization (

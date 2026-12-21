@@ -33,6 +33,8 @@ _POST_INITIAL_INDEXES = frozenset(
         "UX_HospitalNameChangeRequest_ActivePerHospital",
         "IX_DepartmentSpecialization_Hospital_Dept",
         "IX_DepartmentSpecialization_Hospital_Spec",
+        "UX_Specialization_Global_NormalizedName",
+        "UX_Specialization_HospitalLocal_NormalizedName",
     }
 )
 _INITIAL_TABLES = frozenset(EXPECTED_TABLE_COLUMNS.keys()) - _POST_INITIAL_TABLES

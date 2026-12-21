@@ -267,6 +267,7 @@ export function FilterBar({
   hasActiveFilters?: boolean;
   onReset?: () => void;
 }) {
+  const searchInputId = useId();
   return (
     <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-slate-200/90 bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
       {onSearchChange !== undefined && (
@@ -276,6 +277,8 @@ export function FilterBar({
             className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
           />
           <input
+            id={searchInputId}
+            name="search"
             type="search"
             aria-label={searchLabel}
             value={searchValue ?? ""}
@@ -695,6 +698,7 @@ export function ConfirmDialog({
             </label>
             <input
               id={reasonId}
+              name="confirmation_reason"
               type="text"
               value={reason}
               onChange={(e) => setReason(e.target.value)}

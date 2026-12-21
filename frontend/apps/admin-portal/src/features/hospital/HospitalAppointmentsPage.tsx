@@ -254,6 +254,8 @@ export function HospitalAppointmentsPage() {
         }}
       >
         <select
+          id="appt-status-filter"
+          name="appointment_status_filter"
           aria-label="Filter by appointment status"
           value={statusFilter}
           onChange={(e) => {
@@ -270,6 +272,8 @@ export function HospitalAppointmentsPage() {
         </select>
 
         <select
+          id="appt-mode-filter"
+          name="appointment_mode_filter"
           aria-label="Filter by mode"
           value={modeFilter}
           onChange={(e) => {
@@ -284,6 +288,8 @@ export function HospitalAppointmentsPage() {
         </select>
 
         <select
+          id="appt-doctor-filter"
+          name="appointment_doctor_filter"
           aria-label="Filter by doctor"
           value={doctorFilter}
           onChange={(e) => {
@@ -301,6 +307,8 @@ export function HospitalAppointmentsPage() {
         </select>
 
         <select
+          id="appt-department-filter"
+          name="appointment_department_filter"
           aria-label="Filter by department"
           value={departmentFilter}
           onChange={(e) => {
@@ -318,6 +326,8 @@ export function HospitalAppointmentsPage() {
         </select>
 
         <input
+          id="appt-date-from"
+          name="date_from"
           type="date"
           aria-label="From date"
           value={dateFrom}
@@ -328,6 +338,8 @@ export function HospitalAppointmentsPage() {
           className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700"
         />
         <input
+          id="appt-date-to"
+          name="date_to"
           type="date"
           aria-label="To date"
           value={dateTo}
@@ -612,7 +624,7 @@ export function HospitalAppointmentsPage() {
 
             <div className="mt-4 space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="reschedule-slot-id" className="block text-xs font-semibold text-slate-700">
                   Available Replacement Slot
                 </label>
                 {rescheduleSlotsQuery.isPending ? (
@@ -624,6 +636,8 @@ export function HospitalAppointmentsPage() {
                   </p>
                 ) : (
                   <select
+                    id="reschedule-slot-id"
+                    name="replacement_slot_id"
                     value={rescheduleSlotId}
                     onChange={(e) => setRescheduleSlotId(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
@@ -640,10 +654,12 @@ export function HospitalAppointmentsPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="reschedule-reason" className="block text-xs font-semibold text-slate-700">
                   Reason (optional)
                 </label>
                 <input
+                  id="reschedule-reason"
+                  name="reschedule_reason"
                   type="text"
                   value={rescheduleReason}
                   onChange={(e) => setRescheduleReason(e.target.value)}

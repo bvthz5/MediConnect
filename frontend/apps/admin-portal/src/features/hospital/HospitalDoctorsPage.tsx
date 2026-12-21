@@ -388,6 +388,8 @@ export function HospitalDoctorsPage() {
         }}
       >
         <select
+          id="doctor-status-filter"
+          name="doctor_status_filter"
           aria-label="Filter by doctor status"
           value={statusFilter}
           onChange={(e) => {
@@ -403,6 +405,8 @@ export function HospitalDoctorsPage() {
         </select>
 
         <select
+          id="doctor-department-filter"
+          name="doctor_department_filter"
           aria-label="Filter by department"
           value={departmentFilter}
           onChange={(e) => {
@@ -420,6 +424,8 @@ export function HospitalDoctorsPage() {
         </select>
 
         <select
+          id="doctor-specialization-filter"
+          name="doctor_specialization_filter"
           aria-label="Filter by specialization"
           value={specializationFilter}
           onChange={(e) => {
@@ -631,6 +637,8 @@ export function HospitalDoctorsPage() {
               </label>
               <input
                 id="doc-first-name"
+                name="first_name"
+                autoComplete="given-name"
                 type="text"
                 required
                 value={firstName}
@@ -644,6 +652,8 @@ export function HospitalDoctorsPage() {
               </label>
               <input
                 id="doc-last-name"
+                name="last_name"
+                autoComplete="family-name"
                 type="text"
                 required
                 value={lastName}
@@ -660,6 +670,7 @@ export function HospitalDoctorsPage() {
               </label>
               <input
                 id="doc-reg-no"
+                name="registration_number"
                 type="text"
                 required
                 placeholder="e.g. GMC-782341"
@@ -674,6 +685,8 @@ export function HospitalDoctorsPage() {
               </label>
               <input
                 id="doc-email"
+                name="email"
+                autoComplete="email"
                 type="email"
                 required
                 placeholder="doctor@hospital.org"
@@ -691,6 +704,7 @@ export function HospitalDoctorsPage() {
               </label>
               <select
                 id="doc-status"
+                name="doctor_status"
                 value={initialStatus}
                 onChange={(e) => setInitialStatus(e.target.value as DoctorStatus)}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
@@ -701,8 +715,10 @@ export function HospitalDoctorsPage() {
               </select>
             </div>
             <div className="flex items-end pb-2">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+              <label htmlFor="doc-online-enabled" className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
                 <input
+                  id="doc-online-enabled"
+                  name="is_online_enabled"
                   type="checkbox"
                   checked={onlineEnabled}
                   onChange={(e) => setOnlineEnabled(e.target.checked)}
@@ -719,6 +735,7 @@ export function HospitalDoctorsPage() {
             </label>
             <textarea
               id="doc-summary"
+              name="profile_summary"
               rows={2}
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
@@ -731,40 +748,46 @@ export function HospitalDoctorsPage() {
             <div>
               <p className="text-xs font-medium text-slate-700">Assign Departments</p>
               <div className="mt-1.5 flex max-h-28 flex-wrap gap-2 overflow-y-auto rounded-md border border-slate-200 bg-slate-50/70 p-2.5">
-                {departments.map((d) => (
-                  <label
-                    key={d.department_id}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedDeptIds.includes(d.department_id)}
-                      onChange={() => {
-                        const nextDepts = toggleId(selectedDeptIds, d.department_id);
-                        setSelectedDeptIds(nextDepts);
-                        const hasMappings = departments.some(
-                          (dept) => (dept.associated_specializations?.length ?? 0) > 0,
-                        );
-                        if (hasMappings) {
-                          const allowedSpecIds = new Set(
-                            departments
-                              .filter((dept) => nextDepts.includes(dept.department_id))
-                              .flatMap((dept) =>
-                                (dept.associated_specializations ?? []).map(
-                                  (sp) => sp.specialization_id,
+                {departments.map((d) => {
+                  const checkboxId = `create-doc-dept-${d.department_id}`;
+                  return (
+                    <label
+                      key={d.department_id}
+                      htmlFor={checkboxId}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700"
+                    >
+                      <input
+                        id={checkboxId}
+                        name={`create_doc_department_${d.department_id}`}
+                        type="checkbox"
+                        checked={selectedDeptIds.includes(d.department_id)}
+                        onChange={() => {
+                          const nextDepts = toggleId(selectedDeptIds, d.department_id);
+                          setSelectedDeptIds(nextDepts);
+                          const hasMappings = departments.some(
+                            (dept) => (dept.associated_specializations?.length ?? 0) > 0,
+                          );
+                          if (hasMappings) {
+                            const allowedSpecIds = new Set(
+                              departments
+                                .filter((dept) => nextDepts.includes(dept.department_id))
+                                .flatMap((dept) =>
+                                  (dept.associated_specializations ?? []).map(
+                                    (sp) => sp.specialization_id,
+                                  ),
                                 ),
-                              ),
-                          );
-                          setSelectedSpecIds((prev) =>
-                            prev.filter((sid) => allowedSpecIds.has(sid)),
-                          );
-                        }
-                      }}
-                      className="rounded border-slate-300 text-teal-700"
-                    />
-                    {d.department_name}
-                  </label>
-                ))}
+                            );
+                            setSelectedSpecIds((prev) =>
+                              prev.filter((sid) => allowedSpecIds.has(sid)),
+                            );
+                          }
+                        }}
+                        className="rounded border-slate-300 text-teal-700"
+                      />
+                      {d.department_name}
+                    </label>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -780,9 +803,10 @@ export function HospitalDoctorsPage() {
                   (dept.associated_specializations ?? []).map((sp) => sp.specialization_id),
                 ),
             );
+            const activeSpecs = specializations.filter((s) => s.is_active);
             const visibleSpecs = hasMappings
-              ? specializations.filter((s) => allowedSpecIds.has(s.specialization_id))
-              : specializations;
+              ? activeSpecs.filter((s) => allowedSpecIds.has(s.specialization_id))
+              : activeSpecs;
             return (
               <div>
                 <p className="text-xs font-medium text-slate-700">Assign Specializations</p>
@@ -796,22 +820,28 @@ export function HospitalDoctorsPage() {
                       No specializations are linked to the selected departments.
                     </span>
                   ) : (
-                    visibleSpecs.map((s) => (
-                      <label
-                        key={s.specialization_id}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedSpecIds.includes(s.specialization_id)}
-                          onChange={() =>
-                            setSelectedSpecIds((prev) => toggleId(prev, s.specialization_id))
-                          }
-                          className="rounded border-slate-300 text-teal-700"
-                        />
-                        {s.specialization_name}
-                      </label>
-                    ))
+                    visibleSpecs.map((s) => {
+                      const checkboxId = `create-doc-spec-${s.specialization_id}`;
+                      return (
+                        <label
+                          key={s.specialization_id}
+                          htmlFor={checkboxId}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700"
+                        >
+                          <input
+                            id={checkboxId}
+                            name={`create_doc_specialization_${s.specialization_id}`}
+                            type="checkbox"
+                            checked={selectedSpecIds.includes(s.specialization_id)}
+                            onChange={() =>
+                              setSelectedSpecIds((prev) => toggleId(prev, s.specialization_id))
+                            }
+                            className="rounded border-slate-300 text-teal-700"
+                          />
+                          {s.specialization_name}
+                        </label>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -819,8 +849,10 @@ export function HospitalDoctorsPage() {
           })()}
 
           <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
-            <label className="flex items-start gap-2.5 text-xs text-slate-800">
+            <label htmlFor="doc-send-invitation" className="flex items-start gap-2.5 text-xs text-slate-800">
               <input
+                id="doc-send-invitation"
+                name="send_invitation"
                 type="checkbox"
                 checked={sendInvitation}
                 onChange={(e) => {
@@ -878,6 +910,8 @@ export function HospitalDoctorsPage() {
               </label>
               <input
                 id="edit-doc-first"
+                name="edit_first_name"
+                autoComplete="given-name"
                 type="text"
                 required
                 value={firstName}
@@ -891,6 +925,8 @@ export function HospitalDoctorsPage() {
               </label>
               <input
                 id="edit-doc-last"
+                name="edit_last_name"
+                autoComplete="family-name"
                 type="text"
                 required
                 value={lastName}
@@ -905,6 +941,7 @@ export function HospitalDoctorsPage() {
             </label>
             <input
               id="edit-doc-reg"
+              name="edit_registration_number"
               type="text"
               required
               value={regNo}
@@ -918,14 +955,17 @@ export function HospitalDoctorsPage() {
             </label>
             <textarea
               id="edit-doc-summary"
+              name="edit_profile_summary"
               rows={3}
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+          <label htmlFor="edit-doc-online-enabled" className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
             <input
+              id="edit-doc-online-enabled"
+              name="edit_is_online_enabled"
               type="checkbox"
               checked={onlineEnabled}
               onChange={(e) => setOnlineEnabled(e.target.checked)}
@@ -934,8 +974,10 @@ export function HospitalDoctorsPage() {
             Online telehealth consultations enabled
           </label>
           <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
-            <label className="flex items-start gap-2.5 text-xs text-slate-800">
+            <label htmlFor="doc-send-invitation" className="flex items-start gap-2.5 text-xs text-slate-800">
               <input
+                id="doc-send-invitation"
+                name="send_invitation"
                 type="checkbox"
                 checked={sendInvitation}
                 onChange={(e) => {
@@ -1084,21 +1126,27 @@ export function HospitalDoctorsPage() {
               </div>
               {editingDepts ? (
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {departments.map((d) => (
-                    <label
-                      key={d.department_id}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 px-2.5 py-1 text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={draftDeptIds.includes(d.department_id)}
-                        onChange={() =>
-                          setDraftDeptIds((prev) => toggleId(prev, d.department_id))
-                        }
-                      />
-                      {d.department_name}
-                    </label>
-                  ))}
+                  {departments.map((d) => {
+                    const checkboxId = `drawer-doc-dept-${d.department_id}`;
+                    return (
+                      <label
+                        key={d.department_id}
+                        htmlFor={checkboxId}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 px-2.5 py-1 text-xs"
+                      >
+                        <input
+                          id={checkboxId}
+                          name={`drawer_doc_department_${d.department_id}`}
+                          type="checkbox"
+                          checked={draftDeptIds.includes(d.department_id)}
+                          onChange={() =>
+                            setDraftDeptIds((prev) => toggleId(prev, d.department_id))
+                          }
+                        />
+                        {d.department_name}
+                      </label>
+                    );
+                  })}
                 </div>
               ) : detailQuery.data.departments.length > 0 ? (
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -1159,21 +1207,60 @@ export function HospitalDoctorsPage() {
               </div>
               {editingSpecs ? (
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {specializations.map((s) => (
-                    <label
-                      key={s.specialization_id}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 px-2.5 py-1 text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={draftSpecIds.includes(s.specialization_id)}
-                        onChange={() =>
-                          setDraftSpecIds((prev) => toggleId(prev, s.specialization_id))
-                        }
-                      />
-                      {s.specialization_name}
-                    </label>
-                  ))}
+                  {(() => {
+                    const docDeptIds = detailQuery.data!.departments.map((d) => d.department_id);
+                    const hasMappings = departments.some(
+                      (dept) => (dept.associated_specializations?.length ?? 0) > 0,
+                    );
+                    const allowedSpecIds = new Set(
+                      departments
+                        .filter((dept) => docDeptIds.includes(dept.department_id))
+                        .flatMap((dept) =>
+                          (dept.associated_specializations ?? []).map((sp) => sp.specialization_id),
+                        ),
+                    );
+                    const filteredSpecs = specializations.filter((s) => {
+                      const isAlreadyAssigned = draftSpecIds.includes(s.specialization_id);
+                      if (!s.is_active && !isAlreadyAssigned) return false;
+                      if (hasMappings && !isAlreadyAssigned) {
+                        return allowedSpecIds.has(s.specialization_id);
+                      }
+                      return true;
+                    });
+                    if (filteredSpecs.length === 0) {
+                      return (
+                        <span className="text-xs text-slate-500">
+                          No specializations are linked to this doctor&apos;s assigned departments.
+                        </span>
+                      );
+                    }
+                    return filteredSpecs.map((s) => {
+                      const checkboxId = `drawer-doc-spec-${s.specialization_id}`;
+                      return (
+                        <label
+                          key={s.specialization_id}
+                          htmlFor={checkboxId}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 px-2.5 py-1 text-xs"
+                        >
+                          <input
+                            id={checkboxId}
+                            name={`drawer_doc_specialization_${s.specialization_id}`}
+                            type="checkbox"
+                            checked={draftSpecIds.includes(s.specialization_id)}
+                            onChange={() =>
+                              setDraftSpecIds((prev) => toggleId(prev, s.specialization_id))
+                            }
+                          />
+                          <span>{s.specialization_name}</span>
+                          {s.source_type === "HospitalLocal" && (
+                            <span className="rounded bg-indigo-50 px-1 text-[10px] text-indigo-700">
+                              Local
+                            </span>
+                          )}
+                        </label>
+                      );
+                    });
+                  })()}
                 </div>
               ) : detailQuery.data.specializations.length > 0 ? (
                 <div className="mt-2.5 flex flex-wrap gap-1.5">

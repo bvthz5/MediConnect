@@ -281,6 +281,7 @@ export function DepartmentsPage() {
           </label>
           <input
             id="dept-search"
+            name="department_search"
             type="search"
             value={search}
             onChange={(e) => {
@@ -297,6 +298,7 @@ export function DepartmentsPage() {
           </label>
           <select
             id="dept-status-filter"
+            name="department_status_filter"
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value as MasterDataStatusFilter);
@@ -315,6 +317,7 @@ export function DepartmentsPage() {
           </label>
           <select
             id="dept-sort"
+            name="department_sort"
             value={sortOption}
             onChange={(e) => {
               setSortOption(e.target.value as "name_asc" | "name_desc" | "status_desc");
@@ -514,6 +517,7 @@ export function DepartmentsPage() {
                   id="department_name"
                   type="text"
                   {...form.register("department_name")}
+                  name="department_name"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
                 />
                 {form.formState.errors.department_name && (
@@ -530,6 +534,7 @@ export function DepartmentsPage() {
                   id="description"
                   rows={3}
                   {...form.register("description")}
+                  name="description"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
                 />
                 {form.formState.errors.description && (
@@ -621,25 +626,31 @@ export function DepartmentsPage() {
                 {editingSpecsDeptId === detailDepartment.department_id ? (
                   <div className="mt-2 space-y-2">
                     <div className="flex max-h-36 flex-wrap gap-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2">
-                      {(allSpecializationsQuery.data?.items ?? []).map((spec) => (
-                        <label
-                          key={spec.specialization_id}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1 text-xs"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={draftDeptSpecIds.includes(spec.specialization_id)}
-                            onChange={() =>
-                              setDraftDeptSpecIds((prev) =>
-                                prev.includes(spec.specialization_id)
-                                  ? prev.filter((id) => id !== spec.specialization_id)
-                                  : [...prev, spec.specialization_id],
-                              )
-                            }
-                          />
-                          {spec.specialization_name}
-                        </label>
-                      ))}
+                      {(allSpecializationsQuery.data?.items ?? []).map((spec) => {
+                        const checkboxId = `dept-spec-assoc-${spec.specialization_id}`;
+                        return (
+                          <label
+                            key={spec.specialization_id}
+                            htmlFor={checkboxId}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                          >
+                            <input
+                              id={checkboxId}
+                              name={`dept_specialization_${spec.specialization_id}`}
+                              type="checkbox"
+                              checked={draftDeptSpecIds.includes(spec.specialization_id)}
+                              onChange={() =>
+                                setDraftDeptSpecIds((prev) =>
+                                  prev.includes(spec.specialization_id)
+                                    ? prev.filter((id) => id !== spec.specialization_id)
+                                    : [...prev, spec.specialization_id],
+                                )
+                              }
+                            />
+                            {spec.specialization_name}
+                          </label>
+                        );
+                      })}
                     </div>
                     <div className="flex justify-end gap-2">
                       <button

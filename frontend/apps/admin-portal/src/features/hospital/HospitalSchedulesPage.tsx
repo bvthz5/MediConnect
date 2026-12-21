@@ -369,6 +369,7 @@ export function HospitalSchedulesPage() {
           </label>
           <select
             id="sched-doctor-filter"
+            name="schedule_doctor_filter"
             value={doctorFilter}
             onChange={(e) => setDoctorFilter(e.target.value)}
             className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-teal-600 focus:bg-white focus:outline-none"
@@ -716,6 +717,7 @@ export function HospitalSchedulesPage() {
               </label>
               <select
                 id="wh-doc"
+                name="working_hour_doctor_id"
                 required
                 value={whDoctorId}
                 onChange={(e) => setWhDoctorId(e.target.value)}
@@ -736,6 +738,7 @@ export function HospitalSchedulesPage() {
             </label>
             <select
               id="wh-dow"
+              name="day_of_week"
               value={whDayOfWeek}
               onChange={(e) => setWhDayOfWeek(Number(e.target.value))}
               className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -754,6 +757,7 @@ export function HospitalSchedulesPage() {
               </label>
               <input
                 id="wh-start"
+                name="start_time"
                 type="time"
                 required
                 value={whStart}
@@ -767,6 +771,7 @@ export function HospitalSchedulesPage() {
               </label>
               <input
                 id="wh-end"
+                name="end_time"
                 type="time"
                 required
                 value={whEnd}
@@ -775,8 +780,10 @@ export function HospitalSchedulesPage() {
               />
             </div>
           </div>
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+          <label htmlFor="wh-active" className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
             <input
+              id="wh-active"
+              name="working_hour_is_active"
               type="checkbox"
               checked={whActive}
               onChange={(e) => setWhActive(e.target.checked)}
@@ -833,6 +840,7 @@ export function HospitalSchedulesPage() {
             </label>
             <select
               id="lv-doc"
+              name="leave_doctor_id"
               required
               value={leaveDoctorId}
               onChange={(e) => setLeaveDoctorId(e.target.value)}
@@ -853,6 +861,7 @@ export function HospitalSchedulesPage() {
               </label>
               <input
                 id="lv-start"
+                name="leave_start_date"
                 type="date"
                 required
                 value={leaveStart}
@@ -866,6 +875,7 @@ export function HospitalSchedulesPage() {
               </label>
               <input
                 id="lv-end"
+                name="leave_end_date"
                 type="date"
                 required
                 value={leaveEnd}
@@ -880,6 +890,7 @@ export function HospitalSchedulesPage() {
             </label>
             <input
               id="lv-reason"
+              name="leave_reason"
               type="text"
               value={leaveReason}
               onChange={(e) => setLeaveReason(e.target.value)}
@@ -930,6 +941,7 @@ export function HospitalSchedulesPage() {
             </label>
             <input
               id="hol-date"
+              name="holiday_date"
               type="date"
               required
               value={holidayDate}
@@ -943,6 +955,7 @@ export function HospitalSchedulesPage() {
             </label>
             <input
               id="hol-name"
+              name="holiday_name"
               type="text"
               required
               placeholder="e.g. National Health Day"
@@ -1001,6 +1014,7 @@ export function HospitalSchedulesPage() {
             </label>
             <select
               id="slot-doc"
+              name="slot_doctor_id"
               required
               value={slotDoctorId}
               onChange={(e) => setSlotDoctorId(e.target.value)}
@@ -1021,6 +1035,7 @@ export function HospitalSchedulesPage() {
               </label>
               <input
                 id="slot-start"
+                name="slot_start_date"
                 type="date"
                 required
                 value={slotStartDate}
@@ -1034,6 +1049,7 @@ export function HospitalSchedulesPage() {
               </label>
               <input
                 id="slot-end"
+                name="slot_end_date"
                 type="date"
                 required
                 value={slotEndDate}
@@ -1048,6 +1064,7 @@ export function HospitalSchedulesPage() {
             </label>
             <select
               id="slot-dur"
+              name="slot_duration_minutes"
               value={slotDuration}
               onChange={(e) => setSlotDuration(Number(e.target.value))}
               className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"

@@ -19,7 +19,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.mssql import BIT, DATETIME2, NVARCHAR
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.database.base import Base
 
@@ -311,19 +311,88 @@ class Department(Base):
 
 
 class Specialization(Base):
-    """Controlled list of doctor specializations used to search for doctors."""
+    """Clinical specializations (SuperAdmin global catalog or hospital-local records)."""
 
     __tablename__ = "Specialization"
+    __table_args__ = (
+        CheckConstraint(
+            "SourceType IN (N'Global', N'HospitalLocal')",
+            name="CK_Specialization_SourceType",
+        ),
+        CheckConstraint(
+            "(SourceType = N'Global' AND HospitalID IS NULL) OR "
+            "(SourceType = N'HospitalLocal' AND HospitalID IS NOT NULL)",
+            name="CK_Specialization_SourceHospitalConsistency",
+        ),
+        Index(
+            "UX_Specialization_Global_NormalizedName",
+            "NormalizedName",
+            unique=True,
+            sqlite_where=text("HospitalID IS NULL"),
+            mssql_where=text("HospitalID IS NULL"),
+        ),
+        Index(
+            "UX_Specialization_HospitalLocal_NormalizedName",
+            "HospitalID",
+            "NormalizedName",
+            unique=True,
+            sqlite_where=text("HospitalID IS NOT NULL"),
+            mssql_where=text("HospitalID IS NOT NULL"),
+        ),
+    )
 
     specialization_id: Mapped[int] = mapped_column(
         "SpecializationID", Integer, Identity(start=1, increment=1), primary_key=True
     )
+    hospital_id: Mapped[int | None] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
     specialization_name: Mapped[str] = mapped_column(
-        "SpecializationName", NVARCHAR(100), nullable=False, unique=True
+        "SpecializationName", NVARCHAR(100), nullable=False
+    )
+    normalized_name: Mapped[str] = mapped_column(
+        "NormalizedName", NVARCHAR(100), nullable=False, default=""
+    )
+    description: Mapped[str | None] = mapped_column(
+        "Description", NVARCHAR(300), nullable=True
+    )
+    source_type: Mapped[str] = mapped_column(
+        "SourceType",
+        NVARCHAR(20),
+        nullable=False,
+        default="Global",
+        server_default=text("N'Global'"),
     )
     is_active: Mapped[bool] = mapped_column(
         "IsActive", BIT, nullable=False, server_default=text("1")
     )
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        "CreatedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        "UpdatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    @validates("specialization_name")
+    def _sync_normalized_name(self, _key: str, value: str) -> str:
+        cleaned = " ".join(value.strip().split())
+        self.normalized_name = cleaned.lower()
+        return cleaned
 
     doctor_links: Mapped[list["DoctorSpecialization"]] = relationship(
         "DoctorSpecialization", back_populates="specialization", passive_deletes=True

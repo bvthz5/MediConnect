@@ -28,6 +28,7 @@ from app.modules.hospital.master_data_schemas import (
     SpecializationListResponse,
     SpecializationResponse,
     SpecializationSortField,
+    SpecializationUpdateRequest,
 )
 from app.modules.platform.schemas import AuditLogListResponse
 
@@ -198,6 +199,17 @@ def add_specialization(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> SpecializationResponse:
     return service.add_specialization(context, payload, correlation_id)
+
+
+@router.patch("/specializations/{specialization_id}", response_model=SpecializationResponse)
+def update_specialization(
+    specialization_id: int,
+    payload: SpecializationUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalMasterDataService, Depends(get_master_data_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> SpecializationResponse:
+    return service.update_specialization(context, specialization_id, payload, correlation_id)
 
 
 @router.post("/specializations/{specialization_id}/activate", response_model=SpecializationResponse)

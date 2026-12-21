@@ -277,6 +277,7 @@ export async function clearAllMsalClientTokens(
           lower.includes("login.windows.net") ||
           lower.includes("login.microsoftonline.com") ||
           lower.startsWith("mediconnect.") ||
+          lower.startsWith("mediconnect_") ||
           lower.startsWith("mc_admin_")
         ) {
           keysToRemove.push(key);

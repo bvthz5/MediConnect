@@ -68,6 +68,7 @@ class SpecializationRef(BaseModel):
     specialization_id: int
     specialization_name: str
     is_active: bool
+    source_type: Literal["Global", "HospitalLocal"] = "Global"
 
 
 class DepartmentResponse(BaseModel):
@@ -91,12 +92,14 @@ class DepartmentListResponse(BaseModel):
 
 
 class SpecializationCreateRequest(BaseModel):
-    """Adopt a SuperAdmin-managed global specialization for the current hospital."""
+    """Adopt a SuperAdmin-managed global specialization or create a hospital-local one."""
 
     model_config = ConfigDict(extra="forbid")
 
     specialization_id: int | None = Field(default=None, ge=1)
     specialization_name: str | None = Field(default=None, min_length=2, max_length=100)
+    description: str | None = Field(default=None, max_length=300)
+    is_active: bool = True
     department_ids: list[int] = Field(default_factory=list)
 
     @field_validator("specialization_name")
@@ -104,10 +107,48 @@ class SpecializationCreateRequest(BaseModel):
     def normalize_name(cls, value: str | None) -> str | None:
         return None if value is None else _clean_name(value, "Specialization name")
 
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.strip().split())
+        return cleaned or None
+
     @model_validator(mode="after")
     def validate_identifier(self) -> "SpecializationCreateRequest":
         if self.specialization_id is None and not self.specialization_name:
             raise ValueError("Provide either specialization_id or specialization_name.")
+        return self
+
+
+class SpecializationUpdateRequest(BaseModel):
+    """Update a hospital-local specialization (Global specializations are SuperAdmin-managed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    specialization_name: str | None = Field(default=None, min_length=2, max_length=100)
+    description: str | None = Field(default=None, max_length=300)
+    is_active: bool | None = None
+    department_ids: list[int] | None = None
+
+    @field_validator("specialization_name")
+    @classmethod
+    def normalize_name(cls, value: str | None) -> str | None:
+        return None if value is None else _clean_name(value, "Specialization name")
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.strip().split())
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def require_any_field(self) -> "SpecializationUpdateRequest":
+        if not self.model_fields_set:
+            raise ValueError("At least one specialization field must be provided.")
         return self
 
 
@@ -140,7 +181,10 @@ class SpecializationResponse(BaseModel):
     specialization_id: int
     hospital_id: int
     specialization_name: str
+    description: str | None = None
+    source_type: Literal["Global", "HospitalLocal"] = "Global"
     is_active: bool
+    doctor_count: int = 0
     departments: list[DepartmentRef] = Field(default_factory=list)
 
 

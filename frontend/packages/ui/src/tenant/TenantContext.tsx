@@ -5,6 +5,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -160,10 +161,20 @@ export function TenantProvider({
     return null;
   }, [authorizedHospitals, manualSelection]);
 
-  // Sync active hospital ID before any child useEffect (e.g. React Query fetches) runs.
+  const prevSelectedHospitalIdRef = useRef<number | null>(selectedHospitalId);
+
+  // Sync active hospital ID before any child useEffect (e.g. React Query fetches) runs,
+  // and clear old-hospital cached data if membership changes alter the active hospital.
   useLayoutEffect(() => {
+    const prevHospitalId = prevSelectedHospitalIdRef.current;
     onActiveHospitalChange?.(selectedHospitalId);
-  }, [onActiveHospitalChange, selectedHospitalId]);
+    if (prevHospitalId !== selectedHospitalId) {
+      prevSelectedHospitalIdRef.current = selectedHospitalId;
+      if (prevHospitalId !== null) {
+        onHospitalSwitch?.(selectedHospitalId, prevHospitalId);
+      }
+    }
+  }, [onActiveHospitalChange, onHospitalSwitch, selectedHospitalId]);
 
   // Clear stale manual selection when user changes or loses membership.
   useEffect(() => {
@@ -185,6 +196,7 @@ export function TenantProvider({
         return false;
       }
       if (hospitalId !== selectedHospitalId) {
+        prevSelectedHospitalIdRef.current = hospitalId;
         onHospitalSwitch?.(hospitalId, selectedHospitalId);
         setManualSelection(hospitalId);
         writePersistedHospitalId(hospitalId);
@@ -196,6 +208,7 @@ export function TenantProvider({
 
   const clearTenantContext = useCallback(() => {
     if (selectedHospitalId !== null) {
+      prevSelectedHospitalIdRef.current = null;
       onHospitalSwitch?.(null, selectedHospitalId);
     }
     setManualSelection(null);

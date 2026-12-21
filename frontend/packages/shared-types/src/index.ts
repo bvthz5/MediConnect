@@ -313,11 +313,16 @@ export interface DepartmentUpdateRequest {
   description?: string | null;
 }
 
+export type SpecializationSourceType = "Global" | "HospitalLocal";
+
 export interface SpecializationResponse {
   specialization_id: number;
   hospital_id: number;
   specialization_name: string;
+  description?: string | null;
+  source_type?: SpecializationSourceType;
   is_active: boolean;
+  doctor_count?: number;
   departments?: DepartmentRef[];
 }
 
@@ -347,6 +352,15 @@ export interface SpecializationListResponse {
 export interface SpecializationCreateRequest {
   specialization_id?: number;
   specialization_name?: string;
+  description?: string | null;
+  is_active?: boolean;
+  department_ids?: number[];
+}
+
+export interface SpecializationUpdateRequest {
+  specialization_name?: string;
+  description?: string | null;
+  is_active?: boolean;
   department_ids?: number[];
 }
 
@@ -714,6 +728,11 @@ export interface PlatformSpecializationHospitalUsage {
 export interface PlatformSpecializationItem {
   specialization_id: number;
   specialization_name: string;
+  description?: string | null;
+  source_type?: SpecializationSourceType;
+  hospital_id?: number | null;
+  hospital_code?: string | null;
+  hospital_name?: string | null;
   is_active: boolean;
   hospital_count: number;
   active_hospital_count?: number;
@@ -1529,6 +1548,12 @@ export interface HospitalWaitingListCreateRequest {
 
 export interface HospitalWaitingListUpdateRequest {
   entry_status: WaitingListStatusValue;
+}
+
+export interface HospitalWaitingListPromoteRequest {
+  slot_id: number;
+  appointment_mode?: "InPerson" | "Online";
+  reason?: string | null;
 }
 
 export interface HospitalAppointmentRescheduleRequest {

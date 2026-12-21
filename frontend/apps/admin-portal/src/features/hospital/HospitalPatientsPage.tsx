@@ -158,6 +158,8 @@ export function HospitalPatientsPage() {
         }}
       >
         <select
+          id="patient-enrollment-filter"
+          name="enrollment_status_filter"
           aria-label="Filter by enrollment status"
           value={activeFilter}
           onChange={(e) => {
@@ -404,6 +406,7 @@ export function HospitalPatientsPage() {
             </label>
             <input
               id="patient-mrn"
+              name="medical_record_number"
               type="text"
               maxLength={60}
               placeholder="e.g. MRN-2026-00412"
@@ -412,8 +415,13 @@ export function HospitalPatientsPage() {
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
             />
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+          <label
+            htmlFor="patient-active-enrollment"
+            className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700"
+          >
             <input
+              id="patient-active-enrollment"
+              name="is_active"
               type="checkbox"
               checked={activeDraft}
               onChange={(e) => setActiveDraft(e.target.checked)}

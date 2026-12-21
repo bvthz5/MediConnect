@@ -500,6 +500,11 @@ class PlatformSpecializationHospitalUsage(BaseModel):
 class PlatformSpecializationItem(BaseModel):
     specialization_id: int
     specialization_name: str
+    description: str | None = None
+    source_type: Literal["Global", "HospitalLocal"] = "Global"
+    hospital_id: int | None = None
+    hospital_code: str | None = None
+    hospital_name: str | None = None
     is_active: bool
     hospital_count: int = 0
     active_hospital_count: int = 0

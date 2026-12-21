@@ -1,5 +1,5 @@
 import { ApiRequestError } from "@mediconnect/api-client";
-import type { WaitingListStatusValue } from "@mediconnect/shared-types";
+import type { HospitalWaitingListItem, WaitingListStatusValue } from "@mediconnect/shared-types";
 import { StatePanel, useTenantContext } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
@@ -12,10 +12,12 @@ import {
 import { useToast } from "../platform/components/ToastProvider";
 import {
   createHospitalWaitingListEntry,
+  fetchAvailableRescheduleSlots,
   fetchHospitalDoctors,
   fetchHospitalPatients,
   fetchHospitalWaitingList,
   hospitalKeys,
+  promoteHospitalWaitingListEntry,
   updateHospitalWaitingListEntry,
 } from "./hospitalApi";
 
@@ -41,6 +43,9 @@ export function HospitalWaitingListPage() {
   const [preferredDate, setPreferredDate] = useState(() =>
     new Date().toISOString().slice(0, 10),
   );
+  const [promoteTarget, setPromoteTarget] = useState<HospitalWaitingListItem | null>(null);
+  const [promoteSlotId, setPromoteSlotId] = useState("");
+  const [promoteMode, setPromoteMode] = useState<"InPerson" | "Online">("InPerson");
 
   const queryParams: Record<string, string> = {
     page: String(page),
@@ -67,10 +72,57 @@ export function HospitalWaitingListPage() {
     enabled: addOpen && selectedHospitalId !== null,
   });
 
+  const promoteSlotsQuery = useQuery({
+    queryKey: [
+      "hospital",
+      selectedHospitalId,
+      "waiting-list-promote-slots",
+      promoteTarget?.doctor_id ?? 0,
+    ],
+    queryFn: () =>
+      fetchAvailableRescheduleSlots({
+        doctor_id: String(promoteTarget!.doctor_id),
+      }),
+    enabled: promoteTarget !== null && selectedHospitalId !== null,
+  });
+
   const invalidateList = () => {
     void queryClient.invalidateQueries({ queryKey: ["hospital", selectedHospitalId, "waiting-list"] });
+    void queryClient.invalidateQueries({ queryKey: ["hospital", selectedHospitalId, "appointments"] });
     void queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
   };
+
+  const promoteMutation = useMutation({
+    mutationFn: (input: {
+      waitingListId: number;
+      slotId: number;
+      mode: "InPerson" | "Online";
+    }) =>
+      promoteHospitalWaitingListEntry(input.waitingListId, {
+        slot_id: input.slotId,
+        appointment_mode: input.mode,
+      }),
+    onSuccess: (appt) => {
+      setPromoteTarget(null);
+      setPromoteSlotId("");
+      invalidateList();
+      pushToast({
+        tone: "success",
+        title: "Promoted to appointment",
+        description: `Appointment #${appt.appointment_id} booked for ${appt.patient_name}.`,
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Promotion failed",
+        description:
+          err instanceof ApiRequestError
+            ? err.message
+            : "Unable to promote waiting list entry.",
+      });
+    },
+  });
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -142,6 +194,9 @@ export function HospitalWaitingListPage() {
       <DashboardCard title="Waiting List Queue">
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <input
+            id="waiting-list-search"
+            name="waiting_list_search"
+            aria-label="Search waiting list"
             type="search"
             value={search}
             onChange={(e) => {
@@ -152,6 +207,9 @@ export function HospitalWaitingListPage() {
             className="w-full max-w-xs rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-teal-600 focus:outline-none"
           />
           <select
+            id="waiting-list-status-filter"
+            name="waiting_list_status_filter"
+            aria-label="Filter by waiting list status"
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
@@ -243,6 +301,18 @@ export function HospitalWaitingListPage() {
                             <>
                               <button
                                 type="button"
+                                disabled={promoteMutation.isPending}
+                                onClick={() => {
+                                  setPromoteTarget(item);
+                                  setPromoteSlotId("");
+                                  setPromoteMode("InPerson");
+                                }}
+                                className="rounded border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-100"
+                              >
+                                Promote
+                              </button>
+                              <button
+                                type="button"
                                 disabled={statusMutation.isPending}
                                 onClick={() =>
                                   statusMutation.mutate({
@@ -323,8 +393,12 @@ export function HospitalWaitingListPage() {
 
             <div className="mt-4 space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700">Patient</label>
+                <label htmlFor="waiting-list-patient" className="block text-xs font-semibold text-slate-700">
+                  Patient
+                </label>
                 <select
+                  id="waiting-list-patient"
+                  name="patient_id"
                   required
                   value={selectedPatientId}
                   onChange={(e) => setSelectedPatientId(e.target.value)}
@@ -340,8 +414,12 @@ export function HospitalWaitingListPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">Doctor</label>
+                <label htmlFor="waiting-list-doctor" className="block text-xs font-semibold text-slate-700">
+                  Doctor
+                </label>
                 <select
+                  id="waiting-list-doctor"
+                  name="doctor_id"
                   required
                   value={selectedDoctorId}
                   onChange={(e) => setSelectedDoctorId(e.target.value)}
@@ -357,10 +435,12 @@ export function HospitalWaitingListPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="waiting-list-preferred-date" className="block text-xs font-semibold text-slate-700">
                   Preferred Date
                 </label>
                 <input
+                  id="waiting-list-preferred-date"
+                  name="preferred_date"
                   type="date"
                   required
                   value={preferredDate}
@@ -387,6 +467,95 @@ export function HospitalWaitingListPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {promoteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="promote-waiting-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <h2 id="promote-waiting-title" className="text-base font-semibold text-slate-900">
+              Promote to Appointment
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Book an open slot for <span className="font-semibold">{promoteTarget.patient_name}</span>{" "}
+              with <span className="font-semibold">{promoteTarget.doctor_name}</span>.
+            </p>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="promote-slot-id" className="block text-xs font-semibold text-slate-700">
+                  Available Slot
+                </label>
+                {promoteSlotsQuery.isPending ? (
+                  <p className="mt-1 text-xs text-slate-500">Loading available slots...</p>
+                ) : (promoteSlotsQuery.data?.items ?? []).length === 0 ? (
+                  <p className="mt-1 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+                    No open slots available for this doctor. Generate slots in Doctor Schedules first.
+                  </p>
+                ) : (
+                  <select
+                    id="promote-slot-id"
+                    name="promote_slot_id"
+                    value={promoteSlotId}
+                    onChange={(e) => setPromoteSlotId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="">Select an available slot...</option>
+                    {(promoteSlotsQuery.data?.items ?? []).map((slot) => (
+                      <option key={slot.slot_id} value={slot.slot_id}>
+                        {slot.slot_date} · {slot.start_time.slice(0, 5)}–{slot.end_time.slice(0, 5)} UTC
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label htmlFor="promote-mode" className="block text-xs font-semibold text-slate-700">
+                  Appointment Mode
+                </label>
+                <select
+                  id="promote-mode"
+                  name="promote_appointment_mode"
+                  value={promoteMode}
+                  onChange={(e) => setPromoteMode(e.target.value as "InPerson" | "Online")}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  <option value="InPerson">In-Person</option>
+                  <option value="Online">Online Telehealth</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPromoteTarget(null)}
+                className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!promoteSlotId || promoteMutation.isPending}
+                onClick={() =>
+                  promoteMutation.mutate({
+                    waitingListId: promoteTarget.waiting_list_id,
+                    slotId: Number(promoteSlotId),
+                    mode: promoteMode,
+                  })
+                }
+                className="rounded-lg bg-[#06272E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3C47] disabled:opacity-50"
+              >
+                {promoteMutation.isPending ? "Booking..." : "Confirm & Book"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

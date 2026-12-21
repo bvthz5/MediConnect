@@ -176,10 +176,15 @@ export function HospitalNameChangePanel({
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label
+                htmlFor="current-hospital-name"
+                className="block text-xs font-semibold text-slate-700"
+              >
                 Current Official Name
               </label>
               <input
+                id="current-hospital-name"
+                name="current_hospital_name"
                 type="text"
                 readOnly
                 value={currentHospitalName}
@@ -195,6 +200,7 @@ export function HospitalNameChangePanel({
               </label>
               <input
                 id="proposed-hospital-name"
+                name="proposed_hospital_name"
                 type="text"
                 maxLength={150}
                 value={proposedName}
@@ -214,6 +220,7 @@ export function HospitalNameChangePanel({
             </label>
             <textarea
               id="name-change-reason"
+              name="reason"
               rows={2}
               maxLength={500}
               value={reason}
@@ -232,6 +239,7 @@ export function HospitalNameChangePanel({
             </label>
             <input
               id="name-change-doc"
+              name="supporting_document_ref"
               type="text"
               maxLength={500}
               value={docRef}

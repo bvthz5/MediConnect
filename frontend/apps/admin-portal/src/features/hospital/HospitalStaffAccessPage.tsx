@@ -263,6 +263,8 @@ export function HospitalStaffAccessPage() {
         }}
       >
         <select
+          id="staff-role-filter"
+          name="staff_role_filter"
           aria-label="Filter by hospital role"
           value={roleFilter}
           onChange={(e) => {
@@ -422,6 +424,8 @@ export function HospitalStaffAccessPage() {
             </label>
             <input
               id="staff-full-name"
+              name="full_name"
+              autoComplete="name"
               type="text"
               required
               placeholder="e.g. Priya Menon"
@@ -437,6 +441,8 @@ export function HospitalStaffAccessPage() {
             </label>
             <input
               id="staff-email"
+              name="email"
+              autoComplete="email"
               type="email"
               required
               placeholder="name@hospital.org or personal email"
@@ -452,6 +458,7 @@ export function HospitalStaffAccessPage() {
             </label>
             <select
               id="staff-role"
+              name="role_name"
               value={roleName}
               onChange={(e) => setRoleName(e.target.value as HospitalStaffRole)}
               className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"

@@ -267,12 +267,12 @@ describe("DepartmentsPage & SpecializationsPage", () => {
 
     expect(await screen.findByRole("cell", { name: "Cardiology" })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Add Specialization" }));
+    await user.click(screen.getByRole("button", { name: "Adopt Global Specialization" }));
     await user.selectOptions(await screen.findByLabelText("Global Specialization Catalog"), "11");
     await user.click(screen.getByRole("button", { name: "Adopt Specialization" }));
 
     expect(
-      await screen.findByText('Specialization "Pediatrics" adopted for hospital.'),
+      await screen.findByText('Global specialization "Pediatrics" adopted for hospital.'),
     ).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText("Pediatrics")).toBeInTheDocument());
 

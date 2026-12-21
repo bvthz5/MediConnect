@@ -890,6 +890,14 @@ class HospitalWaitingListUpdateRequest(BaseModel):
     entry_status: WaitingListStatusValue
 
 
+class HospitalWaitingListPromoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slot_id: int = Field(ge=1)
+    appointment_mode: Literal["InPerson", "Online"] = "InPerson"
+    reason: str | None = Field(default=None, max_length=250)
+
+
 # ---------------------------------------------------------------------------
 # Appointment Rescheduling
 # ---------------------------------------------------------------------------

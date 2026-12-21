@@ -52,6 +52,7 @@ from app.modules.hospital.operations_schemas import (
     HospitalStaffMemberItem,
     HospitalWaitingListCreateRequest,
     HospitalWaitingListItem,
+    HospitalWaitingListPromoteRequest,
     HospitalWaitingListResponse,
     HospitalWaitingListUpdateRequest,
     SlotGenerateRequest,
@@ -585,6 +586,21 @@ def update_hospital_waiting_list_entry(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> HospitalWaitingListItem:
     return service.update_waiting_list_entry(context, waiting_list_id, payload, correlation_id)
+
+
+@router.post(
+    "/waiting-list/{waiting_list_id}/promote",
+    response_model=HospitalAppointmentDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def promote_hospital_waiting_list_entry(
+    waiting_list_id: int,
+    payload: HospitalWaitingListPromoteRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalAppointmentDetailResponse:
+    return service.promote_waiting_list_entry(context, waiting_list_id, payload, correlation_id)
 
 
 # ---------------------------------------------------------------------------

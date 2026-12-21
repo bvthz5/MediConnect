@@ -15,7 +15,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -97,6 +97,7 @@ from app.modules.hospital.operations_schemas import (
     HospitalUpcomingAppointmentItem,
     HospitalWaitingListCreateRequest,
     HospitalWaitingListItem,
+    HospitalWaitingListPromoteRequest,
     HospitalWaitingListResponse,
     HospitalWaitingListUpdateRequest,
     SlotGenerateRequest,
@@ -926,17 +927,24 @@ class HospitalOperationsService:
             return []
         found_specs = list(
             self._session.execute(
-                select(Specialization.specialization_id, Specialization.is_active).where(
-                    Specialization.specialization_id.in_(unique_ids)
+                select(
+                    Specialization.specialization_id,
+                    Specialization.is_active,
+                    Specialization.source_type,
+                    Specialization.hospital_id,
+                ).where(
+                    Specialization.specialization_id.in_(unique_ids),
+                    (Specialization.hospital_id.is_(None))
+                    | (Specialization.hospital_id == hid),
                 )
             ).all()
         )
         if len(found_specs) != len(unique_ids):
             raise NotFoundError("One or more selected specializations were not found.")
-        inactive_global = [int(sid) for sid, active in found_specs if not bool(active)]
+        inactive_global = [int(sid) for sid, active, _, _ in found_specs if not bool(active)]
         if inactive_global:
             raise DomainValidationError(
-                "Inactive global specializations cannot be assigned to a doctor.",
+                "Inactive specializations cannot be assigned to a doctor.",
                 error_code="inactive_specialization",
             )
 
@@ -949,14 +957,15 @@ class HospitalOperationsService:
                 HospitalSpecialization.specialization_id.in_(unique_ids),
             )
         ).all()
-        if hosp_rows:
-            hosp_map = {int(sid): bool(active) for sid, active in hosp_rows}
-            for sid in unique_ids:
-                if sid in hosp_map and not hosp_map[sid]:
-                    raise DomainValidationError(
-                        "Inactive hospital specializations cannot be assigned to a doctor.",
-                        error_code="inactive_hospital_specialization",
-                    )
+        hosp_map = {int(sid): bool(active) for sid, active in hosp_rows}
+        for sid, _active, source_type, _owner_hid in found_specs:
+            if source_type == "HospitalLocal" and sid not in hosp_map:
+                raise NotFoundError("One or more selected specializations were not found.")
+            if sid in hosp_map and not hosp_map[sid]:
+                raise DomainValidationError(
+                    "Inactive hospital specializations cannot be assigned to a doctor.",
+                    error_code="inactive_hospital_specialization",
+                )
 
         # Enforce Department-Specialization hierarchy when DepartmentSpecialization links exist
         try:
@@ -2658,7 +2667,11 @@ class HospitalOperationsService:
             ),
             correlation_id=correlation_id,
         )
-        self._session.commit()
+        try:
+            self._session.commit()
+        except IntegrityError as exc:
+            self._session.rollback()
+            raise ConflictError("Selected slot is no longer available.") from exc
         return self.get_appointment_detail(context, appointment_id)
 
     # ------------------------------------------------------------------
@@ -3241,7 +3254,11 @@ class HospitalOperationsService:
             ),
             correlation_id=correlation_id,
         )
-        self._session.commit()
+        try:
+            self._session.commit()
+        except IntegrityError as exc:
+            self._session.rollback()
+            raise ConflictError("Selected slot is no longer available.") from exc
         return self.get_appointment_detail(context, appointment_id)
 
     # ------------------------------------------------------------------
@@ -3440,6 +3457,121 @@ class HospitalOperationsService:
             entry_status=entry.entry_status,
             created_at=entry.created_at,
         )
+
+    def promote_waiting_list_entry(
+        self,
+        context: HospitalContext,
+        waiting_list_id: int,
+        payload: HospitalWaitingListPromoteRequest,
+        correlation_id: str | None,
+    ) -> HospitalAppointmentDetailResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        entry = self._session.execute(
+            select(WaitingListEntry).where(
+                WaitingListEntry.hospital_id == hid,
+                WaitingListEntry.waiting_list_id == waiting_list_id,
+            )
+        ).scalar_one_or_none()
+        if entry is None:
+            raise NotFoundError(f"Waiting list entry {waiting_list_id} was not found.")
+        if entry.entry_status not in ("Waiting", "Notified"):
+            raise DomainValidationError(
+                f"Cannot promote a waiting list entry with status '{entry.entry_status}'."
+            )
+
+        hp_row = self._session.execute(
+            select(HospitalPatient).where(
+                HospitalPatient.hospital_id == hid,
+                HospitalPatient.patient_id == entry.patient_id,
+                HospitalPatient.is_active == True,  # noqa: E712
+            )
+        ).scalar_one_or_none()
+        if hp_row is None:
+            raise NotFoundError("Active patient enrollment was not found in this hospital.")
+
+        hd, doc, _user = self._get_hospital_doctor_row(hid, entry.doctor_id)
+        if hd.doctor_status != "Active":
+            raise DomainValidationError("Doctor must be Active in this hospital to book a slot.")
+
+        slot = self._session.execute(
+            select(AppointmentSlot)
+            .where(
+                AppointmentSlot.hospital_id == hid,
+                AppointmentSlot.slot_id == payload.slot_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if slot is None:
+            raise NotFoundError("Selected slot was not found in this hospital.")
+        if slot.doctor_id != entry.doctor_id:
+            raise DomainValidationError("Selected slot does not belong to the queued doctor.")
+        if slot.slot_status != "Available":
+            raise ConflictError("Selected slot is no longer available.")
+
+        slot_date = slot.start_at.date()
+        holiday = self._session.execute(
+            select(HospitalHoliday.holiday_id).where(
+                HospitalHoliday.hospital_id == hid,
+                HospitalHoliday.holiday_date == slot_date,
+                HospitalHoliday.is_active == True,  # noqa: E712
+            )
+        ).scalar_one_or_none()
+        if holiday is not None:
+            raise ConflictError("Cannot book an appointment on a hospital holiday.")
+
+        leave = self._session.execute(
+            select(DoctorLeave.leave_id).where(
+                DoctorLeave.hospital_id == hid,
+                DoctorLeave.doctor_id == entry.doctor_id,
+                DoctorLeave.is_active == True,  # noqa: E712
+                DoctorLeave.start_date <= slot_date,
+                DoctorLeave.end_date >= slot_date,
+            )
+        ).scalar_one_or_none()
+        if leave is not None:
+            raise ConflictError("Doctor is on approved leave on the selected slot date.")
+
+        existing_booked = self._session.execute(
+            select(Appointment.appointment_id).where(
+                Appointment.slot_id == slot.slot_id,
+                Appointment.appointment_status == "Booked",
+            )
+        ).scalar_one_or_none()
+        if existing_booked is not None:
+            raise ConflictError("Selected slot already has an active booked appointment.")
+
+        slot.slot_status = "Reserved"
+        appt = Appointment(
+            hospital_id=hid,
+            patient_id=entry.patient_id,
+            doctor_id=entry.doctor_id,
+            slot_id=slot.slot_id,
+            appointment_mode=payload.appointment_mode,
+            appointment_status="Booked",
+        )
+        self._session.add(appt)
+        entry.entry_status = "Fulfilled"
+        try:
+            self._session.flush()
+        except IntegrityError as exc:
+            self._session.rollback()
+            raise ConflictError("Selected slot is no longer available.") from exc
+
+        self._add_audit(
+            context,
+            event_type="HospitalWaitingListPromoted",
+            entity_name="WaitingListEntry",
+            entity_id=str(waiting_list_id),
+            summary=(
+                f"Promoted waiting list entry #{waiting_list_id} to appointment "
+                f"#{appt.appointment_id} with Dr. {doc.first_name} {doc.last_name} "
+                f"on {slot_date}."
+            ),
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        return self.get_appointment_detail(context, appt.appointment_id)
 
     # ------------------------------------------------------------------
     # Hospital Profile & Location + Extended Preferences

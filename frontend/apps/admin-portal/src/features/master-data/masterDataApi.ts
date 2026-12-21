@@ -8,6 +8,7 @@ import type {
   SpecializationCreateRequest,
   SpecializationListResponse,
   SpecializationResponse,
+  SpecializationUpdateRequest,
 } from "@mediconnect/shared-types";
 import { adminApiClient } from "../../lib/api";
 
@@ -122,6 +123,13 @@ export function addSpecialization(
   payload: SpecializationCreateRequest,
 ): Promise<SpecializationResponse> {
   return adminApiClient.addSpecialization(payload);
+}
+
+export function updateSpecialization(
+  specializationId: number,
+  payload: SpecializationUpdateRequest,
+): Promise<SpecializationResponse> {
+  return adminApiClient.updateSpecialization(specializationId, payload);
 }
 
 export function replaceSpecializationDepartments(

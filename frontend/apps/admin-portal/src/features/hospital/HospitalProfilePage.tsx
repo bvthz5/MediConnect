@@ -378,10 +378,12 @@ export function HospitalProfilePage() {
           >
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-hospital-name" className="block text-xs font-semibold text-slate-700">
                   Hospital Name <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-hospital-name"
+                  name="hospital_name"
                   type="text"
                   readOnly
                   value={form.hospital_name}
@@ -393,10 +395,12 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-registration-number" className="block text-xs font-semibold text-slate-700">
                   Registration Number <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-registration-number"
+                  name="registration_number"
                   type="text"
                   readOnly
                   value={form.registration_number}
@@ -405,8 +409,12 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">Hospital Type</label>
+                <label htmlFor="profile-hospital-type" className="block text-xs font-semibold text-slate-700">
+                  Hospital Type
+                </label>
                 <select
+                  id="profile-hospital-type"
+                  name="hospital_type"
                   value={form.hospital_type}
                   onChange={(e) => setForm((f) => ({ ...f, hospital_type: e.target.value }))}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
@@ -421,8 +429,12 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">Logo URL</label>
+                <label htmlFor="profile-logo-url" className="block text-xs font-semibold text-slate-700">
+                  Logo URL
+                </label>
                 <input
+                  id="profile-logo-url"
+                  name="logo_url"
                   type="url"
                   placeholder="https://..."
                   value={form.logo_url}
@@ -435,8 +447,12 @@ export function HospitalProfilePage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700">Description</label>
+                <label htmlFor="profile-description" className="block text-xs font-semibold text-slate-700">
+                  Description
+                </label>
                 <textarea
+                  id="profile-description"
+                  name="description"
                   rows={3}
                   value={form.description}
                   onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
@@ -453,10 +469,13 @@ export function HospitalProfilePage() {
           >
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-email" className="block text-xs font-semibold text-slate-700">
                   Official Email <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-email"
+                  name="email"
+                  autoComplete="email"
                   type="email"
                   value={form.email}
                   onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
@@ -468,10 +487,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-phone" className="block text-xs font-semibold text-slate-700">
                   Primary Contact Number <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-phone"
+                  name="phone"
+                  autoComplete="tel"
                   type="tel"
                   value={form.phone}
                   onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
@@ -483,8 +505,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">Website</label>
+                <label htmlFor="profile-website" className="block text-xs font-semibold text-slate-700">
+                  Website
+                </label>
                 <input
+                  id="profile-website"
+                  name="website"
+                  autoComplete="url"
                   type="url"
                   placeholder="https://..."
                   value={form.website}
@@ -497,10 +524,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-emergency-phone" className="block text-xs font-semibold text-slate-700">
                   Emergency Contact Phone
                 </label>
                 <input
+                  id="profile-emergency-phone"
+                  name="emergency_phone"
+                  autoComplete="tel"
                   type="tel"
                   value={form.emergency_phone}
                   onChange={(e) => setForm((f) => ({ ...f, emergency_phone: e.target.value }))}
@@ -509,10 +539,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-emergency-email" className="block text-xs font-semibold text-slate-700">
                   Emergency Desk Email
                 </label>
                 <input
+                  id="profile-emergency-email"
+                  name="emergency_email"
+                  autoComplete="email"
                   type="email"
                   value={form.emergency_email}
                   onChange={(e) => setForm((f) => ({ ...f, emergency_email: e.target.value }))}
@@ -528,10 +561,13 @@ export function HospitalProfilePage() {
           <DashboardCard title="Facility Address & Timezone">
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-address-line1" className="block text-xs font-semibold text-slate-700">
                   Address Line 1 <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-address-line1"
+                  name="line1"
+                  autoComplete="address-line1"
                   type="text"
                   value={form.line1}
                   onChange={(e) => setForm((f) => ({ ...f, line1: e.target.value }))}
@@ -543,8 +579,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700">Address Line 2</label>
+                <label htmlFor="profile-address-line2" className="block text-xs font-semibold text-slate-700">
+                  Address Line 2
+                </label>
                 <input
+                  id="profile-address-line2"
+                  name="line2"
+                  autoComplete="address-line2"
                   type="text"
                   value={form.line2}
                   onChange={(e) => setForm((f) => ({ ...f, line2: e.target.value }))}
@@ -553,10 +594,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-city" className="block text-xs font-semibold text-slate-700">
                   City <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-city"
+                  name="city"
+                  autoComplete="address-level2"
                   type="text"
                   value={form.city}
                   onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
@@ -568,8 +612,12 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">District</label>
+                <label htmlFor="profile-district" className="block text-xs font-semibold text-slate-700">
+                  District
+                </label>
                 <input
+                  id="profile-district"
+                  name="district"
                   type="text"
                   value={form.district}
                   onChange={(e) => setForm((f) => ({ ...f, district: e.target.value }))}
@@ -578,10 +626,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-state" className="block text-xs font-semibold text-slate-700">
                   State / Province <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-state"
+                  name="state"
+                  autoComplete="address-level1"
                   type="text"
                   value={form.state}
                   onChange={(e) => setForm((f) => ({ ...f, state: e.target.value }))}
@@ -593,10 +644,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-country" className="block text-xs font-semibold text-slate-700">
                   Country <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-country"
+                  name="country"
+                  autoComplete="country-name"
                   type="text"
                   value={form.country}
                   onChange={(e) => setForm((f) => ({ ...f, country: e.target.value }))}
@@ -608,10 +662,13 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-postal-code" className="block text-xs font-semibold text-slate-700">
                   Postal Code <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="profile-postal-code"
+                  name="postal_code"
+                  autoComplete="postal-code"
                   type="text"
                   value={form.postal_code}
                   onChange={(e) => setForm((f) => ({ ...f, postal_code: e.target.value }))}
@@ -623,10 +680,12 @@ export function HospitalProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="profile-timezone" className="block text-xs font-semibold text-slate-700">
                   Hospital Timezone <span className="text-rose-600">*</span>
                 </label>
                 <select
+                  id="profile-timezone"
+                  name="timezone"
                   value={form.timezone}
                   onChange={(e) => setForm((f) => ({ ...f, timezone: e.target.value }))}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
@@ -663,8 +722,12 @@ export function HospitalProfilePage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">Latitude</label>
+                  <label htmlFor="profile-latitude" className="block text-xs font-semibold text-slate-700">
+                    Latitude
+                  </label>
                   <input
+                    id="profile-latitude"
+                    name="latitude"
                     type="text"
                     disabled={!coordsUnlocked}
                     placeholder="e.g. 12.9716"
@@ -677,8 +740,12 @@ export function HospitalProfilePage() {
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">Longitude</label>
+                  <label htmlFor="profile-longitude" className="block text-xs font-semibold text-slate-700">
+                    Longitude
+                  </label>
                   <input
+                    id="profile-longitude"
+                    name="longitude"
                     type="text"
                     disabled={!coordsUnlocked}
                     placeholder="e.g. 77.5946"

@@ -100,6 +100,8 @@ export function HospitalAuditLogsPage() {
         }}
       >
         <select
+          id="audit-event-type-filter"
+          name="event_type"
           aria-label="Filter by event type"
           value={eventType}
           onChange={(e) => {
@@ -117,6 +119,8 @@ export function HospitalAuditLogsPage() {
         </select>
 
         <select
+          id="audit-entity-filter"
+          name="entity_name"
           aria-label="Filter by entity"
           value={entityName}
           onChange={(e) => {
@@ -134,6 +138,8 @@ export function HospitalAuditLogsPage() {
         </select>
 
         <input
+          id="audit-date-from"
+          name="date_from"
           type="date"
           aria-label="Audit date from"
           value={dateFrom}
@@ -144,6 +150,8 @@ export function HospitalAuditLogsPage() {
           className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700"
         />
         <input
+          id="audit-date-to"
+          name="date_to"
           type="date"
           aria-label="Audit date to"
           value={dateTo}

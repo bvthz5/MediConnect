@@ -32,6 +32,7 @@ import type {
   HospitalStaffMemberItem,
   HospitalWaitingListCreateRequest,
   HospitalWaitingListItem,
+  HospitalWaitingListPromoteRequest,
   HospitalWaitingListResponse,
   HospitalWaitingListUpdateRequest,
   HospitalAppointmentRescheduleRequest,
@@ -280,6 +281,13 @@ export function updateHospitalWaitingListEntry(
   payload: HospitalWaitingListUpdateRequest,
 ): Promise<HospitalWaitingListItem> {
   return adminApiClient.updateHospitalWaitingListEntry(waitingListId, payload);
+}
+
+export function promoteHospitalWaitingListEntry(
+  waitingListId: number,
+  payload: HospitalWaitingListPromoteRequest,
+): Promise<HospitalAppointmentDetailResponse> {
+  return adminApiClient.promoteHospitalWaitingListEntry(waitingListId, payload);
 }
 
 export function fetchHospitalProfile(): Promise<HospitalProfileResponse> {

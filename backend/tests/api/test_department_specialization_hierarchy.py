@@ -35,17 +35,23 @@ def test_department_specialization_hierarchy_and_doctor_validation(
         dept_gen_id = dept_gen.department_id
         dept_inactive_id = dept_inactive.department_id
 
-    # 1. Global catalogue listing is available; creating outside global catalogue is blocked
+    # 1. Global catalogue listing is available; creating a hospital-local specialization
+    #    stays scoped to Hospital A and never enters the global catalogue
     cat = world.client.get("/api/v1/hospital/specializations/catalog", headers=h_a)
     assert cat.status_code == 200
     assert any(i["specialization_name"] == "Clinical Neurology" for i in cat.json()["items"])
 
-    outside = world.client.post(
+    local_custom = world.client.post(
         "/api/v1/hospital/specializations",
         headers=h_a,
-        json={"specialization_name": "Unauthorized Custom Spec"},
+        json={"specialization_name": "Hospital A Custom Spec"},
     )
-    assert outside.status_code == 404
+    assert local_custom.status_code == 201
+    assert local_custom.json()["source_type"] == "HospitalLocal"
+    cat_after = world.client.get("/api/v1/hospital/specializations/catalog", headers=h_a)
+    assert not any(
+        i["specialization_name"] == "Hospital A Custom Spec" for i in cat_after.json()["items"]
+    )
 
     inactive_adopt = world.client.post(
         "/api/v1/hospital/specializations",

@@ -69,7 +69,18 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "IsActive",
     ],
     "Department": ["DepartmentID", "DepartmentName", "Description", "IsActive", "HospitalID"],
-    "Specialization": ["SpecializationID", "SpecializationName", "IsActive"],
+    "Specialization": [
+        "SpecializationID",
+        "HospitalID",
+        "SpecializationName",
+        "NormalizedName",
+        "Description",
+        "SourceType",
+        "IsActive",
+        "CreatedByUserID",
+        "CreatedAt",
+        "UpdatedAt",
+    ],
     "HospitalConfiguration": [
         "ConfigID",
         "ConfigKey",
@@ -322,6 +333,8 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
 
 EXPECTED_INDEXES = {
     "IX_HospitalMembership_UserID_IsActive",
+    "UX_Specialization_Global_NormalizedName",
+    "UX_Specialization_HospitalLocal_NormalizedName",
     "UX_HospitalPatient_HospitalID_MedicalRecordNumber",
     "UX_Appointment_ActiveSlot",
     "UX_AppointmentSlot_Doctor_StartAt",
@@ -424,6 +437,8 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("DepartmentSpecialization", "HospitalID", "Hospital", "HospitalID"),
     ("DepartmentSpecialization", "DepartmentID", "Department", "DepartmentID"),
     ("DepartmentSpecialization", "SpecializationID", "Specialization", "SpecializationID"),
+    ("Specialization", "HospitalID", "Hospital", "HospitalID"),
+    ("Specialization", "CreatedByUserID", "UserAccount", "UserID"),
 }
 
 
@@ -436,7 +451,7 @@ def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
     assert len(tables) == 35
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 265
+    assert total_columns == 272
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
@@ -457,7 +472,7 @@ def test_exact_70_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 76
+    assert len(actual_fks) == 78
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
@@ -474,8 +489,8 @@ def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
                 assert isinstance(constraint.name, str)
                 check_constraints.append(constraint.name)
 
-    assert len(unique_constraints) == 24
-    assert len(check_constraints) == 31
+    assert len(unique_constraints) == 23
+    assert len(check_constraints) == 33
 
 
 def test_exact_19_secondary_filtered_and_covering_indexes() -> None:

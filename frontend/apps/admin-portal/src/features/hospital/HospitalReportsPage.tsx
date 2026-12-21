@@ -103,6 +103,8 @@ export function HospitalReportsPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <select
+              id="hospital-reports-window"
+              name="report_window_days"
               aria-label="Report window"
               value={days}
               onChange={(e) => setDays(Number(e.target.value))}

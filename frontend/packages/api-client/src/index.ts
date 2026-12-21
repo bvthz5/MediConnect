@@ -52,6 +52,7 @@ import type {
   HospitalStaffMemberItem,
   HospitalWaitingListCreateRequest,
   HospitalWaitingListItem,
+  HospitalWaitingListPromoteRequest,
   HospitalWaitingListResponse,
   HospitalWaitingListUpdateRequest,
   NameChangeDecisionRequest,
@@ -110,6 +111,7 @@ import type {
   SpecializationCreateRequest,
   SpecializationListResponse,
   SpecializationResponse,
+  SpecializationUpdateRequest,
   WorkingHourCreateRequest,
   WorkingHourUpdateRequest,
 } from "@mediconnect/shared-types";
@@ -279,6 +281,10 @@ export interface MediConnectApiClient {
   getSpecialization: (specializationId: number) => Promise<SpecializationResponse>;
   listGlobalSpecializationCatalog: () => Promise<GlobalSpecializationCatalogResponse>;
   addSpecialization: (payload: SpecializationCreateRequest) => Promise<SpecializationResponse>;
+  updateSpecialization: (
+    specializationId: number,
+    payload: SpecializationUpdateRequest,
+  ) => Promise<SpecializationResponse>;
   replaceSpecializationDepartments: (
     specializationId: number,
     departmentIds: number[],
@@ -364,6 +370,10 @@ export interface MediConnectApiClient {
     waitingListId: number,
     payload: HospitalWaitingListUpdateRequest,
   ) => Promise<HospitalWaitingListItem>;
+  promoteHospitalWaitingListEntry: (
+    waitingListId: number,
+    payload: HospitalWaitingListPromoteRequest,
+  ) => Promise<HospitalAppointmentDetailResponse>;
   getHospitalProfile: () => Promise<HospitalProfileResponse>;
   updateHospitalProfile: (
     payload: HospitalProfileUpdateRequest,
@@ -847,6 +857,16 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
+    async updateSpecialization(
+      specializationId: number,
+      payload: SpecializationUpdateRequest,
+    ): Promise<SpecializationResponse> {
+      const response = await http.patch<SpecializationResponse>(
+        `/api/v1/hospital/specializations/${specializationId}`,
+        payload,
+      );
+      return response.data;
+    },
     async activateSpecialization(specializationId: number): Promise<SpecializationResponse> {
       const response = await http.post<SpecializationResponse>(
         `/api/v1/hospital/specializations/${specializationId}/activate`,
@@ -1141,6 +1161,16 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     ): Promise<HospitalWaitingListItem> {
       const response = await http.patch<HospitalWaitingListItem>(
         `/api/v1/hospital/waiting-list/${waitingListId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async promoteHospitalWaitingListEntry(
+      waitingListId: number,
+      payload: HospitalWaitingListPromoteRequest,
+    ): Promise<HospitalAppointmentDetailResponse> {
+      const response = await http.post<HospitalAppointmentDetailResponse>(
+        `/api/v1/hospital/waiting-list/${waitingListId}/promote`,
         payload,
       );
       return response.data;

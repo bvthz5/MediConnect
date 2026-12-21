@@ -69,7 +69,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
   const hasMultipleCachedAccounts = accounts.length > 1;
-  const isMsalBusy = inProgress !== InteractionStatus.None;
+  // Silent token acquisition sets InteractionStatus.AcquireToken; only interactive/startup
+  // MSAL transitions should block identity verification or hide an already-verified principal.
+  const isMsalInteractiveBusy =
+    inProgress !== InteractionStatus.None &&
+    inProgress !== InteractionStatus.AcquireToken;
+  const isMsalLoggingOut = inProgress === InteractionStatus.Logout;
 
   // Capture any Entra redirect error once on startup, then strip stale error params from URL
   // so refreshing the page does not permanently preserve an old authentication error screen.
@@ -87,10 +92,10 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   // Reset interactive lock whenever MSAL completes or returns to idle.
   useEffect(() => {
-    if (!isMsalBusy) {
+    if (!isMsalInteractiveBusy) {
       interactiveLoginInFlightRef.current = false;
     }
-  }, [isMsalBusy]);
+  }, [isMsalInteractiveBusy]);
 
   // Reset expired/logged-out markers only when a fresh MSAL session is present without a logout marker
   useEffect(() => {
@@ -108,6 +113,13 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       setExplicitlyLoggedOut(true);
       if (message !== undefined) {
         setAuthActionError(message);
+      }
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.removeItem("mediconnect_active_hospital_id");
+        } catch {
+          // Ignore storage errors.
+        }
       }
       void queryClient.cancelQueries();
       queryClient.clear();
@@ -210,7 +222,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     },
     enabled:
       isMsalAuthenticated &&
-      !isMsalBusy &&
+      !isMsalInteractiveBusy &&
       !sessionExpired &&
       !explicitlyLoggedOut &&
       activeAccount !== null,
@@ -245,7 +257,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signIn = useCallback(async () => {
-    if (isMsalBusy || interactiveLoginInFlightRef.current) {
+    if (isMsalInteractiveBusy || interactiveLoginInFlightRef.current) {
       return;
     }
     interactiveLoginInFlightRef.current = true;
@@ -268,10 +280,10 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       setAuthErrorInfo(classified);
       setAuthActionError(classified.explanation);
     }
-  }, [hasMultipleCachedAccounts, instance, isMsalBusy]);
+  }, [hasMultipleCachedAccounts, instance, isMsalInteractiveBusy]);
 
   const switchAccount = useCallback(async () => {
-    if (isMsalBusy || interactiveLoginInFlightRef.current) {
+    if (isMsalInteractiveBusy || interactiveLoginInFlightRef.current) {
       return;
     }
     interactiveLoginInFlightRef.current = true;
@@ -283,6 +295,13 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     setExplicitlyLoggedOut(false);
     clearLoggedOutFlag();
     clearAuthErrorParamsFromUrl();
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem("mediconnect_active_hospital_id");
+      } catch {
+        // Ignore storage errors.
+      }
+    }
     void queryClient.cancelQueries();
     queryClient.clear();
 
@@ -301,7 +320,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       setAuthErrorInfo(classified);
       setAuthActionError(classified.explanation);
     }
-  }, [instance, isMsalBusy, queryClient]);
+  }, [instance, isMsalInteractiveBusy, queryClient]);
 
   const signOut = useCallback(
     async (reason?: string) => {
@@ -391,7 +410,17 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       retryVerification,
     });
 
-    if (isMsalBusy) {
+    if (isMsalLoggingOut) {
+      return makeValue({
+        status: "loading",
+        principal: null,
+        displayName,
+        errorMessage: null,
+        isSigningIn: false,
+      });
+    }
+
+    if (isMsalInteractiveBusy && !identityQuery.data) {
       return makeValue({
         status: "loading",
         principal: null,
@@ -421,7 +450,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (identityQuery.isError) {
+    const isTerminalAuthError =
+      identityQuery.isError &&
+      identityQuery.error instanceof ApiRequestError &&
+      (identityQuery.error.statusCode === 401 || identityQuery.error.statusCode === 403);
+
+    if (identityQuery.isError && (!identityQuery.data || isTerminalAuthError)) {
       const err = identityQuery.error;
       const message = err instanceof Error ? err.message : "Unable to verify administrator access.";
       const lower = message.toLowerCase();
@@ -565,7 +599,8 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     identityQuery.isFetching,
     identityQuery.isPending,
     isMsalAuthenticated,
-    isMsalBusy,
+    isMsalInteractiveBusy,
+    isMsalLoggingOut,
     retryVerification,
     selectedWorkspace,
     sessionExpired,
@@ -595,6 +630,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   return (
     <AdminAuthContext.Provider value={value}>
       <TenantProvider
+        key={activeAccount?.homeAccountId ?? "none"}
         principal={value.status === "authorized" ? value.principal : null}
         allowedRoles={ADMIN_TENANT_ROLES}
         onActiveHospitalChange={handleActiveHospitalChange}

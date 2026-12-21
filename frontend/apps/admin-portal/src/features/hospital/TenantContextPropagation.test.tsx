@@ -47,6 +47,8 @@ const mockMsalInstance = {
   getConfiguration: vi.fn(() => ({ auth: { clientId: "client-1" } })),
 } as unknown as IPublicClientApplication;
 
+let mockInProgress: InteractionStatus = InteractionStatus.None;
+
 vi.mock("@azure/msal-react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@azure/msal-react")>();
   return {
@@ -56,7 +58,7 @@ vi.mock("@azure/msal-react", async (importOriginal) => {
     useMsal: () => ({
       instance: mockMsalInstance,
       accounts: [mockMsalAccount],
-      inProgress: InteractionStatus.None,
+      inProgress: mockInProgress,
     }),
   };
 });
@@ -73,6 +75,7 @@ describe("StrictMode TenantContext & X-Hospital-ID propagation", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     window.sessionStorage.clear();
+    mockInProgress = InteractionStatus.None;
   });
 
   it("injects X-Hospital-ID before dashboard & doctors queries fire in StrictMode", async () => {
@@ -703,5 +706,141 @@ describe("StrictMode TenantContext & X-Hospital-ID propagation", () => {
       const auditCalls = seenHeaders.filter((r) => r.url.includes("/api/v1/hospital/audit-logs"));
       expect(auditCalls.every((c) => c.hospitalId === "1")).toBe(true);
     });
+  });
+
+  it("preserves principal and X-Hospital-ID during MSAL AcquireToken and transient identity refetch failure", async () => {
+    const seenHeaders: Array<{ url: string; hospitalId: string | undefined }> = [];
+    let failIdentity = false;
+
+    adminApiClient.http.defaults.adapter = async (config) => {
+      const url = config.url ?? "";
+      const xHospitalId =
+        typeof config.headers?.["X-Hospital-ID"] === "string"
+          ? config.headers["X-Hospital-ID"]
+          : undefined;
+      seenHeaders.push({ url, hospitalId: xHospitalId });
+
+      if (url.includes("/api/v1/identity/me")) {
+        if (failIdentity) {
+          return Promise.reject({
+            isAxiosError: true,
+            response: { status: 503, data: { message: "Transient unavailable", error: "service_unavailable" } },
+            config,
+          });
+        }
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config,
+          data: {
+            user_id: 12,
+            subject_id: "oid-binil",
+            identity_provider: "EntraID",
+            email: "binil@example.com",
+            display_name: "Binil Vincent",
+            account_status: "Active",
+            roles: ["HospitalAdmin"],
+            mfa_verified: true,
+            hospital_memberships: [
+              {
+                hospital_id: 1,
+                hospital_code: "MC_APOLLO_KTM",
+                hospital_name: "Apollo Medical Centre, Kottayam",
+                hospital_status: "Active",
+                role: "HospitalAdmin",
+                is_active: true,
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes("/api/v1/hospital/preferences")) {
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config,
+          data: {
+            hospital_id: 1,
+            timezone: "Asia/Kolkata",
+            locale: "en-IN",
+            date_format: "YYYY-MM-DD",
+            opening_time: "08:00",
+            closing_time: "20:00",
+            working_days: ["Mon", "Tue", "Wed", "Thu", "Fri"],
+            default_slot_minutes: 30,
+            max_advance_days: 30,
+            cancellation_window_hours: 24,
+            allow_online_booking: true,
+            allow_waiting_list: true,
+            buffer_minutes: 0,
+            reminder_24h_enabled: true,
+            reminder_1h_enabled: true,
+            waiting_list_alerts_enabled: true,
+            session_idle_minutes: 30,
+            primary_color: "#06272E",
+            accent_color: "#0D9488",
+            updated_at: null,
+          },
+        };
+      }
+      return {
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+        data: { items: [], total: 0, page: 1, page_size: 20, total_pages: 1 },
+      };
+    };
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+
+    const tree = (
+      <StrictMode>
+        <QueryClientProvider client={qc}>
+          <AdminAuthProvider>
+            <ToastProvider>
+              <MemoryRouter initialEntries={["/hospital/audit-logs"]}>
+                <Routes>
+                  <Route
+                    path="/hospital/audit-logs"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalAuditLogsPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                </Routes>
+              </MemoryRouter>
+            </ToastProvider>
+          </AdminAuthProvider>
+        </QueryClientProvider>
+      </StrictMode>
+    );
+
+    const { rerender } = render(tree);
+
+    await waitFor(() => {
+      expect(seenHeaders.some((r) => r.url.includes("/api/v1/hospital/audit-logs"))).toBe(true);
+    });
+
+    // Simulate MSAL silent token acquisition (InteractionStatus.AcquireToken) + transient 503 identity refetch
+    mockInProgress = InteractionStatus.AcquireToken;
+    failIdentity = true;
+    rerender(tree);
+
+    await qc.invalidateQueries({ queryKey: ["admin-identity-me"] });
+    await qc.invalidateQueries({ queryKey: ["admin", "hospital", 1, "audit-logs"] });
+
+    await waitFor(() => {
+      const auditCalls = seenHeaders.filter((r) => r.url.includes("/api/v1/hospital/audit-logs"));
+      expect(auditCalls.length).toBeGreaterThanOrEqual(2);
+      expect(auditCalls.every((c) => c.hospitalId === "1")).toBe(true);
+    });
+    expect(screen.queryByText(/An active authorized hospital must be selected/i)).toBeNull();
+    expect(screen.queryByText(/Verifying Administrator Session/i)).toBeNull();
   });
 });

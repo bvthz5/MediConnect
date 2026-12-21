@@ -1,7 +1,7 @@
 """SuperAdmin-only platform governance routes (/api/v1/platform/*)."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 from sqlalchemy.orm import Session
@@ -520,6 +520,7 @@ def list_platform_specializations(
     service: Annotated[PlatformService, Depends(get_platform_service)],
     search: Annotated[str | None, Query(max_length=100)] = None,
     is_active: Annotated[bool | None, Query()] = None,
+    source_type: Annotated[Literal["Global", "HospitalLocal"] | None, Query()] = "Global",
     sort_by: Annotated[str, Query(max_length=40)] = "specialization_name",
     sort_dir: Annotated[SortDirection, Query()] = "asc",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -529,6 +530,7 @@ def list_platform_specializations(
         principal,
         search=search,
         is_active=is_active,
+        source_type=source_type,
         sort_by=sort_by,
         sort_dir=sort_dir,
         page=page,
