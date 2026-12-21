@@ -17,6 +17,8 @@ _POST_INITIAL_TABLES = frozenset(
         "HospitalPatient",
         "HospitalSpecialization",
         "HospitalAdminInvitation",
+        "HospitalNameChangeRequest",
+        "DepartmentSpecialization",
     }
 )
 _POST_INITIAL_INDEXES = frozenset(
@@ -26,6 +28,11 @@ _POST_INITIAL_INDEXES = frozenset(
         "IX_HospitalAdminInvitation_MembershipID",
         "IX_HospitalAdminInvitation_InvitedEmail",
         "IX_HospitalAdminInvitation_InvitedUserEntraOID",
+        "IX_HospitalNameChangeRequest_HospitalID",
+        "IX_HospitalNameChangeRequest_RequestStatus",
+        "UX_HospitalNameChangeRequest_ActivePerHospital",
+        "IX_DepartmentSpecialization_Hospital_Dept",
+        "IX_DepartmentSpecialization_Hospital_Spec",
     }
 )
 _INITIAL_TABLES = frozenset(EXPECTED_TABLE_COLUMNS.keys()) - _POST_INITIAL_TABLES

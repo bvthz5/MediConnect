@@ -19,12 +19,22 @@ import type {
   HospitalPatientDetailResponse,
   HospitalPatientListResponse,
   HospitalPatientUpdateRequest,
+  HospitalPreferencesResponse,
+  HospitalPreferencesUpdateRequest,
+  HospitalProfileResponse,
+  HospitalProfileUpdateRequest,
   HospitalReportsResponse,
+  HospitalRescheduleSlotListResponse,
   HospitalScheduleBundleResponse,
   HospitalStaffInviteRequest,
   HospitalStaffInviteResponse,
   HospitalStaffListResponse,
   HospitalStaffMemberItem,
+  HospitalWaitingListCreateRequest,
+  HospitalWaitingListItem,
+  HospitalWaitingListResponse,
+  HospitalWaitingListUpdateRequest,
+  HospitalAppointmentRescheduleRequest,
   SlotGenerateRequest,
   SlotGenerateResponse,
   WorkingHourCreateRequest,
@@ -55,6 +65,12 @@ export const hospitalKeys = {
     ["hospital", hospitalId, "reports", days] as const,
   auditLogs: (hospitalId: number | null, params?: Record<string, string>) =>
     ["hospital", hospitalId, "audit-logs", params ?? {}] as const,
+  waitingList: (hospitalId: number | null, params?: Record<string, string>) =>
+    ["hospital", hospitalId, "waiting-list", params ?? {}] as const,
+  rescheduleSlots: (hospitalId: number | null, params?: Record<string, string>) =>
+    ["hospital", hospitalId, "reschedule-slots", params ?? {}] as const,
+  profile: (hospitalId: number | null) => ["hospital", hospitalId, "profile"] as const,
+  preferences: (hospitalId: number | null) => ["hospital", hospitalId, "preferences"] as const,
 };
 
 export function fetchHospitalOverview(): Promise<HospitalOperationsOverviewResponse> {
@@ -232,4 +248,56 @@ export function fetchHospitalAuditLogs(
   params?: Record<string, string>,
 ): Promise<AuditLogListResponse> {
   return adminApiClient.listHospitalAuditLogs(params);
+}
+
+export function fetchAvailableRescheduleSlots(
+  params?: Record<string, string>,
+): Promise<HospitalRescheduleSlotListResponse> {
+  return adminApiClient.listAvailableRescheduleSlots(params);
+}
+
+export function rescheduleHospitalAppointment(
+  appointmentId: number,
+  payload: HospitalAppointmentRescheduleRequest,
+): Promise<HospitalAppointmentDetailResponse> {
+  return adminApiClient.rescheduleHospitalAppointment(appointmentId, payload);
+}
+
+export function fetchHospitalWaitingList(
+  params?: Record<string, string>,
+): Promise<HospitalWaitingListResponse> {
+  return adminApiClient.listHospitalWaitingList(params);
+}
+
+export function createHospitalWaitingListEntry(
+  payload: HospitalWaitingListCreateRequest,
+): Promise<HospitalWaitingListItem> {
+  return adminApiClient.createHospitalWaitingListEntry(payload);
+}
+
+export function updateHospitalWaitingListEntry(
+  waitingListId: number,
+  payload: HospitalWaitingListUpdateRequest,
+): Promise<HospitalWaitingListItem> {
+  return adminApiClient.updateHospitalWaitingListEntry(waitingListId, payload);
+}
+
+export function fetchHospitalProfile(): Promise<HospitalProfileResponse> {
+  return adminApiClient.getHospitalProfile();
+}
+
+export function updateHospitalProfile(
+  payload: HospitalProfileUpdateRequest,
+): Promise<HospitalProfileResponse> {
+  return adminApiClient.updateHospitalProfile(payload);
+}
+
+export function fetchHospitalPreferences(): Promise<HospitalPreferencesResponse> {
+  return adminApiClient.getHospitalPreferences();
+}
+
+export function updateHospitalPreferences(
+  payload: HospitalPreferencesUpdateRequest,
+): Promise<HospitalPreferencesResponse> {
+  return adminApiClient.updateHospitalPreferences(payload);
 }

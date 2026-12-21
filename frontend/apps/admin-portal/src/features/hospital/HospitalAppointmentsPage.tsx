@@ -21,10 +21,12 @@ import {
 } from "../platform/components/PlatformPrimitives";
 import { useToast } from "../platform/components/ToastProvider";
 import {
+  fetchAvailableRescheduleSlots,
   fetchHospitalAppointmentDetail,
   fetchHospitalAppointments,
   fetchHospitalDoctors,
   hospitalKeys,
+  rescheduleHospitalAppointment,
   updateHospitalAppointmentStatus,
 } from "./hospitalApi";
 
@@ -66,6 +68,10 @@ export function HospitalAppointmentsPage() {
   const [page, setPage] = useState(1);
 
   const [detailId, setDetailId] = useState<number | null>(null);
+  const [rescheduleTarget, setRescheduleTarget] =
+    useState<HospitalUpcomingAppointmentItem | null>(null);
+  const [rescheduleSlotId, setRescheduleSlotId] = useState("");
+  const [rescheduleReason, setRescheduleReason] = useState("");
   const [statusConfirm, setStatusConfirm] = useState<{
     appointment: HospitalUpcomingAppointmentItem;
     nextStatus: "Completed" | "Cancelled" | "NoShow";
@@ -120,6 +126,44 @@ export function HospitalAppointmentsPage() {
     queryKey: hospitalKeys.appointmentDetail(selectedHospitalId, detailId),
     queryFn: () => fetchHospitalAppointmentDetail(detailId!),
     enabled: selectedHospitalId !== null && detailId !== null,
+  });
+
+  const rescheduleSlotsQuery = useQuery({
+    queryKey: hospitalKeys.rescheduleSlots(
+      selectedHospitalId,
+      rescheduleTarget ? { doctor_id: String(rescheduleTarget.doctor_id) } : {},
+    ),
+    queryFn: () =>
+      fetchAvailableRescheduleSlots(
+        rescheduleTarget ? { doctor_id: String(rescheduleTarget.doctor_id) } : undefined,
+      ),
+    enabled: selectedHospitalId !== null && rescheduleTarget !== null,
+  });
+
+  const rescheduleMutation = useMutation({
+    mutationFn: (vars: { appointmentId: number; newSlotId: number; reason?: string }) =>
+      rescheduleHospitalAppointment(vars.appointmentId, {
+        new_slot_id: vars.newSlotId,
+        reason: vars.reason?.trim() || null,
+      }),
+    onSuccess: async (updated) => {
+      await queryClient.invalidateQueries({ queryKey: ["hospital", selectedHospitalId] });
+      await queryClient.invalidateQueries({ queryKey: ["admin-dashboard", selectedHospitalId] });
+      setRescheduleTarget(null);
+      setRescheduleSlotId("");
+      setRescheduleReason("");
+      pushToast({
+        tone: "success",
+        title: `Appointment #${updated.appointment_id} rescheduled`,
+        description: `Moved to ${updated.slot_date} at ${updated.start_time.slice(0, 5)} UTC.`,
+      });
+    },
+    onError: (err) =>
+      pushToast({
+        tone: "error",
+        title: "Reschedule failed",
+        description: errMsg(err, "Unable to reschedule appointment."),
+      }),
   });
 
   const statusMutation = useMutation({
@@ -380,6 +424,17 @@ export function HospitalAppointmentsPage() {
                             </button>
                             <button
                               type="button"
+                              onClick={() => {
+                                setRescheduleTarget(appt);
+                                setRescheduleSlotId("");
+                                setRescheduleReason("");
+                              }}
+                              className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-800 hover:bg-sky-100"
+                            >
+                              Reschedule
+                            </button>
+                            <button
+                              type="button"
                               onClick={() =>
                                 setStatusConfirm({ appointment: appt, nextStatus: "Cancelled" })
                               }
@@ -426,6 +481,17 @@ export function HospitalAppointmentsPage() {
         footer={
           detailQuery.data?.appointment_status === "Booked" ? (
             <>
+              <button
+                type="button"
+                onClick={() => {
+                  setRescheduleTarget(detailQuery.data!);
+                  setRescheduleSlotId("");
+                  setRescheduleReason("");
+                }}
+                className="rounded-md border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+              >
+                Reschedule
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -526,6 +592,95 @@ export function HospitalAppointmentsPage() {
           </div>
         ) : null}
       </DetailDrawer>
+
+      {/* Reschedule Modal */}
+      {rescheduleTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reschedule Appointment"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <h2 className="text-base font-semibold text-slate-900">
+              Reschedule Appointment #{rescheduleTarget.appointment_id}
+            </h2>
+            <p className="mt-1 text-xs text-slate-600">
+              {rescheduleTarget.patient_name} with {rescheduleTarget.doctor_name} (currently{" "}
+              {rescheduleTarget.slot_date} {rescheduleTarget.start_time.slice(0, 5)} UTC).
+            </p>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Available Replacement Slot
+                </label>
+                {rescheduleSlotsQuery.isPending ? (
+                  <p className="mt-1 text-xs text-slate-500">Loading available slots...</p>
+                ) : (rescheduleSlotsQuery.data?.items ?? []).length === 0 ? (
+                  <p className="mt-1 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+                    No open slots found in the next 14 days for this doctor. Generate slots in
+                    Doctor Schedules first.
+                  </p>
+                ) : (
+                  <select
+                    value={rescheduleSlotId}
+                    onChange={(e) => setRescheduleSlotId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="">Select an available slot...</option>
+                    {(rescheduleSlotsQuery.data?.items ?? []).map((slot) => (
+                      <option key={slot.slot_id} value={slot.slot_id}>
+                        {slot.slot_date} · {slot.start_time.slice(0, 5)}–{slot.end_time.slice(0, 5)}{" "}
+                        UTC
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Reason (optional)
+                </label>
+                <input
+                  type="text"
+                  value={rescheduleReason}
+                  onChange={(e) => setRescheduleReason(e.target.value)}
+                  placeholder="e.g. Patient requested morning slot"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRescheduleTarget(null)}
+                className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!rescheduleSlotId || rescheduleMutation.isPending}
+                onClick={() => {
+                  if (rescheduleSlotId) {
+                    rescheduleMutation.mutate({
+                      appointmentId: rescheduleTarget.appointment_id,
+                      newSlotId: Number(rescheduleSlotId),
+                      reason: rescheduleReason,
+                    });
+                  }
+                }}
+                className="rounded-lg bg-[#06272E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3C47] disabled:opacity-50"
+              >
+                {rescheduleMutation.isPending ? "Rescheduling..." : "Confirm Reschedule"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Status Confirmation Dialog */}
       <ConfirmDialog

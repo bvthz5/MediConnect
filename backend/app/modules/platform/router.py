@@ -16,6 +16,7 @@ from app.modules.platform.clinical_router import router as clinical_router
 from app.modules.platform.schemas import (
     AuditLogListResponse,
     AuditOutcomeValue,
+    NameChangeDecisionRequest,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
     PlatformHospitalAdminInviteRequest,
@@ -28,6 +29,8 @@ from app.modules.platform.schemas import (
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
     PlatformLinkAdminIdentityRequest,
+    PlatformNameChangeRequestItem,
+    PlatformNameChangeRequestListResponse,
     PlatformNotificationsResponse,
     PlatformReportsResponse,
     PlatformRolesResponse,
@@ -631,6 +634,73 @@ def get_platform_system_health(
     service: Annotated[PlatformService, Depends(get_platform_service)],
 ) -> PlatformSystemHealthResponse:
     return service.get_system_health(principal)
+
+
+@router.get("/name-change-requests", response_model=PlatformNameChangeRequestListResponse)
+def list_platform_name_change_requests(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    request_status: Annotated[str | None, Query(max_length=30)] = None,
+    hospital_id: Annotated[int | None, Query(ge=1)] = None,
+    search: Annotated[str | None, Query(max_length=100)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> PlatformNameChangeRequestListResponse:
+    return service.list_name_change_requests(
+        principal,
+        request_status=request_status,
+        hospital_id=hospital_id,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post(
+    "/name-change-requests/{request_id}/review",
+    response_model=PlatformNameChangeRequestItem,
+)
+def review_platform_name_change_request(
+    request_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformNameChangeRequestItem:
+    return service.mark_name_change_under_review(
+        principal, request_id, correlation_id=correlation_id
+    )
+
+
+@router.post(
+    "/name-change-requests/{request_id}/approve",
+    response_model=PlatformNameChangeRequestItem,
+)
+def approve_platform_name_change_request(
+    request_id: int,
+    payload: NameChangeDecisionRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformNameChangeRequestItem:
+    return service.approve_name_change_request(
+        principal, request_id, payload.decision_reason, correlation_id=correlation_id
+    )
+
+
+@router.post(
+    "/name-change-requests/{request_id}/reject",
+    response_model=PlatformNameChangeRequestItem,
+)
+def reject_platform_name_change_request(
+    request_id: int,
+    payload: NameChangeDecisionRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformNameChangeRequestItem:
+    return service.reject_name_change_request(
+        principal, request_id, payload.decision_reason, correlation_id=correlation_id
+    )
 
 
 router.include_router(clinical_router)

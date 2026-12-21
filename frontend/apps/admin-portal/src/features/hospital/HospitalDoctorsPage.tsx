@@ -70,7 +70,8 @@ export function HospitalDoctorsPage() {
   const [email, setEmail] = useState("");
   const [summary, setSummary] = useState("");
   const [onlineEnabled, setOnlineEnabled] = useState(false);
-  const [initialStatus, setInitialStatus] = useState<DoctorStatus>("Active");
+  const [sendInvitation, setSendInvitation] = useState(true);
+  const [initialStatus, setInitialStatus] = useState<DoctorStatus>("Pending");
   const [selectedDeptIds, setSelectedDeptIds] = useState<number[]>([]);
   const [selectedSpecIds, setSelectedSpecIds] = useState<number[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
@@ -246,7 +247,8 @@ export function HospitalDoctorsPage() {
     setEmail("");
     setSummary("");
     setOnlineEnabled(false);
-    setInitialStatus("Active");
+    setSendInvitation(true);
+    setInitialStatus("Pending");
     setSelectedDeptIds([]);
     setSelectedSpecIds([]);
     setCreateOpen(true);
@@ -276,9 +278,10 @@ export function HospitalDoctorsPage() {
       email: email.trim().toLowerCase(),
       profile_summary: summary.trim() || null,
       is_online_enabled: onlineEnabled,
-      doctor_status: initialStatus,
+      doctor_status: sendInvitation ? "Pending" : initialStatus,
       department_ids: selectedDeptIds,
       specialization_ids: selectedSpecIds,
+      send_invitation: sendInvitation,
     });
   };
 
@@ -736,9 +739,27 @@ export function HospitalDoctorsPage() {
                     <input
                       type="checkbox"
                       checked={selectedDeptIds.includes(d.department_id)}
-                      onChange={() =>
-                        setSelectedDeptIds((prev) => toggleId(prev, d.department_id))
-                      }
+                      onChange={() => {
+                        const nextDepts = toggleId(selectedDeptIds, d.department_id);
+                        setSelectedDeptIds(nextDepts);
+                        const hasMappings = departments.some(
+                          (dept) => (dept.associated_specializations?.length ?? 0) > 0,
+                        );
+                        if (hasMappings) {
+                          const allowedSpecIds = new Set(
+                            departments
+                              .filter((dept) => nextDepts.includes(dept.department_id))
+                              .flatMap((dept) =>
+                                (dept.associated_specializations ?? []).map(
+                                  (sp) => sp.specialization_id,
+                                ),
+                              ),
+                          );
+                          setSelectedSpecIds((prev) =>
+                            prev.filter((sid) => allowedSpecIds.has(sid)),
+                          );
+                        }
+                      }}
                       className="rounded border-slate-300 text-teal-700"
                     />
                     {d.department_name}
@@ -748,29 +769,80 @@ export function HospitalDoctorsPage() {
             </div>
           )}
 
-          {specializations.length > 0 && (
-            <div>
-              <p className="text-xs font-medium text-slate-700">Assign Specializations</p>
-              <div className="mt-1.5 flex max-h-28 flex-wrap gap-2 overflow-y-auto rounded-md border border-slate-200 bg-slate-50/70 p-2.5">
-                {specializations.map((s) => (
-                  <label
-                    key={s.specialization_id}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedSpecIds.includes(s.specialization_id)}
-                      onChange={() =>
-                        setSelectedSpecIds((prev) => toggleId(prev, s.specialization_id))
-                      }
-                      className="rounded border-slate-300 text-teal-700"
-                    />
-                    {s.specialization_name}
-                  </label>
-                ))}
+          {specializations.length > 0 && (() => {
+            const hasMappings = departments.some(
+              (dept) => (dept.associated_specializations?.length ?? 0) > 0,
+            );
+            const allowedSpecIds = new Set(
+              departments
+                .filter((dept) => selectedDeptIds.includes(dept.department_id))
+                .flatMap((dept) =>
+                  (dept.associated_specializations ?? []).map((sp) => sp.specialization_id),
+                ),
+            );
+            const visibleSpecs = hasMappings
+              ? specializations.filter((s) => allowedSpecIds.has(s.specialization_id))
+              : specializations;
+            return (
+              <div>
+                <p className="text-xs font-medium text-slate-700">Assign Specializations</p>
+                <div className="mt-1.5 flex max-h-28 flex-wrap gap-2 overflow-y-auto rounded-md border border-slate-200 bg-slate-50/70 p-2.5">
+                  {hasMappings && selectedDeptIds.length === 0 ? (
+                    <span className="text-xs text-slate-500">
+                      Select one or more departments above to view compatible specializations.
+                    </span>
+                  ) : visibleSpecs.length === 0 ? (
+                    <span className="text-xs text-slate-500">
+                      No specializations are linked to the selected departments.
+                    </span>
+                  ) : (
+                    visibleSpecs.map((s) => (
+                      <label
+                        key={s.specialization_id}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedSpecIds.includes(s.specialization_id)}
+                          onChange={() =>
+                            setSelectedSpecIds((prev) => toggleId(prev, s.specialization_id))
+                          }
+                          className="rounded border-slate-300 text-teal-700"
+                        />
+                        {s.specialization_name}
+                      </label>
+                    ))
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
+
+          <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
+            <label className="flex items-start gap-2.5 text-xs text-slate-800">
+              <input
+                type="checkbox"
+                checked={sendInvitation}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setSendInvitation(checked);
+                  if (checked) {
+                    setInitialStatus("Pending");
+                  }
+                }}
+                className="mt-0.5 rounded border-slate-300 text-teal-700"
+              />
+              <span>
+                <span className="font-semibold text-slate-900">
+                  Send Microsoft Entra B2B Invitation
+                </span>
+                <span className="block text-[11px] text-slate-600">
+                  Dispatches an Entra onboarding invite and keeps the doctor Pending until identity
+                  verification and MFA are completed.
+                </span>
+              </span>
+            </label>
+          </div>
 
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
             <button
@@ -861,6 +933,32 @@ export function HospitalDoctorsPage() {
             />
             Online telehealth consultations enabled
           </label>
+          <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
+            <label className="flex items-start gap-2.5 text-xs text-slate-800">
+              <input
+                type="checkbox"
+                checked={sendInvitation}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setSendInvitation(checked);
+                  if (checked) {
+                    setInitialStatus("Pending");
+                  }
+                }}
+                className="mt-0.5 rounded border-slate-300 text-teal-700"
+              />
+              <span>
+                <span className="font-semibold text-slate-900">
+                  Send Microsoft Entra B2B Invitation
+                </span>
+                <span className="block text-[11px] text-slate-600">
+                  Dispatches an Entra onboarding invite and keeps the doctor Pending until identity
+                  verification and MFA are completed.
+                </span>
+              </span>
+            </label>
+          </div>
+
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
             <button
               type="button"

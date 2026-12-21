@@ -17,6 +17,7 @@ from app.modules.hospital.operations_schemas import (
     DoctorLeaveCreateRequest,
     HospitalAppointmentDetailResponse,
     HospitalAppointmentListResponse,
+    HospitalAppointmentRescheduleRequest,
     HospitalAppointmentStatusUpdateRequest,
     HospitalDoctorCreateRequest,
     HospitalDoctorDepartmentsRequest,
@@ -30,17 +31,29 @@ from app.modules.hospital.operations_schemas import (
     HospitalDoctorWorkingHourItem,
     HospitalHolidayCreateRequest,
     HospitalHolidayItem,
+    HospitalNameChangeRequestCreate,
+    HospitalNameChangeRequestItem,
+    HospitalNameChangeRequestListResponse,
     HospitalNotificationsResponse,
     HospitalOperationsOverviewResponse,
     HospitalPatientDetailResponse,
     HospitalPatientListResponse,
     HospitalPatientUpdateRequest,
+    HospitalPreferencesResponse,
+    HospitalPreferencesUpdateRequest,
+    HospitalProfileResponse,
+    HospitalProfileUpdateRequest,
     HospitalReportsResponse,
+    HospitalRescheduleSlotListResponse,
     HospitalScheduleBundleResponse,
     HospitalStaffInviteRequest,
     HospitalStaffInviteResponse,
     HospitalStaffListResponse,
     HospitalStaffMemberItem,
+    HospitalWaitingListCreateRequest,
+    HospitalWaitingListItem,
+    HospitalWaitingListResponse,
+    HospitalWaitingListUpdateRequest,
     SlotGenerateRequest,
     SlotGenerateResponse,
     WorkingHourCreateRequest,
@@ -417,6 +430,19 @@ def list_hospital_appointments(
     )
 
 
+@router.get("/appointments/available-slots", response_model=HospitalRescheduleSlotListResponse)
+def list_available_reschedule_slots(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    doctor_id: Annotated[int | None, Query(ge=1)] = None,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+) -> HospitalRescheduleSlotListResponse:
+    return service.list_available_slots_for_reschedule(
+        context, doctor_id=doctor_id, date_from=date_from, date_to=date_to
+    )
+
+
 @router.get("/appointments/{appointment_id}", response_model=HospitalAppointmentDetailResponse)
 def get_hospital_appointment_detail(
     appointment_id: int,
@@ -424,6 +450,20 @@ def get_hospital_appointment_detail(
     service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
 ) -> HospitalAppointmentDetailResponse:
     return service.get_appointment_detail(context, appointment_id)
+
+
+@router.post(
+    "/appointments/{appointment_id}/reschedule",
+    response_model=HospitalAppointmentDetailResponse,
+)
+def reschedule_hospital_appointment(
+    appointment_id: int,
+    payload: HospitalAppointmentRescheduleRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalAppointmentDetailResponse:
+    return service.reschedule_appointment(context, appointment_id, payload, correlation_id)
 
 
 @router.patch(
@@ -495,3 +535,134 @@ def get_hospital_reports(
     days: Annotated[int, Query(ge=7, le=365)] = 30,
 ) -> HospitalReportsResponse:
     return service.get_reports(context, days=days)
+
+
+# ---------------------------------------------------------------------------
+# Waiting List
+# ---------------------------------------------------------------------------
+
+
+@router.get("/waiting-list", response_model=HospitalWaitingListResponse)
+def list_hospital_waiting_list(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    entry_status: Annotated[str | None, Query(max_length=20)] = None,
+    doctor_id: Annotated[int | None, Query(ge=1)] = None,
+    search: Annotated[str | None, Query(max_length=100)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> HospitalWaitingListResponse:
+    return service.list_waiting_list(
+        context,
+        entry_status=entry_status,
+        doctor_id=doctor_id,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post(
+    "/waiting-list",
+    response_model=HospitalWaitingListItem,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_hospital_waiting_list_entry(
+    payload: HospitalWaitingListCreateRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalWaitingListItem:
+    return service.create_waiting_list_entry(context, payload, correlation_id)
+
+
+@router.patch("/waiting-list/{waiting_list_id}", response_model=HospitalWaitingListItem)
+def update_hospital_waiting_list_entry(
+    waiting_list_id: int,
+    payload: HospitalWaitingListUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalWaitingListItem:
+    return service.update_waiting_list_entry(context, waiting_list_id, payload, correlation_id)
+
+
+# ---------------------------------------------------------------------------
+# Hospital Profile & Location + Extended Preferences
+# ---------------------------------------------------------------------------
+
+
+@router.get("/profile", response_model=HospitalProfileResponse)
+def get_hospital_profile(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+) -> HospitalProfileResponse:
+    return service.get_hospital_profile(context)
+
+
+@router.put("/profile", response_model=HospitalProfileResponse)
+def update_hospital_profile(
+    payload: HospitalProfileUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalProfileResponse:
+    return service.update_hospital_profile(context, payload, correlation_id)
+
+
+@router.get("/configuration/preferences", response_model=HospitalPreferencesResponse)
+def get_hospital_preferences(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+) -> HospitalPreferencesResponse:
+    return service.get_hospital_preferences(context)
+
+
+@router.put("/configuration/preferences", response_model=HospitalPreferencesResponse)
+def update_hospital_preferences(
+    payload: HospitalPreferencesUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalPreferencesResponse:
+    return service.update_hospital_preferences(context, payload, correlation_id)
+
+
+# ---------------------------------------------------------------------------
+# Hospital Name Change Requests (HospitalAdmin submission & cancellation)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/name-change-requests", response_model=HospitalNameChangeRequestListResponse)
+def list_hospital_name_change_requests(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+) -> HospitalNameChangeRequestListResponse:
+    return service.list_name_change_requests(context)
+
+
+@router.post(
+    "/name-change-requests",
+    response_model=HospitalNameChangeRequestItem,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_hospital_name_change_request(
+    payload: HospitalNameChangeRequestCreate,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalNameChangeRequestItem:
+    return service.create_name_change_request(context, payload, correlation_id)
+
+
+@router.post(
+    "/name-change-requests/{request_id}/cancel",
+    response_model=HospitalNameChangeRequestItem,
+)
+def cancel_hospital_name_change_request(
+    request_id: int,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalNameChangeRequestItem:
+    return service.cancel_name_change_request(context, request_id, correlation_id)

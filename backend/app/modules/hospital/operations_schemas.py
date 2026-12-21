@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, time
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -88,6 +90,9 @@ class HospitalOperationsOverviewResponse(BaseModel):
     upcoming_holidays_count: int = 0
     active_leaves_count: int = 0
     configuration_complete: bool = False
+    completed_appointments: int = 0
+    cancelled_appointments: int = 0
+    pending_appointments: int = 0
     upcoming_appointments: list[HospitalUpcomingAppointmentItem] = Field(default_factory=list)
     doctor_availability: list[HospitalDoctorAvailabilityItem] = Field(default_factory=list)
     recent_activity: list[AuditLogItem] = Field(default_factory=list)
@@ -146,6 +151,10 @@ class HospitalDoctorSummary(BaseModel):
     specializations: list[HospitalDoctorSpecializationRef] = Field(default_factory=list)
     working_hours_count: int = 0
     upcoming_appointments_count: int = 0
+    membership_id: int | None = None
+    invitation_status: InvitationStatusValue | None = None
+    delivery_status: InvitationDeliveryStatusValue | None = None
+    delivery_detail: str | None = None
 
 
 class HospitalDoctorWorkingHourItem(BaseModel):
@@ -202,6 +211,7 @@ class HospitalDoctorCreateRequest(BaseModel):
     doctor_status: HospitalDoctorStatusValue = "Pending"
     department_ids: list[int] = Field(default_factory=list)
     specialization_ids: list[int] = Field(default_factory=list)
+    send_invitation: bool = False
 
     @field_validator("first_name", "last_name", "professional_registration_no")
     @classmethod
@@ -601,3 +611,364 @@ class HospitalReportsResponse(BaseModel):
     department_performance: list[DepartmentPerformanceRow] = Field(default_factory=list)
     doctor_utilization: list[DoctorUtilizationRow] = Field(default_factory=list)
     generated_at_utc: datetime
+
+
+# ---------------------------------------------------------------------------
+# Hospital Profile & Location (HospitalAdmin-scoped)
+# ---------------------------------------------------------------------------
+
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+_PHONE_RE = re.compile(r"^\+?[0-9][0-9\-\s()]{5,18}[0-9]$")
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_TIME_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_AVAILABLE_TIMEZONES = available_timezones()
+
+WaitingListStatusValue = Literal["Waiting", "Notified", "Fulfilled", "Cancelled"]
+
+
+class HospitalProfileResponse(BaseModel):
+    hospital_id: int
+    hospital_code: str
+    hospital_name: str
+    registration_number: str
+    hospital_status: str
+    hospital_type: str | None = None
+    description: str | None = None
+    logo_url: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    website: str | None = None
+    emergency_phone: str | None = None
+    emergency_email: str | None = None
+    line1: str | None = None
+    line2: str | None = None
+    city: str | None = None
+    district: str | None = None
+    state: str | None = None
+    country: str | None = None
+    postal_code: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    timezone: str | None = None
+    last_updated_at: datetime | None = None
+
+
+class HospitalProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hospital_name: str = Field(min_length=2, max_length=150)
+    registration_number: str = Field(min_length=2, max_length=80)
+    hospital_type: str | None = Field(default=None, max_length=60)
+    description: str | None = Field(default=None, max_length=500)
+    logo_url: str | None = Field(default=None, max_length=500)
+    email: str = Field(min_length=5, max_length=254)
+    phone: str = Field(min_length=7, max_length=20)
+    website: str | None = Field(default=None, max_length=250)
+    emergency_phone: str | None = Field(default=None, max_length=20)
+    emergency_email: str | None = Field(default=None, max_length=254)
+    line1: str = Field(min_length=2, max_length=250)
+    line2: str | None = Field(default=None, max_length=250)
+    city: str = Field(min_length=2, max_length=100)
+    district: str | None = Field(default=None, max_length=100)
+    state: str = Field(min_length=2, max_length=100)
+    country: str = Field(min_length=2, max_length=100)
+    postal_code: str = Field(min_length=2, max_length=20)
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+    timezone: str = Field(default="UTC", min_length=2, max_length=64)
+
+    @field_validator(
+        "hospital_name", "registration_number", "line1", "city", "state", "country", "postal_code"
+    )
+    @classmethod
+    def norm_required_str(cls, value: str) -> str:
+        return _clean_required(value, "Field")
+
+    @field_validator("hospital_type", "description", "line2", "district")
+    @classmethod
+    def norm_optional_str(cls, value: str | None) -> str | None:
+        return _clean_optional(value)
+
+    @field_validator("email")
+    @classmethod
+    def norm_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _EMAIL_RE.match(cleaned):
+            raise ValueError("Enter a valid official email address.")
+        return cleaned
+
+    @field_validator("emergency_email")
+    @classmethod
+    def norm_emergency_email(cls, value: str | None) -> str | None:
+        cleaned = _clean_optional(value)
+        if cleaned is None:
+            return None
+        lowered = cleaned.lower()
+        if not _EMAIL_RE.match(lowered):
+            raise ValueError("Enter a valid emergency email address.")
+        return lowered
+
+    @field_validator("phone")
+    @classmethod
+    def norm_phone(cls, value: str) -> str:
+        cleaned = _clean_required(value, "Phone")
+        if not _PHONE_RE.match(cleaned):
+            raise ValueError("Enter a valid primary contact phone number.")
+        return cleaned
+
+    @field_validator("emergency_phone")
+    @classmethod
+    def norm_emergency_phone(cls, value: str | None) -> str | None:
+        cleaned = _clean_optional(value)
+        if cleaned is None:
+            return None
+        if not _PHONE_RE.match(cleaned):
+            raise ValueError("Enter a valid emergency phone number.")
+        return cleaned
+
+    @field_validator("website", "logo_url")
+    @classmethod
+    def norm_url(cls, value: str | None) -> str | None:
+        cleaned = _clean_optional(value)
+        if cleaned is None:
+            return None
+        if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+            raise ValueError("URL must start with https:// or http://.")
+        return cleaned
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned == "UTC":
+            return cleaned
+        if _AVAILABLE_TIMEZONES:
+            if cleaned not in _AVAILABLE_TIMEZONES:
+                raise ValueError("Select a valid IANA timezone (e.g. UTC, Asia/Kolkata).")
+            return cleaned
+        try:
+            ZoneInfo(cleaned)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            if "/" not in cleaned:
+                raise ValueError("Select a valid IANA timezone (e.g. UTC, Asia/Kolkata).") from exc
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_coordinates_pair(self) -> HospitalProfileUpdateRequest:
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Provide both latitude and longitude together, or leave both empty.")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Extended Hospital Configuration Preferences
+# ---------------------------------------------------------------------------
+
+
+class HospitalPreferencesResponse(BaseModel):
+    timezone: str = "UTC"
+    locale: str = "en-US"
+    date_format: str = "YYYY-MM-DD"
+    opening_time: str = "08:00"
+    closing_time: str = "20:00"
+    working_days: list[str] = Field(default_factory=lambda: ["Mon", "Tue", "Wed", "Thu", "Fri"])
+    default_slot_minutes: int = 30
+    max_advance_days: int = 30
+    cancellation_window_hours: int = 24
+    allow_online_booking: bool = True
+    allow_waiting_list: bool = True
+    buffer_minutes: int = 0
+    reminder_24h_enabled: bool = True
+    reminder_1h_enabled: bool = True
+    waiting_list_alerts_enabled: bool = True
+    session_idle_minutes: int = 30
+    primary_color: str = "#06272E"
+    accent_color: str = "#0D9488"
+    last_updated_at: datetime | None = None
+
+
+class HospitalPreferencesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    timezone: str = Field(default="UTC", min_length=2, max_length=64)
+    locale: str = Field(default="en-US", min_length=2, max_length=20)
+    date_format: Literal["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY"] = "YYYY-MM-DD"
+    opening_time: str = Field(default="08:00", max_length=10)
+    closing_time: str = Field(default="20:00", max_length=10)
+    working_days: list[Literal["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]] = Field(
+        min_length=1, max_length=7
+    )
+    default_slot_minutes: int = Field(default=30, ge=10, le=120)
+    max_advance_days: int = Field(default=30, ge=1, le=365)
+    cancellation_window_hours: int = Field(default=24, ge=0, le=168)
+    allow_online_booking: bool = True
+    allow_waiting_list: bool = True
+    buffer_minutes: int = Field(default=0, ge=0, le=60)
+    reminder_24h_enabled: bool = True
+    reminder_1h_enabled: bool = True
+    waiting_list_alerts_enabled: bool = True
+    session_idle_minutes: int = Field(default=30, ge=5, le=240)
+    primary_color: str = Field(default="#06272E", max_length=20)
+    accent_color: str = Field(default="#0D9488", max_length=20)
+
+    @field_validator("timezone")
+    @classmethod
+    def check_tz(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned == "UTC":
+            return cleaned
+        if _AVAILABLE_TIMEZONES:
+            if cleaned not in _AVAILABLE_TIMEZONES:
+                raise ValueError("Select a valid IANA timezone.")
+            return cleaned
+        try:
+            ZoneInfo(cleaned)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            if "/" not in cleaned:
+                raise ValueError("Select a valid IANA timezone.") from exc
+        return cleaned
+
+    @field_validator("opening_time", "closing_time")
+    @classmethod
+    def check_hhmm(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _TIME_HHMM_RE.match(cleaned):
+            raise ValueError("Time must be in 24-hour HH:MM format.")
+        return cleaned
+
+    @field_validator("primary_color", "accent_color")
+    @classmethod
+    def check_hex(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _HEX_COLOR_RE.match(cleaned):
+            raise ValueError("Color must be a 6-digit hex code (e.g. #0D9488).")
+        return cleaned
+
+    @model_validator(mode="after")
+    def check_hours(self) -> HospitalPreferencesUpdateRequest:
+        if self.closing_time <= self.opening_time:
+            raise ValueError("Closing time must be after opening time.")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Waiting List Management
+# ---------------------------------------------------------------------------
+
+
+class HospitalWaitingListItem(BaseModel):
+    waiting_list_id: int
+    patient_id: int
+    patient_name: str
+    medical_record_number: str | None = None
+    doctor_id: int
+    doctor_name: str
+    preferred_date: date
+    entry_status: str
+    created_at: datetime
+
+
+class HospitalWaitingListResponse(BaseModel):
+    items: list[HospitalWaitingListItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class HospitalWaitingListCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    patient_id: int = Field(ge=1)
+    doctor_id: int = Field(ge=1)
+    preferred_date: date
+
+
+class HospitalWaitingListUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry_status: WaitingListStatusValue
+
+
+# ---------------------------------------------------------------------------
+# Appointment Rescheduling
+# ---------------------------------------------------------------------------
+
+
+class HospitalAppointmentRescheduleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_slot_id: int = Field(ge=1)
+    reason: str | None = Field(default=None, max_length=250)
+
+
+class HospitalRescheduleSlotItem(BaseModel):
+    slot_id: int
+    doctor_id: int
+    doctor_name: str
+    slot_date: date
+    start_time: time
+    end_time: time
+    slot_status: str
+
+
+class HospitalRescheduleSlotListResponse(BaseModel):
+    items: list[HospitalRescheduleSlotItem]
+
+
+# ---------------------------------------------------------------------------
+# Hospital Name Change Request Governance
+# ---------------------------------------------------------------------------
+
+NameChangeRequestStatusValue = Literal[
+    "Draft", "Pending", "UnderReview", "Approved", "Rejected", "Cancelled"
+]
+
+
+class HospitalNameChangeRequestItem(BaseModel):
+    request_id: int
+    hospital_id: int
+    hospital_code: str
+    requested_by_user_id: int
+    requested_by_name: str
+    requested_by_email: str
+    current_hospital_name: str
+    proposed_hospital_name: str
+    reason: str
+    supporting_document_ref: str | None = None
+    request_status: NameChangeRequestStatusValue | str
+    reviewed_by_user_id: int | None = None
+    reviewed_by_name: str | None = None
+    decision_reason: str | None = None
+    reviewed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class HospitalNameChangeRequestListResponse(BaseModel):
+    items: list[HospitalNameChangeRequestItem]
+    total: int
+
+
+class HospitalNameChangeRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposed_hospital_name: str = Field(min_length=2, max_length=150)
+    reason: str = Field(min_length=10, max_length=500)
+    supporting_document_ref: str | None = Field(default=None, max_length=500)
+    save_as_draft: bool = False
+
+    @field_validator("proposed_hospital_name")
+    @classmethod
+    def norm_name(cls, value: str) -> str:
+        return _clean_required(value, "Proposed hospital name")
+
+    @field_validator("reason")
+    @classmethod
+    def norm_reason(cls, value: str) -> str:
+        return _clean_required(value, "Reason for change")
+
+    @field_validator("supporting_document_ref")
+    @classmethod
+    def norm_doc(cls, value: str | None) -> str | None:
+        return _clean_optional(value)

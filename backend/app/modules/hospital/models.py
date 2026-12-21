@@ -461,3 +461,143 @@ class HospitalAdminInvitation(Base):
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
     )
+
+
+class HospitalNameChangeRequest(Base):
+    """Formal HospitalAdmin request to rename an official hospital, approved by SuperAdmin."""
+
+    __tablename__ = "HospitalNameChangeRequest"
+    __table_args__ = (
+        CheckConstraint(
+            "RequestStatus IN (N'Draft', N'Pending', N'UnderReview', "
+            "N'Approved', N'Rejected', N'Cancelled')",
+            name="CK_HospitalNameChangeRequest_RequestStatus",
+        ),
+        Index("IX_HospitalNameChangeRequest_HospitalID", "HospitalID"),
+        Index("IX_HospitalNameChangeRequest_RequestStatus", "RequestStatus"),
+        Index(
+            "UX_HospitalNameChangeRequest_ActivePerHospital",
+            "HospitalID",
+            unique=True,
+            mssql_where=text("RequestStatus IN (N'Pending', N'UnderReview')"),
+        ),
+    )
+
+    request_id: Mapped[int] = mapped_column(
+        "RequestID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    requested_by_user_id: Mapped[int] = mapped_column(
+        "RequestedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    current_hospital_name: Mapped[str] = mapped_column(
+        "CurrentHospitalName", NVARCHAR(150), nullable=False
+    )
+    proposed_hospital_name: Mapped[str] = mapped_column(
+        "ProposedHospitalName", NVARCHAR(150), nullable=False
+    )
+    reason: Mapped[str] = mapped_column("Reason", NVARCHAR(500), nullable=False)
+    supporting_document_ref: Mapped[str | None] = mapped_column(
+        "SupportingDocumentRef", NVARCHAR(500), nullable=True
+    )
+    request_status: Mapped[str] = mapped_column(
+        "RequestStatus",
+        NVARCHAR(30),
+        nullable=False,
+        server_default=text("N'Pending'"),
+    )
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(
+        "ReviewedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    decision_reason: Mapped[str | None] = mapped_column(
+        "DecisionReason", NVARCHAR(500), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        "ReviewedAt", DATETIME2(precision=3), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        "UpdatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+
+class DepartmentSpecialization(Base):
+    """Hospital-scoped many-to-many link between Department and Specialization."""
+
+    __tablename__ = "DepartmentSpecialization"
+    __table_args__ = (
+        UniqueConstraint(
+            "HospitalID",
+            "DepartmentID",
+            "SpecializationID",
+            name="UQ_DepartmentSpecialization_Hospital_Dept_Spec",
+        ),
+        Index(
+            "IX_DepartmentSpecialization_Hospital_Dept",
+            "HospitalID",
+            "DepartmentID",
+        ),
+        Index(
+            "IX_DepartmentSpecialization_Hospital_Spec",
+            "HospitalID",
+            "SpecializationID",
+        ),
+    )
+
+    department_specialization_id: Mapped[int] = mapped_column(
+        "DepartmentSpecializationID",
+        BigInteger,
+        Identity(start=1, increment=1),
+        primary_key=True,
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    department_id: Mapped[int] = mapped_column(
+        "DepartmentID",
+        Integer,
+        ForeignKey("Department.DepartmentID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    specialization_id: Mapped[int] = mapped_column(
+        "SpecializationID",
+        Integer,
+        ForeignKey("Specialization.SpecializationID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    is_active: Mapped[bool] = mapped_column(
+        "IsActive", BIT, nullable=False, server_default=text("1")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    department: Mapped["Department"] = relationship("Department", passive_deletes=True)
+    specialization: Mapped["Specialization"] = relationship(
+        "Specialization", passive_deletes=True
+    )

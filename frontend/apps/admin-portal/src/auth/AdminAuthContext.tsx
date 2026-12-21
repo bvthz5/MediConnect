@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -116,11 +117,13 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     [queryClient],
   );
 
-  useEffect(() => {
-    registerAdminHospitalIdProvider?.(() => activeHospitalIdRef.current);
+  // Register hospital ID provider before child useEffects (including React Query fetches) run.
+  const hospitalIdProviderFnRef = useRef<() => number | null>(() => activeHospitalIdRef.current);
+  useLayoutEffect(() => {
+    const provider = hospitalIdProviderFnRef.current;
+    registerAdminHospitalIdProvider?.(provider);
     return () => {
       registerAdminHospitalIdProvider?.(null);
-      activeHospitalIdRef.current = null;
     };
   }, []);
 
@@ -408,7 +411,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (identityQuery.isPending || identityQuery.isFetching) {
+    if (identityQuery.isPending || (identityQuery.isFetching && !identityQuery.data)) {
       return makeValue({
         status: "loading",
         principal: null,
@@ -578,16 +581,13 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const handleHospitalSwitch = useCallback(
     (nextHospitalId: number | null, prevHospitalId: number | null) => {
       activeHospitalIdRef.current = nextHospitalId;
-      void queryClient.cancelQueries({ queryKey: ["admin-dashboard"] });
-      void queryClient.cancelQueries({ queryKey: ["hospital-configuration"] });
-      void queryClient.cancelQueries({ queryKey: ["admin", "hospital"] });
-      void queryClient.cancelQueries({ queryKey: ["hospital"] });
-      if (prevHospitalId !== null) {
-        queryClient.removeQueries({ queryKey: ["admin-dashboard", prevHospitalId] });
-        queryClient.removeQueries({ queryKey: ["hospital-configuration", prevHospitalId] });
-        queryClient.removeQueries({ queryKey: ["admin", "hospital", prevHospitalId] });
-        queryClient.removeQueries({ queryKey: ["hospital", prevHospitalId] });
-      }
+      const isGlobalKey = (queryKey: readonly unknown[]) => {
+        const root = queryKey[0];
+        return root === "admin-identity-me" || root === "api-health";
+      };
+      void queryClient.cancelQueries({ predicate: (query) => !isGlobalKey(query.queryKey) });
+      queryClient.removeQueries({ predicate: (query) => !isGlobalKey(query.queryKey) });
+      void prevHospitalId;
     },
     [queryClient],
   );

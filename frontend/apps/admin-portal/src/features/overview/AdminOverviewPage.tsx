@@ -164,6 +164,21 @@ export function AdminOverviewPage() {
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            void dashboardQuery.refetch();
+            void opsQuery.refetch();
+            void healthQuery.refetch();
+          }}
+          disabled={dashboardQuery.isFetching || opsQuery.isFetching}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50 disabled:opacity-50"
+        >
+          <AdminIcon name="refresh" className="h-3.5 w-3.5" />
+          {dashboardQuery.isFetching || opsQuery.isFetching ? "Refreshing..." : "Refresh Metrics"}
+        </button>
+      </div>
       <DashboardHero
         dataState={dataState}
         generatedAtUtc={data?.generated_at_utc ?? null}

@@ -58,12 +58,26 @@ class DepartmentUpdateRequest(BaseModel):
         return self
 
 
+class DepartmentRef(BaseModel):
+    department_id: int
+    department_name: str
+    is_active: bool
+
+
+class SpecializationRef(BaseModel):
+    specialization_id: int
+    specialization_name: str
+    is_active: bool
+
+
 class DepartmentResponse(BaseModel):
     department_id: int
     hospital_id: int
     department_name: str
     description: str | None
     is_active: bool
+    doctor_count: int = 0
+    associated_specializations: list[SpecializationRef] = Field(default_factory=list)
 
 
 class DepartmentListResponse(BaseModel):
@@ -77,16 +91,49 @@ class DepartmentListResponse(BaseModel):
 
 
 class SpecializationCreateRequest(BaseModel):
-    """Attach a specialization to the current hospital, creating catalogue entry if needed."""
+    """Adopt a SuperAdmin-managed global specialization for the current hospital."""
 
     model_config = ConfigDict(extra="forbid")
 
-    specialization_name: str = Field(min_length=2, max_length=100)
+    specialization_id: int | None = Field(default=None, ge=1)
+    specialization_name: str | None = Field(default=None, min_length=2, max_length=100)
+    department_ids: list[int] = Field(default_factory=list)
 
     @field_validator("specialization_name")
     @classmethod
-    def normalize_name(cls, value: str) -> str:
-        return _clean_name(value, "Specialization name")
+    def normalize_name(cls, value: str | None) -> str | None:
+        return None if value is None else _clean_name(value, "Specialization name")
+
+    @model_validator(mode="after")
+    def validate_identifier(self) -> "SpecializationCreateRequest":
+        if self.specialization_id is None and not self.specialization_name:
+            raise ValueError("Provide either specialization_id or specialization_name.")
+        return self
+
+
+class SpecializationDepartmentsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    department_ids: list[int] = Field(default_factory=list)
+
+
+class DepartmentSpecializationsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    specialization_ids: list[int] = Field(default_factory=list)
+
+
+class GlobalSpecializationCatalogItem(BaseModel):
+    specialization_id: int
+    specialization_name: str
+    is_active: bool
+    adopted: bool
+    hospital_is_active: bool | None = None
+
+
+class GlobalSpecializationCatalogResponse(BaseModel):
+    items: list[GlobalSpecializationCatalogItem]
+    total: int
 
 
 class SpecializationResponse(BaseModel):
@@ -94,6 +141,7 @@ class SpecializationResponse(BaseModel):
     hospital_id: int
     specialization_name: str
     is_active: bool
+    departments: list[DepartmentRef] = Field(default_factory=list)
 
 
 class SpecializationListResponse(BaseModel):

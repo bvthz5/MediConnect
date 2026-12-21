@@ -194,7 +194,26 @@ def test_specialization_crud_catalogue_reuse_and_tenant_isolation(
     hdr_a = headers("admin_a", HOSPITAL_A)
     hdr_b = headers("admin_b", HOSPITAL_B)
 
-    # Hospital A adds Cardiology
+    # SuperAdmin global catalogue contains Cardiology & Pediatrics
+    # (HospitalAdmin cannot invent new global entries)
+    with session_factory() as db:
+        db.add_all(
+            [
+                Specialization(specialization_name="Cardiology", is_active=True),
+                Specialization(specialization_name="Pediatrics", is_active=True),
+            ]
+        )
+        db.commit()
+
+    # Unknown specialization outside global catalogue -> 404
+    unknown = world.client.post(
+        "/api/v1/hospital/specializations",
+        headers=hdr_a,
+        json={"specialization_name": "InventedByHospitalAdmin"},
+    )
+    assert unknown.status_code == 404
+
+    # Hospital A adopts Cardiology from global catalogue
     add_a = world.client.post(
         "/api/v1/hospital/specializations",
         headers=hdr_a,

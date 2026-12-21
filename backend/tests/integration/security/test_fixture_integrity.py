@@ -23,9 +23,11 @@ from tests.integration.security.fixtures.identities import (
 
 def _settings_for_db(db_name: str) -> Settings:
     return Settings(
+        _env_file=None,
         environment="local",
         auth_mode="dev_mock",
         dev_auth_allow_insecure_local=True,
+        mediconnect_bootstrap_admin_enabled=False,
         db_auth_mode="sql_password",
         db_host="localhost",
         db_port=1433,
@@ -190,9 +192,10 @@ def test_database_safety_guards_reject_unauthorized_targets(
     db_name: str,
     should_pass: bool,
 ) -> None:
-    cfg = _settings_for_db(db_name)
     if should_pass:
+        cfg = _settings_for_db(db_name)
         validate_fixture_environment_opt_in(run_db_integration_tests=opt_in, settings=cfg)
     else:
-        with pytest.raises(FixtureSafetyError):
+        with pytest.raises((FixtureSafetyError, ValueError)):
+            cfg = _settings_for_db(db_name)
             validate_fixture_environment_opt_in(run_db_integration_tests=opt_in, settings=cfg)

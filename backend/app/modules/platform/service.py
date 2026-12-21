@@ -50,6 +50,7 @@ from app.modules.hospital.models import (
     HospitalConfiguration,
     HospitalDoctor,
     HospitalMembership,
+    HospitalNameChangeRequest,
     HospitalPatient,
     HospitalSpecialization,
     Specialization,
@@ -84,6 +85,8 @@ from app.modules.platform.schemas import (
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
     PlatformLinkAdminIdentityRequest,
+    PlatformNameChangeRequestItem,
+    PlatformNameChangeRequestListResponse,
     PlatformNotificationItem,
     PlatformNotificationsResponse,
     PlatformReportsResponse,
@@ -4317,3 +4320,274 @@ class PlatformService:
             db_rls_enabled=settings.db_rls_enabled,
             checked_at_utc=datetime.now(UTC),
         )
+
+    # ------------------------------------------------------------------
+    # Hospital Name Change Request Governance (SuperAdmin)
+    # ------------------------------------------------------------------
+
+    def _to_platform_name_change_item(
+        self,
+        req: HospitalNameChangeRequest,
+        hosp: Hospital,
+        requester: UserAccount,
+        reviewer: UserAccount | None,
+    ) -> PlatformNameChangeRequestItem:
+        return PlatformNameChangeRequestItem(
+            request_id=req.request_id,
+            hospital_id=req.hospital_id,
+            hospital_code=hosp.hospital_code,
+            requested_by_user_id=req.requested_by_user_id,
+            requested_by_name=requester.display_name,
+            requested_by_email=requester.email or "",
+            current_hospital_name=req.current_hospital_name,
+            proposed_hospital_name=req.proposed_hospital_name,
+            reason=req.reason,
+            supporting_document_ref=req.supporting_document_ref,
+            request_status=req.request_status,
+            reviewed_by_user_id=req.reviewed_by_user_id,
+            reviewed_by_name=reviewer.display_name if reviewer else None,
+            decision_reason=req.decision_reason,
+            reviewed_at=req.reviewed_at,
+            created_at=req.created_at,
+            updated_at=req.updated_at,
+        )
+
+    def list_name_change_requests(
+        self,
+        principal: AuthenticatedPrincipal,
+        *,
+        request_status: str | None = None,
+        hospital_id: int | None = None,
+        search: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> PlatformNameChangeRequestListResponse:
+        _require_super_admin(principal)
+        session = self.repository.session
+        filters = []
+        if request_status:
+            filters.append(HospitalNameChangeRequest.request_status == request_status)
+        if hospital_id is not None:
+            filters.append(HospitalNameChangeRequest.hospital_id == hospital_id)
+        if search and search.strip():
+            term = search.strip().lower()
+            filters.append(
+                func.lower(HospitalNameChangeRequest.current_hospital_name).contains(
+                    term, autoescape=True
+                )
+                | func.lower(HospitalNameChangeRequest.proposed_hospital_name).contains(
+                    term, autoescape=True
+                )
+                | func.lower(Hospital.hospital_code).contains(term, autoescape=True)
+            )
+
+        total = int(
+            session.execute(
+                select(func.count(HospitalNameChangeRequest.request_id))
+                .join(Hospital, Hospital.hospital_id == HospitalNameChangeRequest.hospital_id)
+                .where(*filters)
+            ).scalar_one()
+        )
+        rows = session.execute(
+            select(HospitalNameChangeRequest, Hospital)
+            .join(Hospital, Hospital.hospital_id == HospitalNameChangeRequest.hospital_id)
+            .where(*filters)
+            .order_by(HospitalNameChangeRequest.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+
+        user_ids = {
+            uid
+            for req, _h in rows
+            for uid in (req.requested_by_user_id, req.reviewed_by_user_id)
+            if uid is not None
+        }
+        users_by_id: dict[int, UserAccount] = {}
+        if user_ids:
+            for u in (
+                session.execute(select(UserAccount).where(UserAccount.user_id.in_(user_ids)))
+                .scalars()
+                .all()
+            ):
+                users_by_id[u.user_id] = u
+
+        items = [
+            self._to_platform_name_change_item(
+                req,
+                hosp,
+                users_by_id[req.requested_by_user_id],
+                users_by_id.get(req.reviewed_by_user_id) if req.reviewed_by_user_id else None,
+            )
+            for req, hosp in rows
+            if req.requested_by_user_id in users_by_id
+        ]
+        total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+        return PlatformNameChangeRequestListResponse(
+            items=items, total=total, page=page, page_size=page_size, total_pages=total_pages
+        )
+
+    def mark_name_change_under_review(
+        self,
+        principal: AuthenticatedPrincipal,
+        request_id: int,
+        *,
+        correlation_id: str | None = None,
+    ) -> PlatformNameChangeRequestItem:
+        _require_super_admin(principal)
+        session = self.repository.session
+        row = session.execute(
+            select(HospitalNameChangeRequest, Hospital)
+            .join(Hospital, Hospital.hospital_id == HospitalNameChangeRequest.hospital_id)
+            .where(HospitalNameChangeRequest.request_id == request_id)
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"Name change request {request_id} was not found.")
+        req, hosp = row
+        if req.request_status != "Pending":
+            raise DomainValidationError(
+                f"Only Pending requests can move to UnderReview (current: '{req.request_status}')."
+            )
+        req.request_status = "UnderReview"
+        req.updated_at = datetime.now(UTC).replace(tzinfo=None)
+        session.add(
+            AuditEvent(
+                actor_user_id=principal.user_id,
+                event_type="HospitalNameChangeUnderReview",
+                entity_name="HospitalNameChangeRequest",
+                entity_id=str(req.request_id),
+                event_summary=(
+                    f"SuperAdmin marked name change request #{req.request_id} UnderReview."
+                ),
+                correlation_id=_correlation_uuid(correlation_id),
+                hospital_id=req.hospital_id,
+            )
+        )
+        session.commit()
+        requester = session.execute(
+            select(UserAccount).where(UserAccount.user_id == req.requested_by_user_id)
+        ).scalar_one()
+        return self._to_platform_name_change_item(req, hosp, requester, None)
+
+    def approve_name_change_request(
+        self,
+        principal: AuthenticatedPrincipal,
+        request_id: int,
+        decision_reason: str,
+        *,
+        correlation_id: str | None = None,
+    ) -> PlatformNameChangeRequestItem:
+        _require_super_admin(principal)
+        session = self.repository.session
+        row = session.execute(
+            select(HospitalNameChangeRequest, Hospital)
+            .join(Hospital, Hospital.hospital_id == HospitalNameChangeRequest.hospital_id)
+            .where(HospitalNameChangeRequest.request_id == request_id)
+            .with_for_update()
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"Name change request {request_id} was not found.")
+        req, hosp = row
+        if req.request_status not in ("Pending", "UnderReview"):
+            raise DomainValidationError(
+                f"Cannot approve a request in '{req.request_status}' status."
+            )
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        old_name = hosp.hospital_name
+        new_name = req.proposed_hospital_name
+        hosp.hospital_name = new_name
+        hosp.updated_at = now
+
+        cfg_name_row = session.execute(
+            select(HospitalConfiguration).where(
+                HospitalConfiguration.hospital_id == hosp.hospital_id,
+                HospitalConfiguration.config_key == "hospital.profile.name",
+            )
+        ).scalar_one_or_none()
+        if cfg_name_row is not None:
+            cfg_name_row.config_value = new_name
+            cfg_name_row.updated_at = now
+
+        req.request_status = "Approved"
+        req.reviewed_by_user_id = principal.user_id
+        req.decision_reason = decision_reason
+        req.reviewed_at = now
+        req.updated_at = now
+
+        session.add(
+            AuditEvent(
+                actor_user_id=principal.user_id,
+                event_type="HospitalNameChangeApproved",
+                entity_name="Hospital",
+                entity_id=str(hosp.hospital_id),
+                event_summary=(
+                    f"Approved hospital name change #{req.request_id} for {hosp.hospital_code}: "
+                    f"'{old_name}' -> '{new_name}'. Reason: {decision_reason}"
+                ),
+                correlation_id=_correlation_uuid(correlation_id),
+                hospital_id=hosp.hospital_id,
+            )
+        )
+        session.commit()
+        requester = session.execute(
+            select(UserAccount).where(UserAccount.user_id == req.requested_by_user_id)
+        ).scalar_one()
+        reviewer = session.execute(
+            select(UserAccount).where(UserAccount.user_id == principal.user_id)
+        ).scalar_one_or_none()
+        return self._to_platform_name_change_item(req, hosp, requester, reviewer)
+
+    def reject_name_change_request(
+        self,
+        principal: AuthenticatedPrincipal,
+        request_id: int,
+        decision_reason: str,
+        *,
+        correlation_id: str | None = None,
+    ) -> PlatformNameChangeRequestItem:
+        _require_super_admin(principal)
+        session = self.repository.session
+        row = session.execute(
+            select(HospitalNameChangeRequest, Hospital)
+            .join(Hospital, Hospital.hospital_id == HospitalNameChangeRequest.hospital_id)
+            .where(HospitalNameChangeRequest.request_id == request_id)
+            .with_for_update()
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"Name change request {request_id} was not found.")
+        req, hosp = row
+        if req.request_status not in ("Pending", "UnderReview"):
+            raise DomainValidationError(
+                f"Cannot reject a request in '{req.request_status}' status."
+            )
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        req.request_status = "Rejected"
+        req.reviewed_by_user_id = principal.user_id
+        req.decision_reason = decision_reason
+        req.reviewed_at = now
+        req.updated_at = now
+
+        session.add(
+            AuditEvent(
+                actor_user_id=principal.user_id,
+                event_type="HospitalNameChangeRejected",
+                entity_name="HospitalNameChangeRequest",
+                entity_id=str(req.request_id),
+                event_summary=(
+                    f"Rejected hospital name change #{req.request_id} for {hosp.hospital_code} "
+                    f"(kept '{hosp.hospital_name}'). Reason: {decision_reason}"
+                ),
+                correlation_id=_correlation_uuid(correlation_id),
+                hospital_id=hosp.hospital_id,
+            )
+        )
+        session.commit()
+        requester = session.execute(
+            select(UserAccount).where(UserAccount.user_id == req.requested_by_user_id)
+        ).scalar_one()
+        reviewer = session.execute(
+            select(UserAccount).where(UserAccount.user_id == principal.user_id)
+        ).scalar_one_or_none()
+        return self._to_platform_name_change_item(req, hosp, requester, reviewer)

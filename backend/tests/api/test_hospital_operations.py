@@ -324,6 +324,17 @@ def _create_sqlite_schema(engine) -> None:  # type: ignore[no-untyped-def]
             HospitalID INTEGER NULL
         )
         """,
+        """
+        CREATE TABLE DepartmentSpecialization (
+            DepartmentSpecializationID INTEGER PRIMARY KEY AUTOINCREMENT,
+            HospitalID INTEGER NOT NULL,
+            DepartmentID INTEGER NOT NULL,
+            SpecializationID INTEGER NOT NULL,
+            IsActive INTEGER NOT NULL DEFAULT 1,
+            CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE (HospitalID, DepartmentID, SpecializationID)
+        )
+        """,
     )
     with engine.begin() as conn:
         for ddl in ddl_statements:

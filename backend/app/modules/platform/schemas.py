@@ -667,3 +667,50 @@ class PlatformSystemHealthResponse(BaseModel):
     auth_mode: str
     db_rls_enabled: bool
     checked_at_utc: datetime
+
+
+# ---------------------------------------------------------------------------
+# Hospital Name Change Request Governance (SuperAdmin)
+# ---------------------------------------------------------------------------
+
+
+class PlatformNameChangeRequestItem(BaseModel):
+    request_id: int
+    hospital_id: int
+    hospital_code: str
+    requested_by_user_id: int
+    requested_by_name: str
+    requested_by_email: str
+    current_hospital_name: str
+    proposed_hospital_name: str
+    reason: str
+    supporting_document_ref: str | None = None
+    request_status: str
+    reviewed_by_user_id: int | None = None
+    reviewed_by_name: str | None = None
+    decision_reason: str | None = None
+    reviewed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PlatformNameChangeRequestListResponse(BaseModel):
+    items: list[PlatformNameChangeRequestItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class NameChangeDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_reason: str = Field(min_length=5, max_length=500)
+
+    @field_validator("decision_reason")
+    @classmethod
+    def normalize_decision_reason(cls, value: str) -> str:
+        cleaned = " ".join(value.strip().split())
+        if len(cleaned) < 5:
+            raise ValueError("Decision reason must be at least 5 characters.")
+        return cleaned

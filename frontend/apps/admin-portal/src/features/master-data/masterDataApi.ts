@@ -4,6 +4,7 @@ import type {
   DepartmentListResponse,
   DepartmentResponse,
   DepartmentUpdateRequest,
+  GlobalSpecializationCatalogResponse,
   SpecializationCreateRequest,
   SpecializationListResponse,
   SpecializationResponse,
@@ -27,6 +28,7 @@ export interface DepartmentListParams {
 export interface SpecializationListParams {
   search: string;
   status: MasterDataStatusFilter;
+  departmentId?: number | null;
   sortBy: SpecializationSortBy;
   sortDir: SortDirection;
   page: number;
@@ -36,6 +38,7 @@ export interface SpecializationListParams {
 function buildQueryParams(params: {
   search: string;
   status: MasterDataStatusFilter;
+  departmentId?: number | null;
   sortBy: string;
   sortDir: SortDirection;
   page: number;
@@ -51,6 +54,7 @@ function buildQueryParams(params: {
   if (trimmed) qs.search = trimmed;
   if (params.status === "active") qs.is_active = "true";
   if (params.status === "inactive") qs.is_active = "false";
+  if (params.departmentId && params.departmentId > 0) qs.department_id = String(params.departmentId);
   return qs;
 }
 
@@ -76,6 +80,8 @@ export const masterDataKeys = {
     ["admin", "hospital", hospitalId, "specializations", params] as const,
   specializationsAll: (hospitalId: number | null) =>
     ["admin", "hospital", hospitalId, "specializations"] as const,
+  specializationCatalog: (hospitalId: number | null) =>
+    ["admin", "hospital", hospitalId, "specializations", "catalog"] as const,
 };
 
 export function fetchDepartments(params: DepartmentListParams): Promise<DepartmentListResponse> {
@@ -108,10 +114,28 @@ export function fetchSpecializations(
   return adminApiClient.listSpecializations(buildQueryParams(params));
 }
 
+export function fetchGlobalSpecializationCatalog(): Promise<GlobalSpecializationCatalogResponse> {
+  return adminApiClient.listGlobalSpecializationCatalog();
+}
+
 export function addSpecialization(
   payload: SpecializationCreateRequest,
 ): Promise<SpecializationResponse> {
   return adminApiClient.addSpecialization(payload);
+}
+
+export function replaceSpecializationDepartments(
+  specializationId: number,
+  departmentIds: number[],
+): Promise<SpecializationResponse> {
+  return adminApiClient.replaceSpecializationDepartments(specializationId, departmentIds);
+}
+
+export function replaceDepartmentSpecializations(
+  departmentId: number,
+  specializationIds: number[],
+): Promise<DepartmentResponse> {
+  return adminApiClient.replaceDepartmentSpecializations(departmentId, specializationIds);
 }
 
 export function setSpecializationActive(

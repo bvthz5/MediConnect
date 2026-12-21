@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -86,11 +87,44 @@ export function filterAuthorizedHospitals(
   return valid;
 }
 
+const SESSION_STORAGE_KEY = "mediconnect_active_hospital_id";
+
+function readPersistedHospitalId(): number | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw || !/^\d+$/.test(raw)) {
+      return null;
+    }
+    const parsed = Number(raw);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedHospitalId(hospitalId: number | null): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    if (hospitalId === null) {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, String(hospitalId));
+    }
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
 /**
  * Shared frontend tenant-context provider.
  * Security Note: Selection is strictly constrained to backend-returned memberships and never
- * persisted to localStorage or read from URL/query parameters. Backend X-Hospital-ID validation
- * remains authoritative.
+ * persisted to localStorage or read from URL/query parameters. Session restoration is always
+ * re-validated against backend-returned memberships; backend X-Hospital-ID validation remains authoritative.
  */
 export function TenantProvider({
   principal,
@@ -99,7 +133,9 @@ export function TenantProvider({
   onActiveHospitalChange,
   children,
 }: TenantProviderProps) {
-  const [manualSelection, setManualSelection] = useState<number | null>(null);
+  const [manualSelection, setManualSelection] = useState<number | null>(() =>
+    readPersistedHospitalId(),
+  );
 
   const hasMembershipContract = Array.isArray(principal?.hospital_memberships);
 
@@ -124,19 +160,24 @@ export function TenantProvider({
     return null;
   }, [authorizedHospitals, manualSelection]);
 
-  useEffect(() => {
+  // Sync active hospital ID before any child useEffect (e.g. React Query fetches) runs.
+  useLayoutEffect(() => {
     onActiveHospitalChange?.(selectedHospitalId);
   }, [onActiveHospitalChange, selectedHospitalId]);
 
   // Clear stale manual selection when user changes or loses membership.
   useEffect(() => {
+    if (!hasMembershipContract) {
+      return;
+    }
     if (
       manualSelection !== null &&
       !authorizedHospitals.some((h) => h.hospital_id === manualSelection)
     ) {
       setManualSelection(null);
+      writePersistedHospitalId(null);
     }
-  }, [authorizedHospitals, manualSelection]);
+  }, [authorizedHospitals, hasMembershipContract, manualSelection]);
 
   const selectHospital = useCallback(
     (hospitalId: number): boolean => {
@@ -146,6 +187,7 @@ export function TenantProvider({
       if (hospitalId !== selectedHospitalId) {
         onHospitalSwitch?.(hospitalId, selectedHospitalId);
         setManualSelection(hospitalId);
+        writePersistedHospitalId(hospitalId);
       }
       return true;
     },
@@ -157,6 +199,7 @@ export function TenantProvider({
       onHospitalSwitch?.(null, selectedHospitalId);
     }
     setManualSelection(null);
+    writePersistedHospitalId(null);
     onActiveHospitalChange?.(null);
   }, [onActiveHospitalChange, onHospitalSwitch, selectedHospitalId]);
 

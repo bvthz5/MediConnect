@@ -10,22 +10,38 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 import app.database.models  # noqa: F401
-from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError
+from app.core.exceptions import (
+    AuthorizationError,
+    ConflictError,
+    DomainValidationError,
+    NotFoundError,
+)
 from app.modules.audit.models import AuditEvent
+from app.modules.doctor.models import DoctorDepartment
 from app.modules.hospital.context import HospitalContext, validate_hospital_id_value
 from app.modules.hospital.master_data_schemas import (
     DepartmentCreateRequest,
     DepartmentListResponse,
+    DepartmentRef,
     DepartmentResponse,
     DepartmentSortField,
     DepartmentUpdateRequest,
+    GlobalSpecializationCatalogItem,
+    GlobalSpecializationCatalogResponse,
     SortDirection,
     SpecializationCreateRequest,
     SpecializationListResponse,
+    SpecializationRef,
     SpecializationResponse,
     SpecializationSortField,
 )
-from app.modules.hospital.models import Department, HospitalSpecialization, Specialization
+from app.modules.hospital.models import (
+    Department,
+    DepartmentSpecialization,
+    HospitalDoctor,
+    HospitalSpecialization,
+    Specialization,
+)
 from app.modules.identity.models import UserAccount
 from app.modules.platform.schemas import AuditLogItem, AuditLogListResponse
 from app.shared.constants.roles import RoleName
@@ -147,6 +163,7 @@ class HospitalMasterDataRepository:
         *,
         search: str | None = None,
         is_active: bool | None = None,
+        department_id: int | None = None,
         sort_by: SpecializationSortField = "specialization_name",
         sort_dir: SortDirection = "asc",
         page: int = 1,
@@ -181,6 +198,13 @@ class HospitalMasterDataRepository:
                 )
         if is_active is not None:
             filters.append(HospitalSpecialization.is_active.is_(is_active))
+        if department_id is not None:
+            dept_spec_ids = select(DepartmentSpecialization.specialization_id).where(
+                DepartmentSpecialization.hospital_id == hospital_id,
+                DepartmentSpecialization.department_id == department_id,
+                DepartmentSpecialization.is_active == True,  # noqa: E712
+            )
+            filters.append(HospitalSpecialization.specialization_id.in_(dept_spec_ids))
 
         total = int(
             self.session.execute(
@@ -233,17 +257,39 @@ class HospitalMasterDataRepository:
         return spec, bool(active)
 
     def add_specialization(
-        self, hospital_id: int, name: str, actor_user_id: int, correlation_id: str | None
+        self,
+        hospital_id: int,
+        *,
+        specialization_id: int | None,
+        specialization_name: str | None,
+        department_ids: list[int],
+        actor_user_id: int,
+        correlation_id: str | None,
     ) -> tuple[Specialization, bool]:
-        specialization = self.session.execute(
-            select(Specialization).where(
-                func.lower(Specialization.specialization_name) == name.lower()
-            )
-        ).scalar_one_or_none()
+        if specialization_id is not None:
+            specialization = self.session.execute(
+                select(Specialization).where(
+                    Specialization.specialization_id == specialization_id
+                )
+            ).scalar_one_or_none()
+        else:
+            assert specialization_name is not None
+            specialization = self.session.execute(
+                select(Specialization).where(
+                    func.lower(Specialization.specialization_name)
+                    == specialization_name.lower()
+                )
+            ).scalar_one_or_none()
+
         if specialization is None:
-            specialization = Specialization(specialization_name=name, is_active=True)
-            self.session.add(specialization)
-            self.session.flush()
+            raise NotFoundError(
+                "Specialization was not found in the SuperAdmin-managed global catalogue."
+            )
+        if not bool(specialization.is_active):
+            raise DomainValidationError(
+                "This global specialization is inactive and cannot be adopted.",
+                error_code="inactive_global_specialization",
+            )
 
         existing = self.session.execute(
             select(HospitalSpecialization).where(
@@ -254,6 +300,8 @@ class HospitalMasterDataRepository:
         if existing is not None:
             raise ConflictError("This specialization is already configured for the hospital.")
 
+        valid_dept_ids = self._validate_active_hospital_departments(hospital_id, department_ids)
+
         self.session.add(
             HospitalSpecialization(
                 hospital_id=hospital_id,
@@ -261,6 +309,15 @@ class HospitalMasterDataRepository:
                 is_active=True,
             )
         )
+        for dept_id in valid_dept_ids:
+            self.session.add(
+                DepartmentSpecialization(
+                    hospital_id=hospital_id,
+                    department_id=dept_id,
+                    specialization_id=specialization.specialization_id,
+                    is_active=True,
+                )
+            )
         self._audit(
             hospital_id,
             actor_user_id,
@@ -271,6 +328,272 @@ class HospitalMasterDataRepository:
             correlation_id,
         )
         return specialization, True
+
+    def _validate_active_hospital_departments(
+        self, hospital_id: int, department_ids: list[int]
+    ) -> list[int]:
+        unique_ids = sorted({int(d) for d in department_ids})
+        if not unique_ids:
+            return []
+        rows = self.session.execute(
+            select(Department.department_id, Department.is_active).where(
+                Department.hospital_id == hospital_id,
+                Department.department_id.in_(unique_ids),
+            )
+        ).all()
+        if len(rows) != len(unique_ids):
+            raise NotFoundError("One or more selected departments do not belong to this hospital.")
+        inactive = [int(did) for did, active in rows if not bool(active)]
+        if inactive:
+            raise DomainValidationError(
+                "Inactive departments cannot be associated with specializations.",
+                error_code="inactive_department",
+            )
+        return unique_ids
+
+    def list_global_specialization_catalogue(
+        self, hospital_id: int
+    ) -> list[GlobalSpecializationCatalogItem]:
+        globals_rows = list(
+            self.session.execute(
+                select(Specialization).order_by(Specialization.specialization_name.asc())
+            ).scalars()
+        )
+        adopted_rows = self.session.execute(
+            select(
+                HospitalSpecialization.specialization_id, HospitalSpecialization.is_active
+            ).where(HospitalSpecialization.hospital_id == hospital_id)
+        ).all()
+        adopted_map = {int(sid): bool(active) for sid, active in adopted_rows}
+        return [
+            GlobalSpecializationCatalogItem(
+                specialization_id=s.specialization_id,
+                specialization_name=s.specialization_name,
+                is_active=bool(s.is_active),
+                adopted=s.specialization_id in adopted_map,
+                hospital_is_active=adopted_map.get(s.specialization_id),
+            )
+            for s in globals_rows
+        ]
+
+    def load_department_links_and_doctor_counts(
+        self, hospital_id: int, department_ids: list[int]
+    ) -> tuple[dict[int, list[SpecializationRef]], dict[int, int]]:
+        specs_by_dept: dict[int, list[SpecializationRef]] = {did: [] for did in department_ids}
+        doctor_counts: dict[int, int] = {did: 0 for did in department_ids}
+        if not department_ids:
+            return specs_by_dept, doctor_counts
+
+        try:
+            spec_rows = self.session.execute(
+                select(
+                    DepartmentSpecialization.department_id,
+                    Specialization.specialization_id,
+                    Specialization.specialization_name,
+                    HospitalSpecialization.is_active,
+                )
+                .join(
+                    Specialization,
+                    Specialization.specialization_id == DepartmentSpecialization.specialization_id,
+                )
+                .join(
+                    HospitalSpecialization,
+                    (HospitalSpecialization.hospital_id == DepartmentSpecialization.hospital_id)
+                    & (
+                        HospitalSpecialization.specialization_id
+                        == DepartmentSpecialization.specialization_id
+                    ),
+                )
+                .where(
+                    DepartmentSpecialization.hospital_id == hospital_id,
+                    DepartmentSpecialization.department_id.in_(department_ids),
+                    DepartmentSpecialization.is_active == True,  # noqa: E712
+                )
+                .order_by(Specialization.specialization_name.asc())
+            ).all()
+            for dept_id, spec_id, spec_name, hosp_active in spec_rows:
+                specs_by_dept.setdefault(int(dept_id), []).append(
+                    SpecializationRef(
+                        specialization_id=int(spec_id),
+                        specialization_name=str(spec_name),
+                        is_active=bool(hosp_active),
+                    )
+                )
+        except OperationalError:
+            pass
+
+        try:
+            doc_rows = self.session.execute(
+                select(DoctorDepartment.department_id, func.count(DoctorDepartment.doctor_id))
+                .join(
+                    HospitalDoctor,
+                    (HospitalDoctor.hospital_id == DoctorDepartment.hospital_id)
+                    & (HospitalDoctor.doctor_id == DoctorDepartment.doctor_id),
+                )
+                .where(
+                    DoctorDepartment.hospital_id == hospital_id,
+                    DoctorDepartment.department_id.in_(department_ids),
+                    HospitalDoctor.doctor_status != "Suspended",
+                )
+                .group_by(DoctorDepartment.department_id)
+            ).all()
+            for dept_id, cnt in doc_rows:
+                doctor_counts[int(dept_id)] = int(cnt or 0)
+        except OperationalError:
+            pass
+
+        return specs_by_dept, doctor_counts
+
+    def load_specialization_departments(
+        self, hospital_id: int, specialization_ids: list[int]
+    ) -> dict[int, list[DepartmentRef]]:
+        depts_by_spec: dict[int, list[DepartmentRef]] = {sid: [] for sid in specialization_ids}
+        if not specialization_ids:
+            return depts_by_spec
+        try:
+            rows = self.session.execute(
+                select(
+                    DepartmentSpecialization.specialization_id,
+                    Department.department_id,
+                    Department.department_name,
+                    Department.is_active,
+                )
+                .join(
+                    Department,
+                    Department.department_id == DepartmentSpecialization.department_id,
+                )
+                .where(
+                    DepartmentSpecialization.hospital_id == hospital_id,
+                    DepartmentSpecialization.specialization_id.in_(specialization_ids),
+                    DepartmentSpecialization.is_active == True,  # noqa: E712
+                )
+                .order_by(Department.department_name.asc())
+            ).all()
+            for spec_id, dept_id, dept_name, dept_active in rows:
+                depts_by_spec.setdefault(int(spec_id), []).append(
+                    DepartmentRef(
+                        department_id=int(dept_id),
+                        department_name=str(dept_name),
+                        is_active=bool(dept_active),
+                    )
+                )
+        except OperationalError:
+            pass
+        return depts_by_spec
+
+    def replace_specialization_departments(
+        self,
+        hospital_id: int,
+        specialization_id: int,
+        department_ids: list[int],
+        actor_user_id: int,
+        correlation_id: str | None,
+    ) -> tuple[Specialization, bool]:
+        spec, active = self.get_specialization(hospital_id, specialization_id)
+        valid_dept_ids = self._validate_active_hospital_departments(hospital_id, department_ids)
+
+        existing = list(
+            self.session.execute(
+                select(DepartmentSpecialization).where(
+                    DepartmentSpecialization.hospital_id == hospital_id,
+                    DepartmentSpecialization.specialization_id == specialization_id,
+                )
+            ).scalars()
+        )
+        for row in existing:
+            self.session.delete(row)
+        self.session.flush()
+
+        for dept_id in valid_dept_ids:
+            self.session.add(
+                DepartmentSpecialization(
+                    hospital_id=hospital_id,
+                    department_id=dept_id,
+                    specialization_id=specialization_id,
+                    is_active=True,
+                )
+            )
+        self._audit(
+            hospital_id,
+            actor_user_id,
+            "HospitalSpecializationDepartmentsUpdated",
+            "HospitalSpecialization",
+            str(specialization_id),
+            f"Updated department associations ({len(valid_dept_ids)}) for "
+            f"specialization '{spec.specialization_name}'.",
+            correlation_id,
+        )
+        return spec, active
+
+    def replace_department_specializations(
+        self,
+        hospital_id: int,
+        department_id: int,
+        specialization_ids: list[int],
+        actor_user_id: int,
+        correlation_id: str | None,
+    ) -> Department:
+        dept = self.get_department(hospital_id, department_id)
+        unique_spec_ids = sorted({int(s) for s in specialization_ids})
+        if unique_spec_ids:
+            rows = self.session.execute(
+                select(
+                    HospitalSpecialization.specialization_id,
+                    HospitalSpecialization.is_active,
+                    Specialization.is_active,
+                )
+                .join(
+                    Specialization,
+                    Specialization.specialization_id == HospitalSpecialization.specialization_id,
+                )
+                .where(
+                    HospitalSpecialization.hospital_id == hospital_id,
+                    HospitalSpecialization.specialization_id.in_(unique_spec_ids),
+                )
+            ).all()
+            if len(rows) != len(unique_spec_ids):
+                raise NotFoundError(
+                    "One or more selected specializations are not adopted by this hospital."
+                )
+            for _sid, hosp_active, global_active in rows:
+                if not (bool(hosp_active) and bool(global_active)):
+                    raise DomainValidationError(
+                        "Inactive specializations cannot be assigned to a department.",
+                        error_code="inactive_specialization",
+                    )
+
+        existing = list(
+            self.session.execute(
+                select(DepartmentSpecialization).where(
+                    DepartmentSpecialization.hospital_id == hospital_id,
+                    DepartmentSpecialization.department_id == department_id,
+                )
+            ).scalars()
+        )
+        for row in existing:
+            self.session.delete(row)
+        self.session.flush()
+
+        for sid in unique_spec_ids:
+            self.session.add(
+                DepartmentSpecialization(
+                    hospital_id=hospital_id,
+                    department_id=department_id,
+                    specialization_id=sid,
+                    is_active=True,
+                )
+            )
+        self._audit(
+            hospital_id,
+            actor_user_id,
+            "DepartmentSpecializationsUpdated",
+            "Department",
+            str(department_id),
+            f"Updated specialization associations ({len(unique_spec_ids)}) for "
+            f"department '{dept.department_name}'.",
+            correlation_id,
+        )
+        return dept
 
     def set_specialization_active(
         self,
@@ -434,24 +757,36 @@ class HospitalMasterDataService:
         self.repository = repository
 
     @staticmethod
-    def _department_response(row: Department) -> DepartmentResponse:
+    def _department_response(
+        row: Department,
+        *,
+        doctor_count: int = 0,
+        associated_specializations: list[SpecializationRef] | None = None,
+    ) -> DepartmentResponse:
         return DepartmentResponse(
             department_id=row.department_id,
             hospital_id=row.hospital_id,
             department_name=row.department_name,
             description=row.description,
             is_active=bool(row.is_active),
+            doctor_count=doctor_count,
+            associated_specializations=associated_specializations or [],
         )
 
     @staticmethod
     def _specialization_response(
-        hospital_id: int, row: Specialization, is_active: bool
+        hospital_id: int,
+        row: Specialization,
+        is_active: bool,
+        *,
+        departments: list[DepartmentRef] | None = None,
     ) -> SpecializationResponse:
         return SpecializationResponse(
             specialization_id=row.specialization_id,
             hospital_id=hospital_id,
             specialization_name=row.specialization_name,
             is_active=is_active,
+            departments=departments or [],
         )
 
     def list_departments(
@@ -475,9 +810,20 @@ class HospitalMasterDataService:
             page=page,
             page_size=page_size,
         )
+        dept_ids = [r.department_id for r in rows]
+        specs_by_dept, doc_counts = self.repository.load_department_links_and_doctor_counts(
+            hospital_id, dept_ids
+        )
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
         return DepartmentListResponse(
-            items=[self._department_response(row) for row in rows],
+            items=[
+                self._department_response(
+                    row,
+                    doctor_count=doc_counts.get(row.department_id, 0),
+                    associated_specializations=specs_by_dept.get(row.department_id, []),
+                )
+                for row in rows
+            ],
             total=total,
             page=page,
             page_size=page_size,
@@ -488,7 +834,15 @@ class HospitalMasterDataService:
 
     def get_department(self, context: HospitalContext, department_id: int) -> DepartmentResponse:
         hospital_id = _require_admin(context)
-        return self._department_response(self.repository.get_department(hospital_id, department_id))
+        row = self.repository.get_department(hospital_id, department_id)
+        specs_by_dept, doc_counts = self.repository.load_department_links_and_doctor_counts(
+            hospital_id, [department_id]
+        )
+        return self._department_response(
+            row,
+            doctor_count=doc_counts.get(department_id, 0),
+            associated_specializations=specs_by_dept.get(department_id, []),
+        )
 
     def create_department(
         self, context: HospitalContext, payload: DepartmentCreateRequest, correlation_id: str | None
@@ -565,6 +919,15 @@ class HospitalMasterDataService:
     ) -> DepartmentResponse:
         hospital_id = _require_admin(context)
         row = self.repository.get_department(hospital_id, department_id)
+        if not is_active and bool(row.is_active):
+            _, doc_counts = self.repository.load_department_links_and_doctor_counts(
+                hospital_id, [department_id]
+            )
+            if doc_counts.get(department_id, 0) > 0:
+                raise ConflictError(
+                    "Cannot deactivate department while active doctors are assigned to it. "
+                    "Reassign doctors first."
+                )
         row.is_active = is_active
         self.repository._audit(
             hospital_id,
@@ -577,7 +940,14 @@ class HospitalMasterDataService:
         )
         self.repository.commit()
         self.repository.session.refresh(row)
-        return self._department_response(row)
+        specs_by_dept, doc_counts = self.repository.load_department_links_and_doctor_counts(
+            hospital_id, [department_id]
+        )
+        return self._department_response(
+            row,
+            doctor_count=doc_counts.get(department_id, 0),
+            associated_specializations=specs_by_dept.get(department_id, []),
+        )
 
     def list_specializations(
         self,
@@ -585,6 +955,7 @@ class HospitalMasterDataService:
         *,
         search: str | None = None,
         is_active: bool | None = None,
+        department_id: int | None = None,
         sort_by: SpecializationSortField = "specialization_name",
         sort_dir: SortDirection = "asc",
         page: int = 1,
@@ -595,14 +966,25 @@ class HospitalMasterDataService:
             hospital_id,
             search=search,
             is_active=is_active,
+            department_id=department_id,
             sort_by=sort_by,
             sort_dir=sort_dir,
             page=page,
             page_size=page_size,
         )
+        spec_ids = [r.specialization_id for r, _ in rows]
+        depts_by_spec = self.repository.load_specialization_departments(hospital_id, spec_ids)
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
         return SpecializationListResponse(
-            items=[self._specialization_response(hospital_id, row, active) for row, active in rows],
+            items=[
+                self._specialization_response(
+                    hospital_id,
+                    row,
+                    active,
+                    departments=depts_by_spec.get(row.specialization_id, []),
+                )
+                for row, active in rows
+            ],
             total=total,
             page=page,
             page_size=page_size,
@@ -616,7 +998,15 @@ class HospitalMasterDataService:
     ) -> SpecializationResponse:
         hospital_id = _require_admin(context)
         row, active = self.repository.get_specialization(hospital_id, specialization_id)
-        return self._specialization_response(hospital_id, row, active)
+        depts_by_spec = self.repository.load_specialization_departments(
+            hospital_id, [specialization_id]
+        )
+        return self._specialization_response(
+            hospital_id,
+            row,
+            active,
+            departments=depts_by_spec.get(specialization_id, []),
+        )
 
     def add_specialization(
         self,
@@ -627,13 +1017,84 @@ class HospitalMasterDataService:
         hospital_id = _require_admin(context)
         try:
             row, is_active = self.repository.add_specialization(
-                hospital_id, payload.specialization_name, context.user_id, correlation_id
+                hospital_id,
+                specialization_id=payload.specialization_id,
+                specialization_name=payload.specialization_name,
+                department_ids=payload.department_ids,
+                actor_user_id=context.user_id,
+                correlation_id=correlation_id,
             )
             self.repository.commit()
         except Exception:
             self.repository.rollback()
             raise
-        return self._specialization_response(hospital_id, row, is_active)
+        depts_by_spec = self.repository.load_specialization_departments(
+            hospital_id, [row.specialization_id]
+        )
+        return self._specialization_response(
+            hospital_id,
+            row,
+            is_active,
+            departments=depts_by_spec.get(row.specialization_id, []),
+        )
+
+    def list_global_specialization_catalogue(
+        self, context: HospitalContext
+    ) -> GlobalSpecializationCatalogResponse:
+        hospital_id = _require_admin(context)
+        items = self.repository.list_global_specialization_catalogue(hospital_id)
+        return GlobalSpecializationCatalogResponse(items=items, total=len(items))
+
+    def replace_specialization_departments(
+        self,
+        context: HospitalContext,
+        specialization_id: int,
+        department_ids: list[int],
+        correlation_id: str | None,
+    ) -> SpecializationResponse:
+        hospital_id = _require_admin(context)
+        try:
+            row, active = self.repository.replace_specialization_departments(
+                hospital_id, specialization_id, department_ids, context.user_id, correlation_id
+            )
+            self.repository.commit()
+        except Exception:
+            self.repository.rollback()
+            raise
+        depts_by_spec = self.repository.load_specialization_departments(
+            hospital_id, [specialization_id]
+        )
+        return self._specialization_response(
+            hospital_id,
+            row,
+            active,
+            departments=depts_by_spec.get(specialization_id, []),
+        )
+
+    def replace_department_specializations(
+        self,
+        context: HospitalContext,
+        department_id: int,
+        specialization_ids: list[int],
+        correlation_id: str | None,
+    ) -> DepartmentResponse:
+        hospital_id = _require_admin(context)
+        try:
+            row = self.repository.replace_department_specializations(
+                hospital_id, department_id, specialization_ids, context.user_id, correlation_id
+            )
+            self.repository.commit()
+        except Exception:
+            self.repository.rollback()
+            raise
+        specs_by_dept, doc_counts = self.repository.load_department_links_and_doctor_counts(
+            hospital_id, [department_id]
+        )
+        return self._department_response(
+            row,
+            doctor_count=doc_counts.get(department_id, 0),
+            associated_specializations=specs_by_dept.get(department_id, []),
+        )
 
     def set_specialization_active(
         self,

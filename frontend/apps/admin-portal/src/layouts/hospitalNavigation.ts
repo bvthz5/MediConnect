@@ -62,6 +62,12 @@ export const HOSPITAL_NAV_GROUPS: readonly AdminNavGroup[] = [
         icon: "users",
         description: "Hospital-enrolled patient directory with MRN and privacy-protected records.",
       },
+      {
+        label: "Waiting List",
+        to: "/hospital/waiting-list",
+        icon: "hourglass",
+        description: "Manage patient waiting list requests and slot-opening notifications.",
+      },
     ],
   },
   {
@@ -74,10 +80,16 @@ export const HOSPITAL_NAV_GROUPS: readonly AdminNavGroup[] = [
         description: "Hospital appointment analytics, department performance, and doctor utilization.",
       },
       {
+        label: "Hospital Profile & Location",
+        to: "/hospital/profile",
+        icon: "building",
+        description: "Facility identity, address, emergency contacts, and interactive map location.",
+      },
+      {
         label: "Hospital Configuration",
         to: "/hospital/configuration",
         icon: "sliders",
-        description: "Hospital identity, contact details, address, and operational preferences.",
+        description: "Operating hours, scheduling rules, notifications, security, and preferences.",
       },
       {
         label: "Audit Logs",

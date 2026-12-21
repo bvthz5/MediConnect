@@ -365,3 +365,269 @@ def test_sqlserver_hospital_admin_e2e_and_tenant_isolation(
             select(AuditEvent).where(AuditEvent.hospital_id == h1_id)
         ).scalars().all()
         assert len(persisted) >= 4
+
+    # 6. Hospital Profile & Location (dbo.Hospital + dbo.HospitalConfiguration consistency),
+    #    Extended Preferences, and Waiting List on live SQL Server
+    prof_put = client.put(
+        "/api/v1/hospital/profile",
+        headers=h1_headers,
+        json={
+            "hospital_name": "SQL Server Hospital One Updated",
+            "registration_number": "SQL-REG-1-NEW",
+            "hospital_type": "Multi-Specialty",
+            "email": "admin@sql-h1.org",
+            "phone": "+91 80 1234 5678",
+            "line1": "100 Main St",
+            "city": "Kottayam",
+            "state": "Kerala",
+            "country": "India",
+            "postal_code": "686001",
+            "latitude": 9.5916,
+            "longitude": 76.5222,
+            "timezone": "Asia/Kolkata",
+        },
+    )
+    assert prof_put.status_code == 200
+    # Official HospitalName and RegistrationNumber remain governed by SuperAdmin
+    assert prof_put.json()["hospital_name"] == "Validation Hospital One"
+    assert prof_put.json()["registration_number"] == "VAL-REG-101"
+    with sf() as db:
+        h1_row = db.execute(select(Hospital).where(Hospital.hospital_id == h1_id)).scalar_one()
+        assert h1_row.hospital_name == "Validation Hospital One"
+        assert h1_row.registration_number == "VAL-REG-101"
+
+    prefs_put = client.put(
+        "/api/v1/hospital/configuration/preferences",
+        headers=h1_headers,
+        json={
+            "timezone": "Asia/Kolkata",
+            "locale": "en-IN",
+            "date_format": "DD/MM/YYYY",
+            "opening_time": "08:00",
+            "closing_time": "20:00",
+            "working_days": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+            "default_slot_minutes": 25,
+            "max_advance_days": 30,
+            "cancellation_window_hours": 24,
+            "allow_online_booking": True,
+            "allow_waiting_list": True,
+            "buffer_minutes": 5,
+            "reminder_24h_enabled": True,
+            "reminder_1h_enabled": True,
+            "waiting_list_alerts_enabled": True,
+            "session_idle_minutes": 30,
+            "primary_color": "#06272E",
+            "accent_color": "#0D9488",
+        },
+    )
+    assert prefs_put.status_code == 200
+    assert prefs_put.json()["default_slot_minutes"] == 25
+
+    wl_res = client.post(
+        "/api/v1/hospital/waiting-list",
+        headers=h1_headers,
+        json={
+            "patient_id": pat_id,
+            "doctor_id": doctor_id,
+            "preferred_date": (datetime.now(UTC).date() + timedelta(days=5)).isoformat(),
+        },
+    )
+    assert wl_res.status_code == 201
+    assert client.get("/api/v1/hospital/waiting-list", headers=h2_headers).json()["total"] == 0
+
+
+def test_sqlserver_security_and_isolation_review(
+    sqlserver_hospital_env: tuple[TestClient, sessionmaker[Session], int, int],
+) -> None:
+    client, sf, h1_id, h2_id = sqlserver_hospital_env
+    h1_headers = {
+        "Authorization": "Bearer dev:hospitaladmin:sql-ha-1:mfa",
+        "X-Hospital-ID": str(h1_id),
+    }
+
+    # 1. Missing / invalid / unauthorized X-Hospital-ID
+    assert (
+        client.get(
+            "/api/v1/hospital/overview",
+            headers={"Authorization": "Bearer dev:hospitaladmin:sql-ha-1:mfa"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/api/v1/hospital/overview",
+            headers={
+                "Authorization": "Bearer dev:hospitaladmin:sql-ha-1:mfa",
+                "X-Hospital-ID": "abc",
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/api/v1/hospital/overview",
+            headers={
+                "Authorization": "Bearer dev:hospitaladmin:sql-ha-1:mfa",
+                "X-Hospital-ID": str(h2_id),
+            },
+        ).status_code
+        == 403
+    )
+
+    # 2. Role escalation: HospitalAdmin cannot access platform routes or invite SuperAdmin
+    assert client.get("/api/v1/platform/hospitals", headers=h1_headers).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/hospital/staff/invitations",
+            headers=h1_headers,
+            json={
+                "full_name": "Bad Escalation",
+                "email": "esc@example.com",
+                "role_name": "SuperAdmin",
+            },
+        ).status_code
+        == 422
+    )
+
+    # 3. Suspended account & inactive membership enforcement
+    with sf() as db:
+        role_ha = db.execute(
+            select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
+        ).scalar_one()
+        susp_user = UserAccount(
+            identity_provider=IdentityProvider.ENTRA_ID.value,
+            external_subject_id="sql-ha-suspended",
+            email="susp@sql-h1.org",
+            display_name="Suspended SQL Admin",
+            account_status=AccountStatus.SUSPENDED.value,
+        )
+        inact_user = UserAccount(
+            identity_provider=IdentityProvider.ENTRA_ID.value,
+            external_subject_id="sql-ha-inactive-mem",
+            email="inact@sql-h1.org",
+            display_name="Inactive Mem Admin",
+            account_status=AccountStatus.ACTIVE.value,
+        )
+        db.add_all([susp_user, inact_user])
+        db.flush()
+        db.add_all(
+            [
+                UserRole(user_id=susp_user.user_id, role_id=role_ha.role_id, is_active=True),
+                UserRole(user_id=inact_user.user_id, role_id=role_ha.role_id, is_active=True),
+                HospitalMembership(
+                    hospital_id=h1_id,
+                    user_id=susp_user.user_id,
+                    role_id=role_ha.role_id,
+                    is_active=True,
+                ),
+                HospitalMembership(
+                    hospital_id=h1_id,
+                    user_id=inact_user.user_id,
+                    role_id=role_ha.role_id,
+                    is_active=False,
+                ),
+            ]
+        )
+        db.commit()
+
+    assert (
+        client.get(
+            "/api/v1/hospital/overview",
+            headers={
+                "Authorization": "Bearer dev:hospitaladmin:sql-ha-suspended:mfa",
+                "X-Hospital-ID": str(h1_id),
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            "/api/v1/hospital/overview",
+            headers={
+                "Authorization": "Bearer dev:hospitaladmin:sql-ha-inactive-mem:mfa",
+                "X-Hospital-ID": str(h1_id),
+            },
+        ).status_code
+        == 403
+    )
+
+    # 4. Doctor onboarding with send_invitation=True forces Pending
+    doc_inv = client.post(
+        "/api/v1/hospital/doctors",
+        headers=h1_headers,
+        json={
+            "first_name": "SQL",
+            "last_name": "Doctor",
+            "professional_registration_no": "SQL-INV-99",
+            "email": "sql.doc.invite@example.com",
+            "doctor_status": "Active",
+            "send_invitation": True,
+        },
+    )
+    assert doc_inv.status_code == 201
+    assert doc_inv.json()["doctor_status"] == "Pending"
+
+    # 5. Config auto-population, draft save, and Name Change Governance on live SQL Server
+    cfg_get = client.get("/api/v1/hospital/configuration", headers=h1_headers)
+    assert cfg_get.status_code == 200
+    assert cfg_get.json()["hospital_identity"]["hospital_code"] == "VAL_HOSP_1"
+    assert cfg_get.json()["profile"]["name"] == "Validation Hospital One"
+
+    draft_res = client.put(
+        "/api/v1/hospital/configuration/draft",
+        headers=h1_headers,
+        json={"contact": {"email": "draft@sql-h1.org"}},
+    )
+    assert draft_res.status_code == 200
+    assert draft_res.json()["contact"]["email"] == "draft@sql-h1.org"
+
+    with sf() as db:
+        role_sa = db.execute(
+            select(Role).where(Role.role_name == RoleName.SUPER_ADMIN.value)
+        ).scalar_one()
+        sa_user = UserAccount(
+            identity_provider=IdentityProvider.ENTRA_ID.value,
+            external_subject_id="sql-sa-1",
+            email="sa@sql-platform.org",
+            display_name="SQL SuperAdmin",
+            account_status=AccountStatus.ACTIVE.value,
+        )
+        db.add(sa_user)
+        db.flush()
+        db.add(UserRole(user_id=sa_user.user_id, role_id=role_sa.role_id, is_active=True))
+        db.commit()
+
+    nc_res = client.post(
+        "/api/v1/hospital/name-change-requests",
+        headers=h1_headers,
+        json={
+            "proposed_hospital_name": "Validation Hospital One Renamed",
+            "reason": "SQL Server governance acceptance verification.",
+        },
+    )
+    assert nc_res.status_code == 201
+    nc_id = nc_res.json()["request_id"]
+
+    assert (
+        client.post(
+            "/api/v1/hospital/name-change-requests",
+            headers=h1_headers,
+            json={
+                "proposed_hospital_name": "Duplicate Rename",
+                "reason": "Should fail with 409 conflict.",
+            },
+        ).status_code
+        == 409
+    )
+
+    app_res = client.post(
+        f"/api/v1/platform/name-change-requests/{nc_id}/approve",
+        headers={"Authorization": "Bearer dev:superadmin:sql-sa-1:mfa"},
+        json={"decision_reason": "Approved in SQL Server acceptance suite."},
+    )
+    assert app_res.status_code == 200
+    assert app_res.json()["request_status"] == "Approved"
+    with sf() as db:
+        h1_after = db.execute(select(Hospital).where(Hospital.hospital_id == h1_id)).scalar_one()
+        assert h1_after.hospital_name == "Validation Hospital One Renamed"
+        assert h1_after.hospital_code == "VAL_HOSP_1"

@@ -13,7 +13,7 @@ import app.database.models  # noqa: F401
 from app.core.exceptions import ConflictError
 from app.modules.audit.models import AuditEvent
 from app.modules.hospital.context import validate_hospital_id_value
-from app.modules.hospital.models import HospitalConfiguration
+from app.modules.hospital.models import Hospital, HospitalConfiguration
 from app.modules.hospital.registry import (
     ALLOWED_CONFIG_KEYS,
     CANONICAL_CONFIG_REGISTRY,
@@ -21,6 +21,18 @@ from app.modules.hospital.registry import (
     validate_canonical_key_set,
 )
 from app.shared.utilities.datetime_utils import utc_now
+
+
+@dataclass(frozen=True, slots=True)
+class HospitalIdentityRecord:
+    """Authoritative dbo.Hospital identity projection."""
+
+    hospital_id: int
+    hospital_code: str
+    hospital_name: str
+    registration_number: str
+    hospital_status: str
+    updated_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +102,26 @@ class SqlHospitalRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def get_canonical_entries(self, *, hospital_id: int) -> list[HospitalConfigurationEntryRecord]:
+    def get_hospital_identity(self, *, hospital_id: int) -> HospitalIdentityRecord | None:
+        """Return authoritative dbo.Hospital identity fields for the given hospital."""
+        scoped_hospital_id = validate_hospital_id_value(hospital_id)
+        row = self._session.execute(
+            select(Hospital).where(Hospital.hospital_id == scoped_hospital_id)
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        return HospitalIdentityRecord(
+            hospital_id=row.hospital_id,
+            hospital_code=row.hospital_code,
+            hospital_name=row.hospital_name,
+            registration_number=row.registration_number,
+            hospital_status=row.hospital_status,
+            updated_at=row.updated_at,
+        )
+
+    def get_canonical_entries(
+        self, *, hospital_id: int
+    ) -> list[HospitalConfigurationEntryRecord]:
         scoped_hospital_id = validate_hospital_id_value(hospital_id)
         rows = (
             self._session.execute(

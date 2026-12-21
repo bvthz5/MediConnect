@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -30,18 +31,21 @@ from app.integrations.email import (
     GraphInvitationRequest,
     MicrosoftGraphInvitationProvider,
 )
-from app.modules.appointment.models import Appointment
+from app.modules.appointment.models import Appointment, WaitingListEntry
 from app.modules.audit.models import AuditEvent
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
 from app.modules.hospital.context import HospitalContext
 from app.modules.hospital.models import (
     Department,
+    DepartmentSpecialization,
     Hospital,
     HospitalAdminInvitation,
     HospitalConfiguration,
     HospitalDoctor,
     HospitalMembership,
+    HospitalNameChangeRequest,
     HospitalPatient,
+    HospitalSpecialization,
     Specialization,
 )
 from app.modules.hospital.operations_schemas import (
@@ -52,6 +56,7 @@ from app.modules.hospital.operations_schemas import (
     DoctorUtilizationRow,
     HospitalAppointmentDetailResponse,
     HospitalAppointmentListResponse,
+    HospitalAppointmentRescheduleRequest,
     HospitalAppointmentStatusUpdateRequest,
     HospitalDoctorAvailabilityItem,
     HospitalDoctorCreateRequest,
@@ -65,6 +70,9 @@ from app.modules.hospital.operations_schemas import (
     HospitalDoctorWorkingHourItem,
     HospitalHolidayCreateRequest,
     HospitalHolidayItem,
+    HospitalNameChangeRequestCreate,
+    HospitalNameChangeRequestItem,
+    HospitalNameChangeRequestListResponse,
     HospitalNotificationItem,
     HospitalNotificationsResponse,
     HospitalOperationsOverviewResponse,
@@ -74,18 +82,69 @@ from app.modules.hospital.operations_schemas import (
     HospitalPatientSummary,
     HospitalPatientUpdateRequest,
     HospitalPendingTaskItem,
+    HospitalPreferencesResponse,
+    HospitalPreferencesUpdateRequest,
+    HospitalProfileResponse,
+    HospitalProfileUpdateRequest,
     HospitalReportsResponse,
+    HospitalRescheduleSlotItem,
+    HospitalRescheduleSlotListResponse,
     HospitalScheduleBundleResponse,
     HospitalStaffInviteRequest,
     HospitalStaffInviteResponse,
     HospitalStaffListResponse,
     HospitalStaffMemberItem,
     HospitalUpcomingAppointmentItem,
+    HospitalWaitingListCreateRequest,
+    HospitalWaitingListItem,
+    HospitalWaitingListResponse,
+    HospitalWaitingListUpdateRequest,
     SlotGenerateRequest,
     SlotGenerateResponse,
     StatusCountBucket,
     WorkingHourCreateRequest,
     WorkingHourUpdateRequest,
+)
+from app.modules.hospital.registry import (
+    CANONICAL_CONFIG_REGISTRY,
+    KEY_ADDRESS_CITY,
+    KEY_ADDRESS_COUNTRY,
+    KEY_ADDRESS_DISTRICT,
+    KEY_ADDRESS_LINE1,
+    KEY_ADDRESS_LINE2,
+    KEY_ADDRESS_POSTAL_CODE,
+    KEY_ADDRESS_STATE,
+    KEY_APPT_ALLOW_ONLINE_BOOKING,
+    KEY_APPT_ALLOW_WAITING_LIST,
+    KEY_APPT_CANCELLATION_WINDOW_HOURS,
+    KEY_APPT_DEFAULT_SLOT_MINUTES,
+    KEY_APPT_MAX_ADVANCE_DAYS,
+    KEY_BRAND_ACCENT_COLOR,
+    KEY_BRAND_PRIMARY_COLOR,
+    KEY_CONTACT_EMAIL,
+    KEY_CONTACT_EMERGENCY_EMAIL,
+    KEY_CONTACT_EMERGENCY_PHONE,
+    KEY_CONTACT_PHONE,
+    KEY_CONTACT_WEBSITE,
+    KEY_LOCATION_LATITUDE,
+    KEY_LOCATION_LONGITUDE,
+    KEY_NOTIF_REMINDER_1H,
+    KEY_NOTIF_REMINDER_24H,
+    KEY_NOTIF_WAITING_LIST_ALERTS,
+    KEY_OPS_CLOSING_TIME,
+    KEY_OPS_OPENING_TIME,
+    KEY_OPS_WORKING_DAYS,
+    KEY_PROFILE_DESCRIPTION,
+    KEY_PROFILE_LOGO_URL,
+    KEY_PROFILE_NAME,
+    KEY_PROFILE_REGISTRATION,
+    KEY_PROFILE_TYPE,
+    KEY_REGIONAL_DATE_FORMAT,
+    KEY_REGIONAL_LOCALE,
+    KEY_REGIONAL_TIMEZONE,
+    KEY_SCHED_BUFFER_MINUTES,
+    KEY_SEC_SESSION_IDLE_MINUTES,
+    REQUIRED_DATA_KEYS,
 )
 from app.modules.identity.models import Role, UserAccount, UserRole
 from app.modules.patient.models import Patient, PatientConsent
@@ -101,18 +160,7 @@ from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, IdentityProvider
 
 _HOSPITAL_STAFF_ROLES = (RoleName.HOSPITAL_ADMIN.value, RoleName.DOCTOR.value)
-_MANDATORY_CONFIG_KEYS = (
-    "hospital.name",
-    "hospital.registration_number",
-    "hospital.timezone",
-    "hospital.contact.email",
-    "hospital.contact.phone",
-    "hospital.address.line1",
-    "hospital.address.city",
-    "hospital.address.state",
-    "hospital.address.postal_code",
-    "hospital.address.country",
-)
+_MANDATORY_CONFIG_KEYS = REQUIRED_DATA_KEYS
 
 
 def _corr_uuid(value: str | None) -> uuid.UUID | None:
@@ -487,6 +535,13 @@ class HospitalOperationsService:
                 )
             )
 
+        appt_status_rows = self._session.execute(
+            select(Appointment.appointment_status, func.count(Appointment.appointment_id))
+            .where(Appointment.hospital_id == hid)
+            .group_by(Appointment.appointment_status)
+        ).all()
+        appt_status_counts = {str(st): int(cnt) for st, cnt in appt_status_rows}
+
         return HospitalOperationsOverviewResponse(
             hospital_id=hosp.hospital_id,
             hospital_code=hosp.hospital_code,
@@ -498,6 +553,9 @@ class HospitalOperationsService:
             upcoming_holidays_count=upcoming_holidays_count,
             active_leaves_count=active_leaves_count,
             configuration_complete=configuration_complete,
+            completed_appointments=appt_status_counts.get("Completed", 0),
+            cancelled_appointments=appt_status_counts.get("Cancelled", 0),
+            pending_appointments=appt_status_counts.get("Booked", 0),
             upcoming_appointments=upcoming_appointments,
             doctor_availability=doctor_availability,
             recent_activity=recent_activity,
@@ -844,16 +902,101 @@ class HospitalOperationsService:
         unique_ids = sorted({int(d) for d in department_ids})
         if not unique_ids:
             return []
-        found = list(
-            self._session.execute(
-                select(Department.department_id).where(
-                    Department.hospital_id == hid,
-                    Department.department_id.in_(unique_ids),
-                )
-            ).scalars()
-        )
-        if len(found) != len(unique_ids):
+        rows = self._session.execute(
+            select(Department.department_id, Department.is_active).where(
+                Department.hospital_id == hid,
+                Department.department_id.in_(unique_ids),
+            )
+        ).all()
+        if len(rows) != len(unique_ids):
             raise NotFoundError("One or more departments do not belong to this hospital.")
+        inactive = [int(did) for did, active in rows if not bool(active)]
+        if inactive:
+            raise DomainValidationError(
+                "Inactive departments cannot be assigned to a doctor.",
+                error_code="inactive_department",
+            )
+        return unique_ids
+
+    def _validate_hospital_specializations(
+        self, hid: int, specialization_ids: list[int], department_ids: list[int]
+    ) -> list[int]:
+        unique_ids = sorted({int(s) for s in specialization_ids})
+        if not unique_ids:
+            return []
+        found_specs = list(
+            self._session.execute(
+                select(Specialization.specialization_id, Specialization.is_active).where(
+                    Specialization.specialization_id.in_(unique_ids)
+                )
+            ).all()
+        )
+        if len(found_specs) != len(unique_ids):
+            raise NotFoundError("One or more selected specializations were not found.")
+        inactive_global = [int(sid) for sid, active in found_specs if not bool(active)]
+        if inactive_global:
+            raise DomainValidationError(
+                "Inactive global specializations cannot be assigned to a doctor.",
+                error_code="inactive_specialization",
+            )
+
+        # Check hospital-level adoption/activation if HospitalSpecialization rows exist
+        hosp_rows = self._session.execute(
+            select(
+                HospitalSpecialization.specialization_id, HospitalSpecialization.is_active
+            ).where(
+                HospitalSpecialization.hospital_id == hid,
+                HospitalSpecialization.specialization_id.in_(unique_ids),
+            )
+        ).all()
+        if hosp_rows:
+            hosp_map = {int(sid): bool(active) for sid, active in hosp_rows}
+            for sid in unique_ids:
+                if sid in hosp_map and not hosp_map[sid]:
+                    raise DomainValidationError(
+                        "Inactive hospital specializations cannot be assigned to a doctor.",
+                        error_code="inactive_hospital_specialization",
+                    )
+
+        # Enforce Department-Specialization hierarchy when DepartmentSpecialization links exist
+        try:
+            any_hosp_links = (
+                self._session.execute(
+                    select(DepartmentSpecialization.department_specialization_id)
+                    .where(
+                        DepartmentSpecialization.hospital_id == hid,
+                        DepartmentSpecialization.is_active == True,  # noqa: E712
+                    )
+                    .limit(1)
+                ).scalar_one_or_none()
+                is not None
+            )
+            if any_hosp_links:
+                if not department_ids:
+                    raise DomainValidationError(
+                        "Select at least one department compatible with the chosen "
+                        "specializations.",
+                        error_code="department_specialization_mismatch",
+                    )
+                allowed_specs = set(
+                    self._session.execute(
+                        select(DepartmentSpecialization.specialization_id).where(
+                            DepartmentSpecialization.hospital_id == hid,
+                            DepartmentSpecialization.department_id.in_(department_ids),
+                            DepartmentSpecialization.is_active == True,  # noqa: E712
+                        )
+                    ).scalars()
+                )
+                incompatible = [sid for sid in unique_ids if sid not in allowed_specs]
+                if incompatible:
+                    raise DomainValidationError(
+                        "One or more specializations are not associated with the doctor's "
+                        "selected departments.",
+                        error_code="department_specialization_mismatch",
+                    )
+        except OperationalError:
+            pass
+
         return unique_ids
 
     def create_doctor(
@@ -865,17 +1008,9 @@ class HospitalOperationsService:
         _ensure_hospital_admin_context(context)
         hid = context.hospital_id
         dept_ids = self._validate_hospital_departments(hid, payload.department_ids)
-        spec_ids = sorted({int(s) for s in payload.specialization_ids})
-        if spec_ids:
-            found_specs = list(
-                self._session.execute(
-                    select(Specialization.specialization_id).where(
-                        Specialization.specialization_id.in_(spec_ids)
-                    )
-                ).scalars()
-            )
-            if len(found_specs) != len(spec_ids):
-                raise NotFoundError("One or more selected specializations were not found.")
+        spec_ids = self._validate_hospital_specializations(
+            hid, payload.specialization_ids, dept_ids
+        )
 
         role = self._session.execute(
             select(Role).where(Role.role_name == RoleName.DOCTOR.value)
@@ -955,10 +1090,16 @@ class HospitalOperationsService:
         elif not ur.is_active:
             ur.is_active = True
 
+        linked = not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+        effective_status = payload.doctor_status
+        if payload.send_invitation and not linked:
+            # Never activate a doctor before verified Entra identity onboarding
+            effective_status = "Pending"
+
         hd = HospitalDoctor(
             hospital_id=hid,
             doctor_id=doc.doctor_id,
-            doctor_status=payload.doctor_status,
+            doctor_status=effective_status,
             is_online_enabled=payload.is_online_enabled,
         )
         self._session.add(hd)
@@ -971,16 +1112,16 @@ class HospitalOperationsService:
             )
         ).scalar_one_or_none()
         if hm is None:
-            self._session.add(
-                HospitalMembership(
-                    hospital_id=hid,
-                    user_id=user.user_id,
-                    role_id=role.role_id,
-                    is_active=payload.doctor_status == "Active",
-                )
+            hm = HospitalMembership(
+                hospital_id=hid,
+                user_id=user.user_id,
+                role_id=role.role_id,
+                is_active=effective_status == "Active" and linked,
             )
+            self._session.add(hm)
+            self._session.flush()
         else:
-            hm.is_active = payload.doctor_status == "Active"
+            hm.is_active = effective_status == "Active" and linked
 
         for dept_id in dept_ids:
             self._session.add(
@@ -999,6 +1140,77 @@ class HospitalOperationsService:
                 )
 
         self._session.flush()
+        inv_status: str | None = None
+        del_status: str | None = None
+        del_detail: str | None = None
+        if payload.send_invitation:
+            settings = get_settings()
+            now_utc = datetime.now(UTC)
+            expires_at = now_utc + timedelta(days=settings.invitation_expiry_days)
+            redirect_url = settings.mediconnect_invitation_redirect_url.strip()
+            hosp = self._get_hospital(hid)
+            if linked and user.account_status == AccountStatus.ACTIVE.value:
+                inv_record = HospitalAdminInvitation(
+                    hospital_id=hid,
+                    membership_id=hm.membership_id,
+                    user_id=user.user_id,
+                    invited_email=payload.email,
+                    display_name=user.display_name,
+                    invitation_status="Accepted",
+                    delivery_status="membership_active",
+                    delivery_detail="Existing verified Microsoft Entra identity activated.",
+                    invited_user_entra_oid=user.external_subject_id,
+                    redirect_url=redirect_url,
+                    send_count=0,
+                    expires_at=expires_at,
+                    redeemed_at=now_utc,
+                    invited_by_user_id=context.user_id,
+                )
+                self._session.add(inv_record)
+            else:
+                graph_res = self.invitation_provider.send_invitation(
+                    GraphInvitationRequest(
+                        invited_email=payload.email,
+                        display_name=user.display_name,
+                        hospital_name=hosp.hospital_name,
+                        hospital_code=hosp.hospital_code,
+                        redirect_url=redirect_url,
+                        from_name=settings.email_from_name,
+                        expires_at=expires_at,
+                        role_label="Doctor",
+                    )
+                )
+                if graph_res.outcome in ("invitation_created", "already_redeemed"):
+                    inv_db_status = "Pending"
+                    deliv_status = "invitation_created"
+                elif graph_res.outcome == "not_configured":
+                    inv_db_status = "Pending"
+                    deliv_status = "not_configured"
+                else:
+                    inv_db_status = "Failed"
+                    deliv_status = "delivery_failed"
+                inv_record = HospitalAdminInvitation(
+                    hospital_id=hid,
+                    membership_id=hm.membership_id,
+                    user_id=user.user_id,
+                    invited_email=payload.email,
+                    display_name=user.display_name,
+                    invitation_status=inv_db_status,
+                    delivery_status=deliv_status,
+                    delivery_detail=graph_res.error_detail,
+                    graph_invitation_id=graph_res.graph_invitation_id,
+                    invited_user_entra_oid=graph_res.invited_user_oid,
+                    redirect_url=redirect_url,
+                    send_count=1 if deliv_status == "invitation_created" else 0,
+                    last_sent_at=now_utc,
+                    expires_at=expires_at,
+                    invited_by_user_id=context.user_id,
+                )
+                self._session.add(inv_record)
+            inv_status = inv_record.invitation_status
+            del_status = inv_record.delivery_status
+            del_detail = inv_record.delivery_detail
+
         self._add_audit(
             context,
             event_type="HospitalDoctorOnboarded",
@@ -1013,7 +1225,7 @@ class HospitalOperationsService:
         self._session.commit()
         self._session.refresh(hd)
         dept_map, spec_map, wh_map, appt_map = self._load_doctor_relations(hid, [doc.doctor_id])
-        return self._build_doctor_summary(
+        summary = self._build_doctor_summary(
             hid,
             hd,
             doc,
@@ -1023,6 +1235,12 @@ class HospitalOperationsService:
             wh_count_map=wh_map,
             appt_count_map=appt_map,
         )
+        if payload.send_invitation:
+            summary.membership_id = hm.membership_id
+            summary.invitation_status = inv_status  # type: ignore[assignment]
+            summary.delivery_status = del_status  # type: ignore[assignment]
+            summary.delivery_detail = del_detail
+        return summary
 
     def update_doctor(
         self,
@@ -1136,6 +1354,16 @@ class HospitalOperationsService:
         hd, doc, user = self._get_hospital_doctor_row(hid, doctor_id)
         valid_ids = self._validate_hospital_departments(hid, department_ids)
 
+        existing_specs = list(
+            self._session.execute(
+                select(DoctorSpecialization.specialization_id).where(
+                    DoctorSpecialization.doctor_id == doctor_id
+                )
+            ).scalars()
+        )
+        if existing_specs:
+            self._validate_hospital_specializations(hid, existing_specs, valid_ids)
+
         existing = list(
             self._session.execute(
                 select(DoctorDepartment).where(
@@ -1182,17 +1410,17 @@ class HospitalOperationsService:
         _ensure_hospital_admin_context(context)
         hid = context.hospital_id
         hd, doc, user = self._get_hospital_doctor_row(hid, doctor_id)
-        unique_ids = sorted({int(s) for s in specialization_ids})
-        if unique_ids:
-            found = list(
-                self._session.execute(
-                    select(Specialization.specialization_id).where(
-                        Specialization.specialization_id.in_(unique_ids)
-                    )
-                ).scalars()
-            )
-            if len(found) != len(unique_ids):
-                raise NotFoundError("One or more specializations were not found.")
+        doctor_dept_ids = list(
+            self._session.execute(
+                select(DoctorDepartment.department_id).where(
+                    DoctorDepartment.hospital_id == hid,
+                    DoctorDepartment.doctor_id == doctor_id,
+                )
+            ).scalars()
+        )
+        unique_ids = self._validate_hospital_specializations(
+            hid, specialization_ids, doctor_dept_ids
+        )
 
         existing = list(
             self._session.execute(
@@ -2409,6 +2637,11 @@ class HospitalOperationsService:
             raise NotFoundError(f"Appointment {appointment_id} was not found in this hospital.")
         appt, slot = row
         prev = appt.appointment_status
+        if prev != "Booked":
+            raise DomainValidationError(
+                f"Cannot change appointment status from '{prev}' to "
+                f"'{payload.appointment_status}'. Only Booked appointments can be updated."
+            )
         appt.appointment_status = payload.appointment_status
         appt.updated_at = datetime.now(UTC)
         if payload.appointment_status == "Cancelled" and slot.slot_status == "Reserved":
@@ -2865,3 +3098,754 @@ class HospitalOperationsService:
             doctor_utilization=doctor_utilization,
             generated_at_utc=datetime.now(UTC),
         )
+
+    # ------------------------------------------------------------------
+    # Appointment Rescheduling (Concurrency-safe)
+    # ------------------------------------------------------------------
+
+    def list_available_slots_for_reschedule(
+        self,
+        context: HospitalContext,
+        *,
+        doctor_id: int | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+    ) -> HospitalRescheduleSlotListResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        start_d = date_from or datetime.now(UTC).date()
+        end_d = date_to or (start_d + timedelta(days=14))
+        start_dt = datetime.combine(start_d, time(0, 0, 0))
+        end_dt = datetime.combine(end_d, time(23, 59, 59))
+        filters: list[ColumnElement[bool]] = [
+            AppointmentSlot.hospital_id == hid,
+            AppointmentSlot.slot_status == "Available",
+            AppointmentSlot.start_at >= start_dt,
+            AppointmentSlot.start_at <= end_dt,
+        ]
+        if doctor_id is not None:
+            filters.append(AppointmentSlot.doctor_id == doctor_id)
+
+        rows = self._session.execute(
+            select(AppointmentSlot, Doctor)
+            .join(Doctor, Doctor.doctor_id == AppointmentSlot.doctor_id)
+            .where(*filters)
+            .order_by(AppointmentSlot.start_at.asc())
+            .limit(100)
+        ).all()
+        return HospitalRescheduleSlotListResponse(
+            items=[
+                HospitalRescheduleSlotItem(
+                    slot_id=slot.slot_id,
+                    doctor_id=slot.doctor_id,
+                    doctor_name=f"Dr. {doc.first_name} {doc.last_name}".strip(),
+                    slot_date=slot.start_at.date(),
+                    start_time=slot.start_at.time(),
+                    end_time=slot.end_at.time(),
+                    slot_status=slot.slot_status,
+                )
+                for slot, doc in rows
+            ]
+        )
+
+    def reschedule_appointment(
+        self,
+        context: HospitalContext,
+        appointment_id: int,
+        payload: HospitalAppointmentRescheduleRequest,
+        correlation_id: str | None,
+    ) -> HospitalAppointmentDetailResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        row = self._session.execute(
+            select(Appointment, AppointmentSlot)
+            .join(AppointmentSlot, AppointmentSlot.slot_id == Appointment.slot_id)
+            .where(
+                Appointment.hospital_id == hid,
+                Appointment.appointment_id == appointment_id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"Appointment {appointment_id} was not found in this hospital.")
+        appt, old_slot = row
+        if appt.appointment_status != "Booked":
+            raise DomainValidationError(
+                f"Cannot reschedule an appointment with status '{appt.appointment_status}'."
+            )
+        if payload.new_slot_id == old_slot.slot_id:
+            raise DomainValidationError("Select a different slot to reschedule this appointment.")
+
+        new_slot = self._session.execute(
+            select(AppointmentSlot)
+            .where(
+                AppointmentSlot.hospital_id == hid,
+                AppointmentSlot.slot_id == payload.new_slot_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if new_slot is None:
+            raise NotFoundError("Target slot was not found in this hospital.")
+        if new_slot.slot_status != "Available":
+            raise ConflictError("Selected target slot is no longer available.")
+
+        new_slot_date = new_slot.start_at.date()
+        holiday = self._session.execute(
+            select(HospitalHoliday.holiday_id).where(
+                HospitalHoliday.hospital_id == hid,
+                HospitalHoliday.holiday_date == new_slot_date,
+                HospitalHoliday.is_active == True,  # noqa: E712
+            )
+        ).scalar_one_or_none()
+        if holiday is not None:
+            raise ConflictError("Cannot reschedule onto a hospital holiday.")
+
+        leave = self._session.execute(
+            select(DoctorLeave.leave_id).where(
+                DoctorLeave.hospital_id == hid,
+                DoctorLeave.doctor_id == new_slot.doctor_id,
+                DoctorLeave.is_active == True,  # noqa: E712
+                DoctorLeave.start_date <= new_slot_date,
+                DoctorLeave.end_date >= new_slot_date,
+            )
+        ).scalar_one_or_none()
+        if leave is not None:
+            raise ConflictError("Target doctor is on approved leave on that date.")
+
+        existing_booked = self._session.execute(
+            select(Appointment.appointment_id).where(
+                Appointment.slot_id == new_slot.slot_id,
+                Appointment.appointment_status == "Booked",
+            )
+        ).scalar_one_or_none()
+        if existing_booked is not None:
+            raise ConflictError("Selected slot already has an active booked appointment.")
+
+        if old_slot.slot_status == "Reserved":
+            old_slot.slot_status = "Available"
+        new_slot.slot_status = "Reserved"
+        appt.slot_id = new_slot.slot_id
+        appt.doctor_id = new_slot.doctor_id
+        appt.updated_at = datetime.now(UTC)
+
+        self._add_audit(
+            context,
+            event_type="HospitalAppointmentRescheduled",
+            entity_name="Appointment",
+            entity_id=str(appointment_id),
+            summary=(
+                f"Rescheduled appointment #{appointment_id} from slot #{old_slot.slot_id} "
+                f"({old_slot.start_at.date()} {old_slot.start_at.time()}) to slot "
+                f"#{new_slot.slot_id} ({new_slot_date} {new_slot.start_at.time()})"
+                + (f" ({payload.reason})" if payload.reason else ".")
+            ),
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        return self.get_appointment_detail(context, appointment_id)
+
+    # ------------------------------------------------------------------
+    # Waiting List Management
+    # ------------------------------------------------------------------
+
+    def list_waiting_list(
+        self,
+        context: HospitalContext,
+        *,
+        entry_status: str | None = None,
+        doctor_id: int | None = None,
+        search: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> HospitalWaitingListResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        filters: list[ColumnElement[bool]] = [WaitingListEntry.hospital_id == hid]
+        if entry_status:
+            filters.append(WaitingListEntry.entry_status == entry_status)
+        if doctor_id is not None:
+            filters.append(WaitingListEntry.doctor_id == doctor_id)
+        if search:
+            term = search.strip().lower()
+            if term:
+                filters.append(
+                    func.lower(Patient.first_name).contains(term, autoescape=True)
+                    | func.lower(Patient.last_name).contains(term, autoescape=True)
+                    | func.lower(Doctor.first_name).contains(term, autoescape=True)
+                    | func.lower(Doctor.last_name).contains(term, autoescape=True)
+                )
+
+        total = int(
+            self._session.execute(
+                select(func.count(WaitingListEntry.waiting_list_id))
+                .join(Patient, Patient.patient_id == WaitingListEntry.patient_id)
+                .join(Doctor, Doctor.doctor_id == WaitingListEntry.doctor_id)
+                .where(*filters)
+            ).scalar_one()
+        )
+        rows = self._session.execute(
+            select(WaitingListEntry, Patient, Doctor, HospitalPatient.medical_record_number)
+            .join(Patient, Patient.patient_id == WaitingListEntry.patient_id)
+            .join(Doctor, Doctor.doctor_id == WaitingListEntry.doctor_id)
+            .outerjoin(
+                HospitalPatient,
+                (HospitalPatient.hospital_id == hid)
+                & (HospitalPatient.patient_id == WaitingListEntry.patient_id),
+            )
+            .where(*filters)
+            .order_by(WaitingListEntry.preferred_date.asc(), WaitingListEntry.created_at.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+        items = [
+            HospitalWaitingListItem(
+                waiting_list_id=entry.waiting_list_id,
+                patient_id=entry.patient_id,
+                patient_name=f"{pat.first_name} {pat.last_name}".strip(),
+                medical_record_number=mrn,
+                doctor_id=entry.doctor_id,
+                doctor_name=f"Dr. {doc.first_name} {doc.last_name}".strip(),
+                preferred_date=entry.preferred_date,
+                entry_status=entry.entry_status,
+                created_at=entry.created_at,
+            )
+            for entry, pat, doc, mrn in rows
+        ]
+        total_pages = max(1, math.ceil(total / page_size)) if total else 1
+        return HospitalWaitingListResponse(
+            items=items, total=total, page=page, page_size=page_size, total_pages=total_pages
+        )
+
+    def create_waiting_list_entry(
+        self,
+        context: HospitalContext,
+        payload: HospitalWaitingListCreateRequest,
+        correlation_id: str | None,
+    ) -> HospitalWaitingListItem:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        hp_row = self._session.execute(
+            select(HospitalPatient, Patient)
+            .join(Patient, Patient.patient_id == HospitalPatient.patient_id)
+            .where(
+                HospitalPatient.hospital_id == hid,
+                HospitalPatient.patient_id == payload.patient_id,
+                HospitalPatient.is_active == True,  # noqa: E712
+            )
+        ).one_or_none()
+        if hp_row is None:
+            raise NotFoundError("Active patient enrollment was not found in this hospital.")
+        hp, pat = hp_row
+
+        hd, doc, _user = self._get_hospital_doctor_row(hid, payload.doctor_id)
+        if hd.doctor_status != "Active":
+            raise DomainValidationError("Doctor must be Active in this hospital for waiting list.")
+
+        dup = self._session.execute(
+            select(WaitingListEntry.waiting_list_id).where(
+                WaitingListEntry.hospital_id == hid,
+                WaitingListEntry.patient_id == payload.patient_id,
+                WaitingListEntry.doctor_id == payload.doctor_id,
+                WaitingListEntry.preferred_date == payload.preferred_date,
+                WaitingListEntry.entry_status.in_(("Waiting", "Notified")),
+            )
+        ).scalar_one_or_none()
+        if dup is not None:
+            raise ConflictError(
+                "An active waiting list entry already exists for this patient, doctor, and date."
+            )
+
+        entry = WaitingListEntry(
+            hospital_id=hid,
+            patient_id=payload.patient_id,
+            doctor_id=payload.doctor_id,
+            preferred_date=payload.preferred_date,
+            entry_status="Waiting",
+        )
+        self._session.add(entry)
+        self._session.flush()
+        self._add_audit(
+            context,
+            event_type="HospitalWaitingListCreated",
+            entity_name="WaitingListEntry",
+            entity_id=str(entry.waiting_list_id),
+            summary=(
+                f"Added patient #{payload.patient_id} to waiting list for "
+                f"Dr. {doc.first_name} {doc.last_name} on {payload.preferred_date}."
+            ),
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        self._session.refresh(entry)
+        return HospitalWaitingListItem(
+            waiting_list_id=entry.waiting_list_id,
+            patient_id=entry.patient_id,
+            patient_name=f"{pat.first_name} {pat.last_name}".strip(),
+            medical_record_number=hp.medical_record_number,
+            doctor_id=entry.doctor_id,
+            doctor_name=f"Dr. {doc.first_name} {doc.last_name}".strip(),
+            preferred_date=entry.preferred_date,
+            entry_status=entry.entry_status,
+            created_at=entry.created_at,
+        )
+
+    def update_waiting_list_entry(
+        self,
+        context: HospitalContext,
+        waiting_list_id: int,
+        payload: HospitalWaitingListUpdateRequest,
+        correlation_id: str | None,
+    ) -> HospitalWaitingListItem:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        row = self._session.execute(
+            select(WaitingListEntry, Patient, Doctor, HospitalPatient.medical_record_number)
+            .join(Patient, Patient.patient_id == WaitingListEntry.patient_id)
+            .join(Doctor, Doctor.doctor_id == WaitingListEntry.doctor_id)
+            .outerjoin(
+                HospitalPatient,
+                (HospitalPatient.hospital_id == hid)
+                & (HospitalPatient.patient_id == WaitingListEntry.patient_id),
+            )
+            .where(
+                WaitingListEntry.hospital_id == hid,
+                WaitingListEntry.waiting_list_id == waiting_list_id,
+            )
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"Waiting list entry {waiting_list_id} was not found.")
+        entry, pat, doc, mrn = row
+        prev = entry.entry_status
+        entry.entry_status = payload.entry_status
+        self._add_audit(
+            context,
+            event_type="HospitalWaitingListUpdated",
+            entity_name="WaitingListEntry",
+            entity_id=str(waiting_list_id),
+            summary=(
+                f"Updated waiting list entry #{waiting_list_id} from '{prev}' to "
+                f"'{payload.entry_status}'."
+            ),
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        return HospitalWaitingListItem(
+            waiting_list_id=entry.waiting_list_id,
+            patient_id=entry.patient_id,
+            patient_name=f"{pat.first_name} {pat.last_name}".strip(),
+            medical_record_number=mrn,
+            doctor_id=entry.doctor_id,
+            doctor_name=f"Dr. {doc.first_name} {doc.last_name}".strip(),
+            preferred_date=entry.preferred_date,
+            entry_status=entry.entry_status,
+            created_at=entry.created_at,
+        )
+
+    # ------------------------------------------------------------------
+    # Hospital Profile & Location + Extended Preferences
+    # ------------------------------------------------------------------
+
+    def _upsert_config_entries(
+        self,
+        *,
+        hospital_id: int,
+        updates: dict[str, str | None],
+    ) -> datetime:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        keys = list(updates.keys())
+        existing_rows = (
+            self._session.execute(
+                select(HospitalConfiguration)
+                .where(
+                    HospitalConfiguration.hospital_id == hospital_id,
+                    HospitalConfiguration.config_key.in_(keys),
+                )
+                .with_for_update()
+            )
+            .scalars()
+            .all()
+        )
+        by_key = {row.config_key: row for row in existing_rows}
+        for key, val in updates.items():
+            if val is None:
+                row = by_key.get(key)
+                if row is not None:
+                    self._session.delete(row)
+                continue
+            spec = CANONICAL_CONFIG_REGISTRY[key]
+            row = by_key.get(key)
+            if row is not None:
+                row.config_value = val
+                row.description = spec.description
+                row.updated_at = now
+            else:
+                self._session.add(
+                    HospitalConfiguration(
+                        hospital_id=hospital_id,
+                        config_key=key,
+                        config_value=val,
+                        description=spec.description,
+                        updated_at=now,
+                    )
+                )
+        return now
+
+    def get_hospital_profile(self, context: HospitalContext) -> HospitalProfileResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        hosp = self._get_hospital(hid)
+        rows = self._session.execute(
+            select(HospitalConfiguration).where(HospitalConfiguration.hospital_id == hid)
+        ).scalars().all()
+        by_key = {r.config_key: r.config_value for r in rows}
+        last_updated = max((r.updated_at for r in rows), default=hosp.updated_at)
+
+        def _float_or_none(k: str) -> float | None:
+            raw = by_key.get(k)
+            if raw is None or not raw.strip():
+                return None
+            try:
+                return float(raw)
+            except ValueError:
+                return None
+
+        return HospitalProfileResponse(
+            hospital_id=hosp.hospital_id,
+            hospital_code=hosp.hospital_code,
+            hospital_name=hosp.hospital_name,
+            registration_number=hosp.registration_number,
+            hospital_status=hosp.hospital_status,
+            hospital_type=by_key.get(KEY_PROFILE_TYPE),
+            description=by_key.get(KEY_PROFILE_DESCRIPTION),
+            logo_url=by_key.get(KEY_PROFILE_LOGO_URL),
+            email=by_key.get(KEY_CONTACT_EMAIL),
+            phone=by_key.get(KEY_CONTACT_PHONE),
+            website=by_key.get(KEY_CONTACT_WEBSITE),
+            emergency_phone=by_key.get(KEY_CONTACT_EMERGENCY_PHONE),
+            emergency_email=by_key.get(KEY_CONTACT_EMERGENCY_EMAIL),
+            line1=by_key.get(KEY_ADDRESS_LINE1),
+            line2=by_key.get(KEY_ADDRESS_LINE2),
+            city=by_key.get(KEY_ADDRESS_CITY),
+            district=by_key.get(KEY_ADDRESS_DISTRICT),
+            state=by_key.get(KEY_ADDRESS_STATE),
+            country=by_key.get(KEY_ADDRESS_COUNTRY),
+            postal_code=by_key.get(KEY_ADDRESS_POSTAL_CODE),
+            latitude=_float_or_none(KEY_LOCATION_LATITUDE),
+            longitude=_float_or_none(KEY_LOCATION_LONGITUDE),
+            timezone=by_key.get(KEY_REGIONAL_TIMEZONE) or "UTC",
+            last_updated_at=last_updated,
+        )
+
+    def update_hospital_profile(
+        self,
+        context: HospitalContext,
+        payload: HospitalProfileUpdateRequest,
+        correlation_id: str | None,
+    ) -> HospitalProfileResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        hosp = self._session.execute(
+            select(Hospital).where(Hospital.hospital_id == hid)
+        ).scalar_one_or_none()
+        if hosp is None:
+            raise NotFoundError(f"Hospital {hid} was not found.")
+        # Official HospitalName and RegistrationNumber are SuperAdmin-governed and cannot
+        # be modified directly by HospitalAdmin; preserve authoritative dbo.Hospital values.
+        updates: dict[str, str | None] = {
+            KEY_PROFILE_NAME: hosp.hospital_name,
+            KEY_PROFILE_REGISTRATION: hosp.registration_number,
+            KEY_PROFILE_TYPE: payload.hospital_type,
+            KEY_PROFILE_DESCRIPTION: payload.description,
+            KEY_PROFILE_LOGO_URL: payload.logo_url,
+            KEY_CONTACT_EMAIL: payload.email,
+            KEY_CONTACT_PHONE: payload.phone,
+            KEY_CONTACT_WEBSITE: payload.website,
+            KEY_CONTACT_EMERGENCY_PHONE: payload.emergency_phone,
+            KEY_CONTACT_EMERGENCY_EMAIL: payload.emergency_email,
+            KEY_ADDRESS_LINE1: payload.line1,
+            KEY_ADDRESS_LINE2: payload.line2,
+            KEY_ADDRESS_CITY: payload.city,
+            KEY_ADDRESS_DISTRICT: payload.district,
+            KEY_ADDRESS_STATE: payload.state,
+            KEY_ADDRESS_COUNTRY: payload.country,
+            KEY_ADDRESS_POSTAL_CODE: payload.postal_code,
+            KEY_LOCATION_LATITUDE: (
+                f"{payload.latitude:.6f}" if payload.latitude is not None else None
+            ),
+            KEY_LOCATION_LONGITUDE: (
+                f"{payload.longitude:.6f}" if payload.longitude is not None else None
+            ),
+            KEY_REGIONAL_TIMEZONE: payload.timezone,
+        }
+        self._upsert_config_entries(hospital_id=hid, updates=updates)
+        self._add_audit(
+            context,
+            event_type="HospitalProfileUpdated",
+            entity_name="Hospital",
+            entity_id=str(hid),
+            summary=f"Updated hospital profile & location for {hosp.hospital_code}.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        return self.get_hospital_profile(context)
+
+    def get_hospital_preferences(self, context: HospitalContext) -> HospitalPreferencesResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        rows = self._session.execute(
+            select(HospitalConfiguration).where(HospitalConfiguration.hospital_id == hid)
+        ).scalars().all()
+        by_key = {r.config_key: r.config_value for r in rows}
+        last_updated = max((r.updated_at for r in rows), default=None)
+
+        def _int(k: str, default: int) -> int:
+            raw = by_key.get(k)
+            if raw is None:
+                return default
+            try:
+                return int(raw)
+            except ValueError:
+                return default
+
+        def _bool(k: str, default: bool) -> bool:
+            raw = by_key.get(k)
+            if raw is None:
+                return default
+            return raw.strip().lower() == "true"
+
+        raw_days = by_key.get(KEY_OPS_WORKING_DAYS)
+        working_days = (
+            [d.strip() for d in raw_days.split(",") if d.strip()]
+            if raw_days
+            else ["Mon", "Tue", "Wed", "Thu", "Fri"]
+        )
+        return HospitalPreferencesResponse(
+            timezone=by_key.get(KEY_REGIONAL_TIMEZONE) or "UTC",
+            locale=by_key.get(KEY_REGIONAL_LOCALE) or "en-US",
+            date_format=by_key.get(KEY_REGIONAL_DATE_FORMAT) or "YYYY-MM-DD",
+            opening_time=by_key.get(KEY_OPS_OPENING_TIME) or "08:00",
+            closing_time=by_key.get(KEY_OPS_CLOSING_TIME) or "20:00",
+            working_days=working_days,
+            default_slot_minutes=_int(KEY_APPT_DEFAULT_SLOT_MINUTES, 30),
+            max_advance_days=_int(KEY_APPT_MAX_ADVANCE_DAYS, 30),
+            cancellation_window_hours=_int(KEY_APPT_CANCELLATION_WINDOW_HOURS, 24),
+            allow_online_booking=_bool(KEY_APPT_ALLOW_ONLINE_BOOKING, True),
+            allow_waiting_list=_bool(KEY_APPT_ALLOW_WAITING_LIST, True),
+            buffer_minutes=_int(KEY_SCHED_BUFFER_MINUTES, 0),
+            reminder_24h_enabled=_bool(KEY_NOTIF_REMINDER_24H, True),
+            reminder_1h_enabled=_bool(KEY_NOTIF_REMINDER_1H, True),
+            waiting_list_alerts_enabled=_bool(KEY_NOTIF_WAITING_LIST_ALERTS, True),
+            session_idle_minutes=_int(KEY_SEC_SESSION_IDLE_MINUTES, 30),
+            primary_color=by_key.get(KEY_BRAND_PRIMARY_COLOR) or "#06272E",
+            accent_color=by_key.get(KEY_BRAND_ACCENT_COLOR) or "#0D9488",
+            last_updated_at=last_updated,
+        )
+
+    def update_hospital_preferences(
+        self,
+        context: HospitalContext,
+        payload: HospitalPreferencesUpdateRequest,
+        correlation_id: str | None,
+    ) -> HospitalPreferencesResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        updates: dict[str, str | None] = {
+            KEY_REGIONAL_TIMEZONE: payload.timezone,
+            KEY_REGIONAL_LOCALE: payload.locale,
+            KEY_REGIONAL_DATE_FORMAT: payload.date_format,
+            KEY_OPS_OPENING_TIME: payload.opening_time,
+            KEY_OPS_CLOSING_TIME: payload.closing_time,
+            KEY_OPS_WORKING_DAYS: ",".join(payload.working_days),
+            KEY_APPT_DEFAULT_SLOT_MINUTES: str(payload.default_slot_minutes),
+            KEY_APPT_MAX_ADVANCE_DAYS: str(payload.max_advance_days),
+            KEY_APPT_CANCELLATION_WINDOW_HOURS: str(payload.cancellation_window_hours),
+            KEY_APPT_ALLOW_ONLINE_BOOKING: "true" if payload.allow_online_booking else "false",
+            KEY_APPT_ALLOW_WAITING_LIST: "true" if payload.allow_waiting_list else "false",
+            KEY_SCHED_BUFFER_MINUTES: str(payload.buffer_minutes),
+            KEY_NOTIF_REMINDER_24H: "true" if payload.reminder_24h_enabled else "false",
+            KEY_NOTIF_REMINDER_1H: "true" if payload.reminder_1h_enabled else "false",
+            KEY_NOTIF_WAITING_LIST_ALERTS: (
+                "true" if payload.waiting_list_alerts_enabled else "false"
+            ),
+            KEY_SEC_SESSION_IDLE_MINUTES: str(payload.session_idle_minutes),
+            KEY_BRAND_PRIMARY_COLOR: payload.primary_color,
+            KEY_BRAND_ACCENT_COLOR: payload.accent_color,
+        }
+        self._upsert_config_entries(hospital_id=hid, updates=updates)
+        self._add_audit(
+            context,
+            event_type="HospitalPreferencesUpdated",
+            entity_name="HospitalConfiguration",
+            entity_id=str(hid),
+            summary="Updated hospital operational, scheduling, and notification preferences.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        return self.get_hospital_preferences(context)
+
+    # ------------------------------------------------------------------
+    # Hospital Name Change Requests (HospitalAdmin submission & listing)
+    # ------------------------------------------------------------------
+
+    def _to_name_change_item(
+        self,
+        req: HospitalNameChangeRequest,
+        hosp: Hospital,
+        requester: UserAccount,
+        reviewer: UserAccount | None,
+    ) -> HospitalNameChangeRequestItem:
+        return HospitalNameChangeRequestItem(
+            request_id=req.request_id,
+            hospital_id=req.hospital_id,
+            hospital_code=hosp.hospital_code,
+            requested_by_user_id=req.requested_by_user_id,
+            requested_by_name=requester.display_name,
+            requested_by_email=requester.email or "",
+            current_hospital_name=req.current_hospital_name,
+            proposed_hospital_name=req.proposed_hospital_name,
+            reason=req.reason,
+            supporting_document_ref=req.supporting_document_ref,
+            request_status=req.request_status,
+            reviewed_by_user_id=req.reviewed_by_user_id,
+            reviewed_by_name=reviewer.display_name if reviewer else None,
+            decision_reason=req.decision_reason,
+            reviewed_at=req.reviewed_at,
+            created_at=req.created_at,
+            updated_at=req.updated_at,
+        )
+
+    def list_name_change_requests(
+        self, context: HospitalContext
+    ) -> HospitalNameChangeRequestListResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        hosp = self._get_hospital(hid)
+        rows = (
+            self._session.execute(
+                select(HospitalNameChangeRequest)
+                .where(HospitalNameChangeRequest.hospital_id == hid)
+                .order_by(HospitalNameChangeRequest.created_at.desc())
+            )
+            .scalars()
+            .all()
+        )
+        user_ids = {
+            uid
+            for r in rows
+            for uid in (r.requested_by_user_id, r.reviewed_by_user_id)
+            if uid is not None
+        }
+        users_by_id: dict[int, UserAccount] = {}
+        if user_ids:
+            for u in (
+                self._session.execute(
+                    select(UserAccount).where(UserAccount.user_id.in_(user_ids))
+                )
+                .scalars()
+                .all()
+            ):
+                users_by_id[u.user_id] = u
+        items = [
+            self._to_name_change_item(
+                r,
+                hosp,
+                users_by_id[r.requested_by_user_id],
+                users_by_id.get(r.reviewed_by_user_id) if r.reviewed_by_user_id else None,
+            )
+            for r in rows
+            if r.requested_by_user_id in users_by_id
+        ]
+        return HospitalNameChangeRequestListResponse(items=items, total=len(items))
+
+    def create_name_change_request(
+        self,
+        context: HospitalContext,
+        payload: HospitalNameChangeRequestCreate,
+        correlation_id: str | None,
+    ) -> HospitalNameChangeRequestItem:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        hosp = self._get_hospital(hid)
+        if payload.proposed_hospital_name.strip().lower() == hosp.hospital_name.strip().lower():
+            raise DomainValidationError(
+                "Proposed hospital name must be different from the current hospital name."
+            )
+
+        target_status = "Draft" if payload.save_as_draft else "Pending"
+        if target_status == "Pending":
+            existing_active = self._session.execute(
+                select(HospitalNameChangeRequest.request_id).where(
+                    HospitalNameChangeRequest.hospital_id == hid,
+                    HospitalNameChangeRequest.request_status.in_(("Pending", "UnderReview")),
+                )
+            ).scalar_one_or_none()
+            if existing_active is not None:
+                raise ConflictError(
+                    "An active hospital name change request is already pending SuperAdmin review."
+                )
+
+        req = HospitalNameChangeRequest(
+            hospital_id=hid,
+            requested_by_user_id=context.user_id,
+            current_hospital_name=hosp.hospital_name,
+            proposed_hospital_name=payload.proposed_hospital_name,
+            reason=payload.reason,
+            supporting_document_ref=payload.supporting_document_ref,
+            request_status=target_status,
+        )
+        self._session.add(req)
+        self._session.flush()
+        self._add_audit(
+            context,
+            event_type="HospitalNameChangeRequested",
+            entity_name="HospitalNameChangeRequest",
+            entity_id=str(req.request_id),
+            summary=(
+                f"Submitted hospital name change request ({target_status}): "
+                f"'{hosp.hospital_name}' -> '{payload.proposed_hospital_name}'."
+            ),
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        self._session.refresh(req)
+        requester = self._session.execute(
+            select(UserAccount).where(UserAccount.user_id == context.user_id)
+        ).scalar_one()
+        return self._to_name_change_item(req, hosp, requester, None)
+
+    def cancel_name_change_request(
+        self,
+        context: HospitalContext,
+        request_id: int,
+        correlation_id: str | None,
+    ) -> HospitalNameChangeRequestItem:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        hosp = self._get_hospital(hid)
+        req = self._session.execute(
+            select(HospitalNameChangeRequest).where(
+                HospitalNameChangeRequest.request_id == request_id,
+                HospitalNameChangeRequest.hospital_id == hid,
+            )
+        ).scalar_one_or_none()
+        if req is None:
+            raise NotFoundError(f"Name change request {request_id} was not found.")
+        if req.request_status not in ("Draft", "Pending"):
+            raise DomainValidationError(
+                f"Cannot cancel a name change request in '{req.request_status}' status."
+            )
+        req.request_status = "Cancelled"
+        req.updated_at = datetime.now(UTC).replace(tzinfo=None)
+        self._add_audit(
+            context,
+            event_type="HospitalNameChangeCancelled",
+            entity_name="HospitalNameChangeRequest",
+            entity_id=str(req.request_id),
+            summary=f"Cancelled hospital name change request #{req.request_id}.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        requester = self._session.execute(
+            select(UserAccount).where(UserAccount.user_id == req.requested_by_user_id)
+        ).scalar_one()
+        return self._to_name_change_item(req, hosp, requester, None)

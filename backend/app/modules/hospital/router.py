@@ -13,6 +13,7 @@ from app.modules.hospital.dependencies import (
 from app.modules.hospital.master_data_router import router as master_data_router
 from app.modules.hospital.operations_router import router as operations_router
 from app.modules.hospital.schemas import (
+    HospitalConfigurationDraftRequest,
     HospitalConfigurationResponse,
     HospitalConfigurationUpsertRequest,
     HospitalConfigurationValidationResponse,
@@ -48,6 +49,21 @@ def upsert_hospital_configuration(
 ) -> HospitalConfigurationResponse:
     """Create or update all Hospital Configuration fields atomically with AuditEvent logging."""
     return service.upsert_configuration(context, payload, correlation_id=correlation_id)
+
+
+@router.put(
+    "/configuration/draft",
+    response_model=HospitalConfigurationResponse,
+    summary="Save partial Hospital Configuration draft",
+)
+def save_hospital_configuration_draft(
+    payload: HospitalConfigurationDraftRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalConfigurationService, Depends(get_hospital_configuration_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalConfigurationResponse:
+    """Save partial permitted Hospital Configuration fields without altering hospital name."""
+    return service.save_draft(context, payload, correlation_id=correlation_id)
 
 
 @router.post(

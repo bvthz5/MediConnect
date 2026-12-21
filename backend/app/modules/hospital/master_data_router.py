@@ -19,9 +19,12 @@ from app.modules.hospital.master_data_schemas import (
     DepartmentListResponse,
     DepartmentResponse,
     DepartmentSortField,
+    DepartmentSpecializationsUpdateRequest,
     DepartmentUpdateRequest,
+    GlobalSpecializationCatalogResponse,
     SortDirection,
     SpecializationCreateRequest,
+    SpecializationDepartmentsUpdateRequest,
     SpecializationListResponse,
     SpecializationResponse,
     SpecializationSortField,
@@ -113,12 +116,26 @@ def deactivate_department(
     return service.set_department_active(context, department_id, False, correlation_id)
 
 
+@router.put("/departments/{department_id}/specializations", response_model=DepartmentResponse)
+def replace_department_specializations(
+    department_id: int,
+    payload: DepartmentSpecializationsUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalMasterDataService, Depends(get_master_data_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DepartmentResponse:
+    return service.replace_department_specializations(
+        context, department_id, payload.specialization_ids, correlation_id
+    )
+
+
 @router.get("/specializations", response_model=SpecializationListResponse)
 def list_specializations(
     context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
     service: Annotated[HospitalMasterDataService, Depends(get_master_data_service)],
     search: Annotated[str | None, Query(max_length=100)] = None,
     is_active: Annotated[bool | None, Query()] = None,
+    department_id: Annotated[int | None, Query(ge=1)] = None,
     sort_by: Annotated[SpecializationSortField, Query()] = "specialization_name",
     sort_dir: Annotated[SortDirection, Query()] = "asc",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -128,10 +145,35 @@ def list_specializations(
         context,
         search=search,
         is_active=is_active,
+        department_id=department_id,
         sort_by=sort_by,
         sort_dir=sort_dir,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.get("/specializations/catalog", response_model=GlobalSpecializationCatalogResponse)
+def list_global_specialization_catalogue(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalMasterDataService, Depends(get_master_data_service)],
+) -> GlobalSpecializationCatalogResponse:
+    return service.list_global_specialization_catalogue(context)
+
+
+@router.put(
+    "/specializations/{specialization_id}/departments",
+    response_model=SpecializationResponse,
+)
+def replace_specialization_departments(
+    specialization_id: int,
+    payload: SpecializationDepartmentsUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalMasterDataService, Depends(get_master_data_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> SpecializationResponse:
+    return service.replace_specialization_departments(
+        context, specialization_id, payload.department_ids, correlation_id
     )
 
 

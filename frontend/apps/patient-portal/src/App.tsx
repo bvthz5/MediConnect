@@ -2,7 +2,7 @@ import { InteractionStatus, type IPublicClientApplication } from "@azure/msal-br
 import { MsalProvider, useIsAuthenticated, useMsal } from "@azure/msal-react";
 import { TenantProvider } from "@mediconnect/ui";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { msalInstance } from "./auth/msalConfig";
 import { PatientOverviewPage } from "./features/overview/PatientOverviewPage";
@@ -27,7 +27,7 @@ function PatientTenantWrapper({ children }: { children: ReactNode }) {
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
   const isMsalBusy = inProgress !== InteractionStatus.None;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     registerPatientHospitalIdProvider?.(() => activeHospitalIdRef.current);
     registerPatientUnauthorizedHandler?.(() => {
       activeHospitalIdRef.current = null;

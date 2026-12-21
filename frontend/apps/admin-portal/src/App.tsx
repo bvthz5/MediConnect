@@ -105,6 +105,16 @@ const HospitalPatientsPage = lazy(() =>
     default: m.HospitalPatientsPage,
   })),
 );
+const HospitalWaitingListPage = lazy(() =>
+  import("./features/hospital/HospitalWaitingListPage").then((m) => ({
+    default: m.HospitalWaitingListPage,
+  })),
+);
+const HospitalProfilePage = lazy(() =>
+  import("./features/hospital/HospitalProfilePage").then((m) => ({
+    default: m.HospitalProfilePage,
+  })),
+);
 const HospitalReportsPage = lazy(() =>
   import("./features/hospital/HospitalReportsPage").then((m) => ({
     default: m.HospitalReportsPage,
@@ -270,7 +280,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   />
                 </Route>
 
-                {/* HospitalAdmin Operations Workspace (11 Sections) */}
+                {/* HospitalAdmin Operations Workspace (13 Sections) */}
                 <Route element={<HospitalAdminLayout />}>
                   <Route
                     path="/hospital/dashboard"
@@ -333,6 +343,22 @@ export function App({ msal = msalInstance }: AppProps) {
                     element={
                       <AdminRouteGuard requiredWorkspace="hospital">
                         <HospitalPatientsPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="/hospital/waiting-list"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalWaitingListPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="/hospital/profile"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalProfilePage />
                       </AdminRouteGuard>
                     }
                   />

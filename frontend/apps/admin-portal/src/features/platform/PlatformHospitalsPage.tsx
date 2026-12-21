@@ -18,6 +18,7 @@ import {
   TableSkeleton,
 } from "./components/PlatformPrimitives";
 import { useToast } from "./components/ToastProvider";
+import { PlatformNameChangeRequestsPanel } from "./components/PlatformNameChangeRequestsPanel";
 import {
   createPlatformHospital,
   extractPlatformError,
@@ -637,6 +638,8 @@ export function PlatformHospitalsPage() {
           });
         }}
       />
+
+      <PlatformNameChangeRequestsPanel />
     </div>
   );
 }

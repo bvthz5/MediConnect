@@ -295,6 +295,29 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "CorrelationID",
         "HospitalID",
     ],
+    "HospitalNameChangeRequest": [
+        "RequestID",
+        "HospitalID",
+        "RequestedByUserID",
+        "CurrentHospitalName",
+        "ProposedHospitalName",
+        "Reason",
+        "SupportingDocumentRef",
+        "RequestStatus",
+        "ReviewedByUserID",
+        "DecisionReason",
+        "ReviewedAt",
+        "CreatedAt",
+        "UpdatedAt",
+    ],
+    "DepartmentSpecialization": [
+        "DepartmentSpecializationID",
+        "HospitalID",
+        "DepartmentID",
+        "SpecializationID",
+        "IsActive",
+        "CreatedAt",
+    ],
 }
 
 EXPECTED_INDEXES = {
@@ -317,6 +340,11 @@ EXPECTED_INDEXES = {
     "IX_HospitalAdminInvitation_MembershipID",
     "IX_HospitalAdminInvitation_InvitedEmail",
     "IX_HospitalAdminInvitation_InvitedUserEntraOID",
+    "IX_HospitalNameChangeRequest_HospitalID",
+    "IX_HospitalNameChangeRequest_RequestStatus",
+    "UX_HospitalNameChangeRequest_ActivePerHospital",
+    "IX_DepartmentSpecialization_Hospital_Dept",
+    "IX_DepartmentSpecialization_Hospital_Spec",
 }
 
 EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
@@ -390,19 +418,25 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("HospitalAdminInvitation", "MembershipID", "HospitalMembership", "MembershipID"),
     ("HospitalAdminInvitation", "UserID", "UserAccount", "UserID"),
     ("HospitalAdminInvitation", "InvitedByUserID", "UserAccount", "UserID"),
+    ("HospitalNameChangeRequest", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalNameChangeRequest", "RequestedByUserID", "UserAccount", "UserID"),
+    ("HospitalNameChangeRequest", "ReviewedByUserID", "UserAccount", "UserID"),
+    ("DepartmentSpecialization", "HospitalID", "Hospital", "HospitalID"),
+    ("DepartmentSpecialization", "DepartmentID", "Department", "DepartmentID"),
+    ("DepartmentSpecialization", "SpecializationID", "Specialization", "SpecializationID"),
 }
 
 
 def test_registry_exports_all_33_models() -> None:
-    assert len(registry.__all__) == 33
+    assert len(registry.__all__) == 35
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
 def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 33
+    assert len(tables) == 35
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 246
+    assert total_columns == 265
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
@@ -423,7 +457,7 @@ def test_exact_70_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 70
+    assert len(actual_fks) == 76
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
@@ -440,8 +474,8 @@ def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
                 assert isinstance(constraint.name, str)
                 check_constraints.append(constraint.name)
 
-    assert len(unique_constraints) == 23
-    assert len(check_constraints) == 30
+    assert len(unique_constraints) == 24
+    assert len(check_constraints) == 31
 
 
 def test_exact_19_secondary_filtered_and_covering_indexes() -> None:
@@ -526,6 +560,8 @@ def test_no_orm_cascade_deletes_configured() -> None:
         registry.Department,
         registry.Specialization,
         registry.HospitalConfiguration,
+        registry.HospitalNameChangeRequest,
+        registry.DepartmentSpecialization,
         registry.HospitalAdminInvitation,
         registry.Doctor,
         registry.DoctorDepartment,
