@@ -35,6 +35,10 @@ from app.modules.appointment.models import Appointment, WaitingListEntry
 from app.modules.audit.models import AuditEvent
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
 from app.modules.hospital.context import HospitalContext
+from app.modules.hospital.invitation_selector import (
+    acquire_invitation_resend_slot,
+    select_current_hospital_admin_invitation,
+)
 from app.modules.hospital.models import (
     Department,
     DepartmentSpecialization,
@@ -1775,14 +1779,11 @@ class HospitalOperationsService:
         hid = context.hospital_id
         hosp = self._get_hospital(hid)
         membership, user, role = self._get_hospital_staff_row(hid, membership_id)
-        latest_inv = self._session.execute(
-            select(HospitalAdminInvitation)
-            .where(
-                HospitalAdminInvitation.hospital_id == hid,
-                HospitalAdminInvitation.membership_id == membership_id,
-            )
-            .order_by(HospitalAdminInvitation.invitation_id.desc())
-        ).scalar_one_or_none()
+        latest_inv = select_current_hospital_admin_invitation(
+            self._session,
+            membership_id=membership_id,
+            hospital_id=hid,
+        )
         if latest_inv is not None and latest_inv.invitation_status == "Revoked":
             raise DomainValidationError("Cannot resend a revoked invitation.")
         if not user.external_subject_id.startswith(PENDING_INVITE_PREFIX) and membership.is_active:
@@ -1792,18 +1793,33 @@ class HospitalOperationsService:
         now = datetime.now(UTC)
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
-        graph_res = self.invitation_provider.send_invitation(
-            GraphInvitationRequest(
-                invited_email=user.email or "",
-                display_name=user.display_name,
-                hospital_name=hosp.hospital_name,
-                hospital_code=hosp.hospital_code,
-                redirect_url=redirect_url,
-                from_name=settings.email_from_name,
-                expires_at=expires_at,
-                role_label=role.role_name,
+        invited_email = user.email or ""
+        display_name = user.display_name
+        hospital_name = hosp.hospital_name
+        hospital_code = hosp.hospital_code
+        role_name = role.role_name
+
+        self._session.rollback()
+        with acquire_invitation_resend_slot(membership_id):
+            graph_res = self.invitation_provider.send_invitation(
+                GraphInvitationRequest(
+                    invited_email=invited_email,
+                    display_name=display_name,
+                    hospital_name=hospital_name,
+                    hospital_code=hospital_code,
+                    redirect_url=redirect_url,
+                    from_name=settings.email_from_name,
+                    expires_at=expires_at,
+                    role_label=role_name,
+                )
             )
-        )
+            membership, user, role = self._get_hospital_staff_row(hid, membership_id)
+            latest_inv = select_current_hospital_admin_invitation(
+                self._session,
+                membership_id=membership_id,
+                hospital_id=hid,
+                lock_for_update=True,
+            )
         if graph_res.outcome in ("invitation_created", "already_redeemed"):
             inv_db_status = "Pending"
             deliv_status = "invitation_created"

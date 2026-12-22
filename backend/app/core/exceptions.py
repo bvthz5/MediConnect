@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.shared.constants.headers import CORRELATION_ID_HEADER
 
@@ -98,6 +99,21 @@ def _get_correlation_id(request: Request) -> str | None:
     return header_val if header_val else None
 
 
+def _build_cors_headers_for_error(request: Request) -> dict[str, str]:
+    """Attach validated CORS headers on unhandled 500 responses outside CORSMiddleware."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return {}
+    allowed_origins = get_settings().cors_origins
+    if origin in allowed_origins:
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin",
+        }
+    return {}
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Attach global exception handlers to normalize all API errors."""
 
@@ -170,4 +186,5 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=payload.model_dump(),
+            headers=_build_cors_headers_for_error(request),
         )

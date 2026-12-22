@@ -1,0 +1,354 @@
+"""Regression tests for HospitalAdmin invitation lookup, resend lifecycle, Graph errors & CORS."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import Settings, get_settings
+from app.integrations.email import GraphInvitationResult
+from app.main import create_app
+from app.modules.audit.models import AuditEvent
+from app.modules.hospital.invitation_selector import (
+    acquire_invitation_resend_slot,
+    select_current_hospital_admin_invitation,
+)
+from app.modules.hospital.models import HospitalAdminInvitation, HospitalMembership
+from app.modules.identity.models import UserAccount
+from tests.api.test_graph_email_and_invitations import (  # noqa: F401
+    FakeGraphProvider,
+    graph_world,
+)
+from tests.api.test_platform_admin import platform_world  # noqa: F401
+
+
+def test_invitation_selector_handles_multiple_historical_and_duplicate_active_rows(
+    graph_world: tuple[TestClient, sessionmaker[Session], FakeGraphProvider],  # noqa: F811
+) -> None:
+    """Reproduces Membership 2 crash (Revoked + Failed rows) and all selector edge cases."""
+    client, session_factory, fake_graph = graph_world
+    sa_headers = {"Authorization": "Bearer dev:superadmin:sup-001:mfa"}
+
+    # Create initial invitation, revoke it, then create a failed new invitation
+    inv_resp = client.post(
+        "/api/v1/platform/hospital-admins/invitations",
+        headers=sa_headers,
+        json={
+            "hospital_id": 1,
+            "full_name": "Multi History Admin",
+            "email": "multi.history@gmail.com",
+        },
+    )
+    assert inv_resp.status_code == 201
+    m_id = inv_resp.json()["membership"]["membership_id"]
+    u_id = inv_resp.json()["membership"]["user_id"]
+
+    assert (
+        client.post(
+            f"/api/v1/platform/hospital-admins/memberships/{m_id}/revoke",
+            headers=sa_headers,
+        ).status_code
+        == 200
+    )
+
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="permission_denied",
+        http_status=403,
+        error_code="Authorization_RequestDenied",
+        error_detail="Invitations were blocked due to suspicious activity.",
+    )
+    recreated = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/new-invitation",
+        headers=sa_headers,
+    )
+    assert recreated.status_code == 201
+    assert recreated.json()["invitation_status"] == "Failed"
+    assert recreated.json()["graph_http_status"] == 403
+    assert "suspicious" in (recreated.json()["membership"]["failure_guidance"] or "").lower()
+
+    # Now DB has 2 rows for m_id: #1 Revoked, #2 Failed. Resend must NOT raise MultipleResultsFound!
+    resend_ok = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert resend_ok.status_code == 200
+    assert resend_ok.json()["email_delivery_status"] == "invitation_created"
+    assert resend_ok.json()["membership"]["send_count"] == 1
+
+    # Verify historical Revoked row was preserved untouched and no duplicate membership was created
+    with session_factory() as db:
+        all_invs = list(
+            db.execute(
+                select(HospitalAdminInvitation)
+                .where(HospitalAdminInvitation.membership_id == m_id)
+                .order_by(HospitalAdminInvitation.invitation_id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        assert len(all_invs) == 2
+        assert all_invs[0].invitation_status == "Revoked"
+        assert all_invs[1].invitation_status == "Pending"
+
+        # When an extra unexpected Pending row exists, select newest active without deleting
+        extra_pending = HospitalAdminInvitation(
+            hospital_id=1,
+            membership_id=m_id,
+            user_id=u_id,
+            invited_email="multi.history@gmail.com",
+            display_name="Multi History Admin",
+            invitation_status="Pending",
+            delivery_status="invitation_created",
+            redirect_url="https://admin.mediconnect.local/login",
+            send_count=1,
+            expires_at=datetime.now(UTC) + timedelta(days=7),
+        )
+        db.add(extra_pending)
+        db.commit()
+        selected = select_current_hospital_admin_invitation(db, membership_id=m_id)
+        assert selected is not None
+        assert selected.invitation_id == extra_pending.invitation_id
+
+        # If an Accepted row exists, Accepted takes precedence
+        all_invs[0].invitation_status = "Accepted"
+        all_invs[0].redeemed_at = datetime.now(UTC)
+        db.commit()
+        redeemed = select_current_hospital_admin_invitation(db, membership_id=m_id)
+        assert redeemed is not None
+        assert redeemed.invitation_id == all_invs[0].invitation_id
+
+    # Resending an already-redeemed membership returns 409 Conflict
+    redeemed_resend = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert redeemed_resend.status_code == 409
+
+
+def test_resend_handles_graph_403_401_429_500_concurrency_and_auth_failures(
+    graph_world: tuple[TestClient, sessionmaker[Session], FakeGraphProvider],  # noqa: F811
+) -> None:
+    client, session_factory, fake_graph = graph_world
+    sa_headers = {"Authorization": "Bearer dev:superadmin:sup-001:mfa"}
+
+    # Missing membership -> 404
+    assert (
+        client.post(
+            "/api/v1/platform/hospital-admins/memberships/99999/resend-invitation",
+            headers=sa_headers,
+        ).status_code
+        == 404
+    )
+
+    # Non-SuperAdmin caller -> 403
+    assert (
+        client.post(
+            "/api/v1/platform/hospital-admins/memberships/1/resend-invitation",
+            headers={"Authorization": "Bearer dev:hospitaladmin:ha-001:mfa"},
+        ).status_code
+        == 403
+    )
+
+    inv_resp = client.post(
+        "/api/v1/platform/hospital-admins/invitations",
+        headers=sa_headers,
+        json={
+            "hospital_id": 1,
+            "full_name": "Graph Error Admin",
+            "email": "graph.errors@gmail.com",
+        },
+    )
+    assert inv_resp.status_code == 201
+    m_id = inv_resp.json()["membership"]["membership_id"]
+
+    # Backdate cooldown so we can test Graph failure branches
+    with session_factory() as db:
+        inv = select_current_hospital_admin_invitation(db, membership_id=m_id)
+        assert inv is not None
+        inv.last_sent_at = datetime.now(UTC) - timedelta(seconds=120)
+        db.commit()
+
+    # 1. Graph 403 (suspicious activity)
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="permission_denied",
+        http_status=403,
+        error_code="Authorization_RequestDenied",
+        error_detail="Invitations blocked due to suspicious activity.",
+    )
+    r403 = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert r403.status_code == 200
+    assert r403.json()["email_delivery_status"] == "delivery_failed"
+    assert r403.json()["graph_http_status"] == 403
+    assert r403.json()["membership"]["send_count"] == 1  # Not incremented on failure
+
+    # 2. Graph 401
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="permission_denied",
+        http_status=401,
+        error_code="InvalidAuthenticationToken",
+        error_detail="Access token validation failed.",
+    )
+    r401 = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert r401.status_code == 200
+    assert r401.json()["graph_http_status"] == 401
+
+    # 3. Graph 429 throttled
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="throttled",
+        http_status=429,
+        error_code="graph_http_429",
+        error_detail="Microsoft Graph throttled the request.",
+        retry_after_seconds=30,
+    )
+    r429 = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert r429.status_code == 200
+    assert r429.json()["graph_http_status"] == 429
+
+    # 4. Graph 503
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="delivery_failed",
+        http_status=503,
+        error_code="graph_http_503",
+        error_detail="Microsoft Graph temporarily unavailable.",
+    )
+    r503 = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert r503.status_code == 200
+    assert r503.json()["graph_http_status"] == 503
+
+    # 5. Concurrent in-flight resend rejected with 409 Conflict
+    with acquire_invitation_resend_slot(m_id):
+        r_conc = client.post(
+            f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+            headers=sa_headers,
+        )
+        assert r_conc.status_code == 409
+
+    # 6. Audit events recorded for failures
+    with session_factory() as db:
+        events = [
+            e.event_type
+            for e in db.execute(
+                select(AuditEvent).where(AuditEvent.entity_id == str(m_id))
+            )
+            .scalars()
+            .all()
+        ]
+        assert "HospitalAdminInvitationDeliveryFailed" in events
+
+        # 7. Expired invitation rejected by resend (422 -> directs to Create New Invitation)
+        inv = select_current_hospital_admin_invitation(db, membership_id=m_id)
+        assert inv is not None
+        inv.invitation_status = "Pending"
+        inv.expires_at = datetime.now(UTC) - timedelta(hours=1)
+        db.commit()
+
+    r_exp = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert r_exp.status_code == 422
+
+    # 8. Suspended account rejected -> 422
+    with session_factory() as db:
+        inv = select_current_hospital_admin_invitation(db, membership_id=m_id)
+        assert inv is not None
+        inv.expires_at = datetime.now(UTC) + timedelta(days=7)
+        m = db.execute(
+            select(HospitalMembership).where(HospitalMembership.membership_id == m_id)
+        ).scalar_one()
+        u = db.execute(select(UserAccount).where(UserAccount.user_id == m.user_id)).scalar_one()
+        u.account_status = "Suspended"
+        db.commit()
+
+    r_susp = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert r_susp.status_code == 422
+
+
+def test_cors_headers_on_preflight_success_4xx_and_unhandled_500(
+    graph_world: tuple[TestClient, sessionmaker[Session], FakeGraphProvider],  # noqa: F811
+) -> None:
+    client, _sf, _fg = graph_world
+    allowed_origin = "http://localhost:5175"
+    disallowed_origin = "https://evil.example.com"
+    sa_headers = {
+        "Authorization": "Bearer dev:superadmin:sup-001:mfa",
+        "Origin": allowed_origin,
+    }
+
+    # 1. OPTIONS preflight
+    opt = client.options(
+        "/api/v1/platform/hospital-admins/memberships/2/resend-invitation",
+        headers={
+            "Origin": allowed_origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Authorization,Content-Type",
+        },
+    )
+    assert opt.status_code == 200
+    assert opt.headers.get("access-control-allow-origin") == allowed_origin
+
+    # 2. 4xx response preserves CORS headers
+    r404 = client.post(
+        "/api/v1/platform/hospital-admins/memberships/99999/resend-invitation",
+        headers=sa_headers,
+    )
+    assert r404.status_code == 404
+    assert r404.headers.get("access-control-allow-origin") == allowed_origin
+
+    # 3. Disallowed origin never receives Access-Control-Allow-Origin
+    r_evil = client.post(
+        "/api/v1/platform/hospital-admins/memberships/99999/resend-invitation",
+        headers={
+            "Authorization": "Bearer dev:superadmin:sup-001:mfa",
+            "Origin": disallowed_origin,
+        },
+    )
+    assert r_evil.status_code == 403
+    assert r_evil.headers.get("access-control-allow-origin") is None
+
+    # 4. Unhandled 500 exception response STILL receives validated CORS headers
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        environment="local",
+        auth_mode="dev_mock",
+        dev_auth_allow_insecure_local=True,
+        db_auto_create=False,
+        db_auto_migrate=False,
+        db_auto_seed=False,
+        cors_origins=[allowed_origin],
+    )
+    get_settings.cache_clear()
+    app = create_app(settings)
+
+    @app.get("/api/v1/_test_boom")
+    def _boom() -> dict[str, str]:
+        raise RuntimeError("boom")
+
+    boom_client = TestClient(app, raise_server_exceptions=False)
+    r500 = boom_client.get("/api/v1/_test_boom", headers={"Origin": allowed_origin})
+    assert r500.status_code == 500
+    assert r500.headers.get("access-control-allow-origin") == allowed_origin
+    assert r500.headers.get("access-control-allow-credentials") == "true"
+
+    r500_evil = boom_client.get("/api/v1/_test_boom", headers={"Origin": disallowed_origin})
+    assert r500_evil.status_code == 500
+    assert r500_evil.headers.get("access-control-allow-origin") is None
+    get_settings.cache_clear()

@@ -43,6 +43,11 @@ from app.integrations.email import (
 from app.modules.appointment.models import Appointment
 from app.modules.audit.models import AuditEvent
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
+from app.modules.hospital.invitation_selector import (
+    acquire_invitation_resend_slot,
+    derive_invitation_record_status,
+    select_current_hospital_admin_invitation,
+)
 from app.modules.hospital.models import (
     Department,
     Hospital,
@@ -365,24 +370,7 @@ def _derive_invitation_record_status(
     invitation: HospitalAdminInvitation | None,
 ) -> InvitationRecordStatusValue | None:
     """Return the independent status of the latest invitation record (never AccountStatus)."""
-    if invitation is None:
-        return None
-    status_val = invitation.invitation_status
-    if (
-        status_val == "Pending"
-        and invitation.redeemed_at is None
-        and invitation.expires_at is not None
-    ):
-        exp = (
-            invitation.expires_at.replace(tzinfo=UTC)
-            if invitation.expires_at.tzinfo is None
-            else invitation.expires_at
-        )
-        if exp <= datetime.now(UTC):
-            return "Expired"
-    if status_val in ("Pending", "Accepted", "Expired", "Revoked", "Failed"):
-        return status_val  # type: ignore[return-value]
-    return "Pending"
+    return derive_invitation_record_status(invitation)
 
 
 def _derive_membership_status(
@@ -502,6 +490,12 @@ def _derive_failure_guidance(delivery_status: str, detail: str | None) -> str | 
             "qualified domain name (plain http:// and localhost are rejected). Update "
             "MEDICONNECT_INVITATION_REDIRECT_URL to an approved https:// URL, "
             "restart the backend, and click Resend Invitation."
+        )
+    if "suspicious" in lower or "blocked" in lower:
+        return (
+            "Microsoft Entra ID flagged or blocked this B2B guest invitation (e.g. suspicious "
+            "activity or tenant external collaboration policy). Review Microsoft Entra ID "
+            "Protection / External Collaboration logs and tenant risk policies before retrying."
         )
     if (
         "user.invite.all" in lower
@@ -2550,10 +2544,13 @@ class PlatformService:
         _require_super_admin(principal)
         user, roles = self.repository.get_user_with_roles(user_id)
         pending_admin_inv = self.repository.session.execute(
-            select(HospitalAdminInvitation.invitation_id).where(
+            select(HospitalAdminInvitation.invitation_id)
+            .where(
                 HospitalAdminInvitation.user_id == user_id,
                 HospitalAdminInvitation.invitation_status.in_(["Pending", "Failed", "Expired"]),
             )
+            .order_by(HospitalAdminInvitation.invitation_id.desc())
+            .limit(1)
         ).scalar_one_or_none()
         if pending_admin_inv is not None or (
             RoleName.HOSPITAL_ADMIN.value in roles
@@ -3017,11 +3014,10 @@ class PlatformService:
                     "Microsoft Entra identity at this hospital. Use Activate / Restore Membership "
                     "instead of creating a duplicate invitation."
                 )
-            latest_existing_inv = self.repository.session.execute(
-                select(HospitalAdminInvitation)
-                .where(HospitalAdminInvitation.membership_id == existing_membership.membership_id)
-                .order_by(HospitalAdminInvitation.invitation_id.desc())
-            ).scalar_one_or_none()
+            latest_existing_inv = select_current_hospital_admin_invitation(
+                self.repository.session,
+                membership_id=existing_membership.membership_id,
+            )
             latest_rec_status = _derive_invitation_record_status(latest_existing_inv)
             if latest_rec_status in ("Revoked", "Expired"):
                 # Case D2: Preserve revoked/expired invitation history & append a new invitation
@@ -3239,17 +3235,34 @@ class PlatformService:
         if row is None:
             raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
         membership, hospital, user, _role = row
-        latest_inv = self.repository.session.execute(
-            select(HospitalAdminInvitation)
-            .where(HospitalAdminInvitation.membership_id == membership_id)
-            .order_by(HospitalAdminInvitation.invitation_id.desc())
-        ).scalar_one_or_none()
-        if latest_inv is not None and latest_inv.invitation_status == "Revoked":
+        latest_inv = select_current_hospital_admin_invitation(
+            self.repository.session,
+            membership_id=membership_id,
+        )
+        latest_status = _derive_invitation_record_status(latest_inv)
+        if latest_status == "Accepted" or (
+            latest_inv is not None and latest_inv.redeemed_at is not None
+        ):
+            raise ConflictError("This HospitalAdmin invitation has already been redeemed.")
+        if latest_status == "Revoked":
             raise DomainValidationError(
                 "Cannot resend a revoked invitation. Create a new invitation instead."
             )
+        if latest_status == "Expired":
+            raise DomainValidationError(
+                "This invitation has expired. Use Create New Invitation to issue a fresh "
+                "invitation while preserving history."
+            )
         if not user.external_subject_id.startswith(PENDING_INVITE_PREFIX) and membership.is_active:
             raise ConflictError("This HospitalAdmin membership is already active.")
+        if user.account_status in (
+            AccountStatus.SUSPENDED.value,
+            AccountStatus.DISABLED.value,
+            AccountStatus.DEPROVISIONED.value,
+        ):
+            raise DomainValidationError(
+                f"Cannot resend invitation while account status is '{user.account_status}'."
+            )
 
         settings = get_settings()
         now = datetime.now(UTC)
@@ -3279,127 +3292,159 @@ class PlatformService:
                         "duplicate Microsoft Entra invitation emails."
                     )
 
+        invited_email = user.email or ""
+        display_name = user.display_name
+        hospital_name = hospital.hospital_name
+        hospital_code = hospital.hospital_code
+        hospital_id = hospital.hospital_id
+        user_id = user.user_id
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
-        graph_res = self.invitation_provider.send_invitation(
-            GraphInvitationRequest(
-                invited_email=user.email or "",
-                display_name=user.display_name,
-                hospital_name=hospital.hospital_name,
-                hospital_code=hospital.hospital_code,
-                redirect_url=redirect_url,
-                from_name=settings.email_from_name,
-                expires_at=expires_at,
+
+        # Release any read transaction before calling external Microsoft Graph API
+        self.repository.session.rollback()
+
+        with acquire_invitation_resend_slot(membership_id):
+            graph_res = self.invitation_provider.send_invitation(
+                GraphInvitationRequest(
+                    invited_email=invited_email,
+                    display_name=display_name,
+                    hospital_name=hospital_name,
+                    hospital_code=hospital_code,
+                    redirect_url=redirect_url,
+                    from_name=settings.email_from_name,
+                    expires_at=expires_at,
+                )
             )
-        )
-        if graph_res.outcome == "already_redeemed":
-            inv_db_status = "Pending"
-            deliv_status = "invitation_redeemed"
-            delivery_note = (
-                "Microsoft Entra guest invitation is already redeemed. Waiting for the invitee "
-                "to sign in to MediConnect with MFA to activate HospitalAdmin membership."
+            # Re-fetch locked state in a short write transaction
+            row = self.repository.session.execute(
+                select(HospitalMembership, Hospital, UserAccount, Role)
+                .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+                .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+                .join(Role, Role.role_id == HospitalMembership.role_id)
+                .where(
+                    HospitalMembership.membership_id == membership_id,
+                    Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                )
+            ).one_or_none()
+            if row is None:
+                raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
+            membership, hospital, user, _role = row
+            latest_inv = select_current_hospital_admin_invitation(
+                self.repository.session,
+                membership_id=membership_id,
+                lock_for_update=True,
             )
-        elif graph_res.outcome == "invitation_created":
-            inv_db_status = "Pending"
-            deliv_status = "invitation_created"
-            if graph_res.delivery_mode == "branded_html_email":
+
+            if graph_res.outcome == "already_redeemed":
+                inv_db_status = "Pending"
+                deliv_status = "invitation_redeemed"
                 delivery_note = (
-                    "Branded HTML invitation email resubmitted alongside Microsoft Graph B2B "
-                    "redemption link (provider acceptance does not guarantee recipient inbox "
-                    "delivery)."
+                    "Microsoft Entra guest invitation is already redeemed. Waiting for the "
+                    "invitee to sign in to MediConnect with MFA to activate HospitalAdmin "
+                    "membership."
+                )
+            elif graph_res.outcome == "invitation_created":
+                inv_db_status = "Pending"
+                deliv_status = "invitation_created"
+                if graph_res.delivery_mode == "branded_html_email":
+                    delivery_note = (
+                        "Branded HTML invitation email resubmitted alongside Microsoft Graph B2B "
+                        "redemption link (provider acceptance does not guarantee recipient inbox "
+                        "delivery)."
+                    )
+                else:
+                    delivery_note = (
+                        "Microsoft Graph B2B invitation resubmitted (native Microsoft invitation "
+                        "email with MediConnect plain-text message; Graph acceptance does not "
+                        "guarantee recipient inbox delivery)."
+                    )
+            elif graph_res.outcome == "not_configured":
+                inv_db_status = "Pending"
+                deliv_status = "not_configured"
+                delivery_note = (
+                    "Invitation resend audited locally only. Microsoft Graph email delivery is "
+                    "not configured in this environment."
                 )
             else:
-                delivery_note = (
-                    "Microsoft Graph B2B invitation resubmitted (native Microsoft invitation "
-                    "email with MediConnect plain-text message; Graph acceptance does not "
-                    "guarantee recipient inbox delivery)."
+                has_bound_graph_invite = bool(
+                    (
+                        latest_inv is not None
+                        and latest_inv.invited_user_entra_oid
+                        and latest_inv.graph_invitation_id
+                    )
+                    or (graph_res.invited_user_oid and graph_res.graph_invitation_id)
                 )
-        elif graph_res.outcome == "not_configured":
-            inv_db_status = "Pending"
-            deliv_status = "not_configured"
-            delivery_note = (
-                "Invitation resend audited locally only. Microsoft Graph email delivery is not "
-                "configured in this environment."
-            )
-        else:
-            has_bound_graph_invite = bool(
-                (
-                    latest_inv is not None
-                    and latest_inv.invited_user_entra_oid
-                    and latest_inv.graph_invitation_id
+                inv_db_status = "Pending" if has_bound_graph_invite else "Failed"
+                deliv_status = "delivery_failed"
+                delivery_note = graph_res.error_detail or "Microsoft Graph resend failed."
+
+            sent_ok = deliv_status in ("invitation_created", "invitation_redeemed")
+            if latest_inv is None:
+                latest_inv = HospitalAdminInvitation(
+                    hospital_id=hospital_id,
+                    membership_id=membership.membership_id,
+                    user_id=user_id,
+                    invited_email=invited_email,
+                    display_name=display_name,
+                    invitation_status=inv_db_status,
+                    delivery_status=deliv_status,
+                    delivery_detail=(graph_res.error_detail or delivery_note)[:500],
+                    graph_invitation_id=graph_res.graph_invitation_id,
+                    invited_user_entra_oid=graph_res.invited_user_oid,
+                    redirect_url=redirect_url,
+                    send_count=1 if sent_ok else 0,
+                    last_sent_at=now if sent_ok else None,
+                    expires_at=expires_at,
+                    invited_by_user_id=principal.user_id,
                 )
-                or (graph_res.invited_user_oid and graph_res.graph_invitation_id)
-            )
-            inv_db_status = "Pending" if has_bound_graph_invite else "Failed"
-            deliv_status = "delivery_failed"
-            delivery_note = graph_res.error_detail or "Microsoft Graph resend failed."
+                self.repository.session.add(latest_inv)
+            else:
+                latest_inv.invitation_status = inv_db_status
+                latest_inv.delivery_status = deliv_status
+                latest_inv.delivery_detail = (graph_res.error_detail or delivery_note)[:500]
+                latest_inv.redirect_url = redirect_url
+                if graph_res.graph_invitation_id:
+                    latest_inv.graph_invitation_id = graph_res.graph_invitation_id
+                if graph_res.invited_user_oid:
+                    latest_inv.invited_user_entra_oid = graph_res.invited_user_oid
+                if sent_ok:
+                    latest_inv.send_count = int(latest_inv.send_count or 0) + 1
+                    latest_inv.last_sent_at = now
+                latest_inv.expires_at = expires_at
+                latest_inv.updated_at = now
 
-        sent_ok = deliv_status in ("invitation_created", "invitation_redeemed")
-        if latest_inv is None:
-            latest_inv = HospitalAdminInvitation(
-                hospital_id=hospital.hospital_id,
-                membership_id=membership.membership_id,
-                user_id=user.user_id,
-                invited_email=user.email or "",
-                display_name=user.display_name,
-                invitation_status=inv_db_status,
-                delivery_status=deliv_status,
-                delivery_detail=(graph_res.error_detail or delivery_note)[:500],
-                graph_invitation_id=graph_res.graph_invitation_id,
-                invited_user_entra_oid=graph_res.invited_user_oid,
-                redirect_url=redirect_url,
-                send_count=1 if sent_ok else 0,
-                last_sent_at=now if sent_ok else None,
-                expires_at=expires_at,
-                invited_by_user_id=principal.user_id,
+            http_suffix = (
+                f", graph_http={graph_res.http_status}"
+                if graph_res.http_status is not None
+                else ""
             )
-            self.repository.session.add(latest_inv)
-        else:
-            latest_inv.invitation_status = inv_db_status
-            latest_inv.delivery_status = deliv_status
-            latest_inv.delivery_detail = (graph_res.error_detail or delivery_note)[:500]
-            latest_inv.redirect_url = redirect_url
-            if graph_res.graph_invitation_id:
-                latest_inv.graph_invitation_id = graph_res.graph_invitation_id
-            if graph_res.invited_user_oid:
-                latest_inv.invited_user_entra_oid = graph_res.invited_user_oid
-            if sent_ok:
-                latest_inv.send_count = int(latest_inv.send_count or 0) + 1
-                latest_inv.last_sent_at = now
-            latest_inv.expires_at = expires_at
-            latest_inv.updated_at = now
-
-        http_suffix = (
-            f", graph_http={graph_res.http_status}"
-            if graph_res.http_status is not None
-            else ""
-        )
-        self.repository.add_audit(
-            actor_user_id=principal.user_id,
-            event_type=(
-                "HospitalAdminInvitationDeliveryFailed"
-                if inv_db_status == "Failed"
-                else "HospitalAdminInvitationResent"
-            ),
-            entity_name="HospitalMembership",
-            entity_id=str(membership_id),
-            summary=(
-                f"Resent invitation for '{user.email}' at '{hospital.hospital_code}' "
-                f"(delivery={deliv_status}{http_suffix})."
-            ),
-            correlation_id=correlation_id,
-            hospital_id=hospital.hospital_id,
-        )
-        self.repository.commit()
-        item = _build_admin_membership_item(membership, hospital, user, latest_inv)
-        return PlatformHospitalAdminInviteResponse(
-            membership=item,
-            invitation_status=item.invitation_status,
-            lifecycle_stage=item.lifecycle_stage,
-            email_delivery_status=item.delivery_status,
-            email_delivery_note=delivery_note,
-            graph_http_status=graph_res.http_status,
-        )
+            self.repository.add_audit(
+                actor_user_id=principal.user_id,
+                event_type=(
+                    "HospitalAdminInvitationDeliveryFailed"
+                    if deliv_status == "delivery_failed"
+                    else "HospitalAdminInvitationResent"
+                ),
+                entity_name="HospitalMembership",
+                entity_id=str(membership_id),
+                summary=(
+                    f"Resent invitation for '{invited_email}' at '{hospital_code}' "
+                    f"(delivery={deliv_status}{http_suffix})."
+                ),
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
+            )
+            self.repository.commit()
+            item = _build_admin_membership_item(membership, hospital, user, latest_inv)
+            return PlatformHospitalAdminInviteResponse(
+                membership=item,
+                invitation_status=item.invitation_status,
+                lifecycle_stage=item.lifecycle_stage,
+                email_delivery_status=item.delivery_status,
+                email_delivery_note=delivery_note,
+                graph_http_status=graph_res.http_status,
+            )
 
     def create_new_hospital_admin_invitation(
         self,
@@ -3435,11 +3480,10 @@ class PlatformService:
             raise DomainValidationError(
                 f"Cannot create a new invitation while account status is '{user.account_status}'."
             )
-        latest_inv = self.repository.session.execute(
-            select(HospitalAdminInvitation)
-            .where(HospitalAdminInvitation.membership_id == membership_id)
-            .order_by(HospitalAdminInvitation.invitation_id.desc())
-        ).scalar_one_or_none()
+        latest_inv = select_current_hospital_admin_invitation(
+            self.repository.session,
+            membership_id=membership_id,
+        )
         latest_status = _derive_invitation_record_status(latest_inv)
         if latest_status not in ("Revoked", "Expired"):
             raise DomainValidationError(
@@ -3602,11 +3646,10 @@ class PlatformService:
         )
         self.repository.commit()
         self.repository.session.refresh(membership)
-        latest_inv = self.repository.session.execute(
-            select(HospitalAdminInvitation)
-            .where(HospitalAdminInvitation.membership_id == membership_id)
-            .order_by(HospitalAdminInvitation.invitation_id.desc())
-        ).scalar_one_or_none()
+        latest_inv = select_current_hospital_admin_invitation(
+            self.repository.session,
+            membership_id=membership_id,
+        )
         return _build_admin_membership_item(membership, hospital, user, latest_inv)
 
     def revoke_hospital_admin_membership(
@@ -3627,11 +3670,10 @@ class PlatformService:
             raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
         membership, hospital, user = row
         now = datetime.now(UTC)
-        latest_inv = self.repository.session.execute(
-            select(HospitalAdminInvitation)
-            .where(HospitalAdminInvitation.membership_id == membership_id)
-            .order_by(HospitalAdminInvitation.invitation_id.desc())
-        ).scalar_one_or_none()
+        latest_inv = select_current_hospital_admin_invitation(
+            self.repository.session,
+            membership_id=membership_id,
+        )
 
         if latest_inv is not None:
             if latest_inv.invitation_status == "Accepted" or latest_inv.redeemed_at is not None:

@@ -505,10 +505,12 @@ export function PlatformPeopleAccessPage() {
       await invalidatePeople(res.membership.user_id);
       const failed = res.email_delivery_status === "delivery_failed";
       const notConfigured = res.email_delivery_status === "not_configured";
+      const httpTag =
+        failed && res.graph_http_status ? ` (HTTP ${res.graph_http_status})` : "";
       pushToast({
         tone: failed ? "error" : notConfigured ? "warning" : "success",
         title: failed
-          ? "Invitation submission failed"
+          ? `Invitation submission failed${httpTag}`
           : notConfigured
             ? "Microsoft Graph not configured"
             : "Invitation resubmitted to Microsoft Entra",
@@ -1148,7 +1150,10 @@ export function PlatformPeopleAccessPage() {
                                     onClick={() => resendMutation.mutate(m.membership_id)}
                                     className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45"
                                   >
-                                    Resend
+                                    {resendMutation.isPending &&
+                                    resendMutation.variables === m.membership_id
+                                      ? "Submitting..."
+                                      : "Resend"}
                                   </button>
                                   <button
                                     type="button"
