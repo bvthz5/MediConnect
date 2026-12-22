@@ -10,6 +10,7 @@
     "dev:patient": "pnpm --filter @mediconnect/patient-portal dev",
     "dev:doctor": "pnpm --filter @mediconnect/doctor-portal dev",
     "dev:admin": "pnpm --filter @mediconnect/admin-portal dev",
+    "dev:cloud": "powershell -ExecutionPolicy Bypass -File ../scripts/dev-cloud.ps1 -StartPortals",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r lint",

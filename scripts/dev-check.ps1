@@ -37,7 +37,7 @@ try {
 
     Invoke-Step 'Backend Pytest Suite' {
         Push-Location 'backend'
-        try { uv run pytest } finally { Pop-Location }
+        try { uv run pytest -m "not integration" } finally { Pop-Location }
     }
 
     Invoke-Step 'Azure Functions Worker Tests' {

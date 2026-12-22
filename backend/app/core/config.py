@@ -1,12 +1,18 @@
 """Application configuration loaded via pydantic-settings.
 
-Enforces strict safety invariants:
-- No hardcoded secrets in source code.
+Enforces strict cloud-only Azure SQL & security invariants:
+- Microsoft Azure SQL Database (`DATABASE_PROVIDER=azure_sql`) is the ONLY supported database.
+- `DATABASE_URL` is the single explicit database configuration (zero local SQL Server / SQLite
+  / Docker fallbacks).
+- No hardcoded secrets in source code; credential-bearing URLs are never included in repr/logs.
 - Development auth bypass cannot be enabled outside local/development environments.
 - Production and staging environments require Entra-only database auth and Entra JWT validation.
 """
 
+from __future__ import annotations
+
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import quote_plus
@@ -14,12 +20,14 @@ from uuid import UUID
 
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine.url import make_url
 
 from app.core.redirect_validation import validate_invitation_redirect_url
 
 EnvironmentName = Literal["local", "development", "test", "staging", "production"]
-DatabaseAuthMode = Literal["entra_managed_identity", "entra_default", "sql_password"]
-DatabaseBootstrapAuthMode = Literal["windows_integrated", "sql_password"]
+DatabaseProviderName = Literal["azure_sql"]
+DatabaseAuthMode = Literal["entra", "entra_managed_identity", "entra_default", "sql_password"]
+ResolvedDatabaseAuthMode = Literal["entra_managed_identity", "entra_default", "sql_password"]
 AuthMode = Literal["entra", "dev_mock"]
 EmailProviderName = Literal["none", "microsoft_graph", "azure_communication_services"]
 EmailHtmlTransport = Literal["auto", "acs", "graph_mail"]
@@ -27,6 +35,250 @@ GraphAuthMode = Literal["managed_identity", "certificate", "client_secret"]
 TokenRevocationBackend = Literal["auto", "memory", "database", "redis"]
 
 _SAFE_DB_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_AZURE_SQL_HOST_SUFFIXES: tuple[str, ...] = (
+    ".database.windows.net",
+    ".database.usgovcloudapi.net",
+    ".database.chinacloudapi.cn",
+    ".database.cloudapi.de",
+)
+_DISALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset(
+    {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",  # noqa: S104
+        "mssql",
+        "(local)",
+        ".",
+        "localdb",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AzureSqlTarget:
+    """Validated Azure SQL connection target parsed from DATABASE_URL."""
+
+    host: str
+    port: int
+    database: str
+    driver: str
+    username: str | None = None
+    password: str | None = None
+    connect_timeout: int | None = None
+    column_encryption: bool = False
+
+    @property
+    def has_sql_credentials(self) -> bool:
+        return bool(self.username or self.password)
+
+    def redacted_summary(self) -> str:
+        """Return a credential-free Azure SQL target description safe for logs."""
+        return f"azure_sql://{self.host}:{self.port}/{self.database}"
+
+
+def _unescape_odbc_value(raw: str) -> str:
+    val = raw.strip()
+    if len(val) >= 2 and val.startswith("{") and val.endswith("}"):
+        val = val[1:-1].replace("}}", "}")
+    return val
+
+
+def _parse_odbc_pairs(odbc_str: str) -> dict[str, str]:
+    pairs: dict[str, str] = {}
+    i = 0
+    n = len(odbc_str)
+    while i < n:
+        while i < n and odbc_str[i] in "; \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        eq = odbc_str.find("=", i)
+        if eq == -1:
+            break
+        key = odbc_str[i:eq].strip().lower()
+        i = eq + 1
+        if i < n and odbc_str[i] == "{":
+            # Parse brace-quoted ODBC value where `}}` escapes a literal `}`
+            j = i + 1
+            while j < n:
+                if odbc_str[j] == "}":
+                    if j + 1 < n and odbc_str[j + 1] == "}":
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            raw_val = odbc_str[i:j]
+            i = j
+            if i < n and odbc_str[i] == ";":
+                i += 1
+        else:
+            semi = odbc_str.find(";", i)
+            if semi == -1:
+                raw_val = odbc_str[i:]
+                i = n
+            else:
+                raw_val = odbc_str[i:semi]
+                i = semi + 1
+        pairs[key] = _unescape_odbc_value(raw_val)
+    return pairs
+
+
+def _validate_azure_sql_host(host: str) -> str:
+    cleaned = host.strip().lower()
+    if not cleaned:
+        raise ValueError("Azure SQL DATABASE_URL must include a server hostname.")
+    if cleaned in _DISALLOWED_LOCAL_HOSTS or cleaned.startswith("(localdb)") or "\\" in cleaned:
+        raise ValueError(
+            "Local SQL Server, Docker SQL Server, and loopback database hosts are not supported. "
+            "Configure DATABASE_URL for Microsoft Azure SQL (*.database.windows.net)."
+        )
+    if not any(cleaned.endswith(suffix) for suffix in _AZURE_SQL_HOST_SUFFIXES):
+        raise ValueError(
+            "DATABASE_URL host must be a Microsoft Azure SQL logical server "
+            "(*.database.windows.net). Local or non-Azure database hosts are prohibited."
+        )
+    # Must have a non-empty server label before the Azure SQL suffix
+    for suffix in _AZURE_SQL_HOST_SUFFIXES:
+        if cleaned.endswith(suffix):
+            prefix = cleaned[: -len(suffix)]
+            if not prefix or "." in prefix:
+                raise ValueError("DATABASE_URL Azure SQL server hostname is malformed.")
+            break
+    return cleaned
+
+
+def _validate_tls_params(*, encrypt_raw: str | None, tsc_raw: str | None) -> None:
+    if encrypt_raw is not None:
+        enc = encrypt_raw.strip().lower()
+        if enc in ("no", "false", "0", "optional"):
+            raise ValueError(
+                "Azure SQL requires encrypted TLS connections; Encrypt=no/optional is prohibited."
+            )
+    if tsc_raw is not None:
+        tsc = tsc_raw.strip().lower()
+        if tsc in ("yes", "true", "1"):
+            raise ValueError(
+                "Azure SQL requires verified TLS certificates; "
+                "TrustServerCertificate=yes is prohibited."
+            )
+
+
+def parse_azure_sql_url(
+    raw_url: str,
+    *,
+    default_driver: str = "ODBC Driver 18 for SQL Server",
+    field_name: str = "DATABASE_URL",
+) -> AzureSqlTarget:
+    """Parse and strictly validate a Microsoft Azure SQL SQLAlchemy URL."""
+    stripped = raw_url.strip()
+    if not stripped:
+        raise ValueError(
+            f"{field_name} is required and must point to Microsoft Azure SQL "
+            "(*.database.windows.net). Local SQL Server and SQLite fallbacks are not supported."
+        )
+
+    lowered = stripped.lower()
+    if lowered.startswith("sqlite"):
+        raise ValueError(
+            f"{field_name} cannot use SQLite. Microsoft Azure SQL Database is the only "
+            "supported database."
+        )
+    if not lowered.startswith("mssql+pyodbc://"):
+        raise ValueError(
+            f"{field_name} must use the 'mssql+pyodbc://' SQLAlchemy driver scheme for "
+            "Microsoft Azure SQL."
+        )
+
+    try:
+        parsed = make_url(stripped)
+    except Exception as exc:
+        raise ValueError(f"{field_name} is not a valid SQLAlchemy URL.") from exc
+
+    query_lower = {
+        k.lower(): (v[0] if isinstance(v, (list, tuple)) else str(v))
+        for k, v in parsed.query.items()
+    }
+
+    if "odbc_connect" in query_lower:
+        odbc_raw = query_lower["odbc_connect"]
+        pairs = _parse_odbc_pairs(odbc_raw)
+        server_val = pairs.get("server") or pairs.get("addr") or pairs.get("address") or ""
+        if server_val.lower().startswith("tcp:"):
+            server_val = server_val[4:]
+        if "," in server_val:
+            host_part, port_part = server_val.rsplit(",", 1)
+            try:
+                port = int(port_part.strip())
+            except ValueError as exc:
+                raise ValueError(f"{field_name} contains an invalid port number.") from exc
+        else:
+            host_part = server_val
+            port = 1433
+        host = _validate_azure_sql_host(host_part)
+        database = (pairs.get("database") or pairs.get("initial catalog") or "").strip()
+        driver = (pairs.get("driver") or default_driver).strip()
+        username = pairs.get("uid") or pairs.get("user id") or None
+        password = pairs.get("pwd") or pairs.get("password") or None
+        _validate_tls_params(
+            encrypt_raw=pairs.get("encrypt"),
+            tsc_raw=pairs.get("trustservercertificate"),
+        )
+        timeout_raw = pairs.get("connection timeout") or pairs.get("connect timeout")
+        connect_timeout: int | None = None
+        if timeout_raw is not None:
+            try:
+                connect_timeout = int(timeout_raw)
+            except ValueError as exc:
+                raise ValueError(f"{field_name} contains an invalid Connection Timeout.") from exc
+        col_enc = (pairs.get("columnencryption") or "").strip().lower() == "enabled"
+    else:
+        host = _validate_azure_sql_host(parsed.host or "")
+        port = int(parsed.port) if parsed.port is not None else 1433
+        database = (parsed.database or "").strip()
+        driver = (query_lower.get("driver") or default_driver).strip()
+        username = parsed.username or None
+        password = parsed.password or None
+        _validate_tls_params(
+            encrypt_raw=query_lower.get("encrypt"),
+            tsc_raw=query_lower.get("trustservercertificate"),
+        )
+        timeout_raw = (
+            query_lower.get("connection timeout")
+            or query_lower.get("connect timeout")
+            or query_lower.get("timeout")
+        )
+        connect_timeout = None
+        if timeout_raw is not None:
+            try:
+                connect_timeout = int(timeout_raw)
+            except ValueError as exc:
+                raise ValueError(f"{field_name} contains an invalid Connection Timeout.") from exc
+        col_enc = (query_lower.get("columnencryption") or "").strip().lower() == "enabled"
+
+    if port < 1 or port > 65535:
+        raise ValueError(f"{field_name} port must be between 1 and 65535.")
+
+    if not database or not _SAFE_DB_IDENTIFIER_RE.match(database):
+        raise ValueError(
+            f"{field_name} must specify a valid Azure SQL database name "
+            "(alphanumeric/underscore, starting with a letter or underscore)."
+        )
+
+    if not driver:
+        raise ValueError(f"{field_name} must specify a valid SQL Server ODBC driver.")
+
+    return AzureSqlTarget(
+        host=host,
+        port=port,
+        database=database,
+        driver=driver,
+        username=username,
+        password=password,
+        connect_timeout=connect_timeout,
+        column_encryption=col_enc,
+    )
 
 
 class Settings(BaseSettings):
@@ -60,27 +312,25 @@ class Settings(BaseSettings):
         ]
     )
 
-    # Database — Microsoft Azure SQL / SQL Server (ODBC Driver 18 + pyodbc)
-    db_auth_mode: DatabaseAuthMode = "sql_password"
+    # Cloud-Only Database — Microsoft Azure SQL Database (ODBC Driver 18 + pyodbc)
+    database_provider: DatabaseProviderName = "azure_sql"
+    database_url: str = Field(default="", repr=False)
+    database_migration_url: str | None = Field(default=None, repr=False)
+    db_auth_mode: DatabaseAuthMode = "entra"
     db_driver: str = "ODBC Driver 18 for SQL Server"
-    db_host: str = "localhost"
-    db_port: int = 1433
-    db_name: str = "MediConnectDev"
-    db_user: str | None = None
-    db_password: str | None = Field(default=None, repr=False)
-    db_migration_user: str | None = None
-    db_migration_password: str | None = Field(default=None, repr=False)
     db_encrypt: bool = True
     db_trust_server_certificate: bool = False
     db_always_encrypted: bool = False
     db_rls_enabled: bool = False
-    db_pool_size: int = 5
-    db_max_overflow: int = 10
-    db_pool_timeout: int = 30
-    db_pool_recycle: int = 1800
-    db_connect_timeout: int = 15
+    db_pool_size: int = Field(default=10, ge=1, le=200)
+    db_max_overflow: int = Field(default=20, ge=0, le=200)
+    db_pool_timeout: int = Field(default=30, ge=1, le=300)
+    db_pool_recycle: int = Field(default=1800, ge=60, le=86400)
+    db_pool_pre_ping: bool = True
+    db_connect_timeout: int = Field(default=30, ge=5, le=120)
+    db_query_timeout: int = Field(default=30, ge=5, le=300)
 
-    # Automatic local database provisioning & initialization (disabled in staging/production)
+    # Startup initialization guards (automatic local DB creation is permanently disabled)
     db_auto_create: bool = Field(
         default=False,
         validation_alias=AliasChoices("DB_AUTO_CREATE", "DATABASE_AUTO_CREATE"),
@@ -93,12 +343,6 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("DB_AUTO_SEED", "DATABASE_AUTO_SEED"),
     )
-    db_bootstrap_auth_mode: DatabaseBootstrapAuthMode | None = None
-    db_bootstrap_user: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("DB_BOOTSTRAP_USER", "DB_BOOTSTRAP_USERNAME"),
-    )
-    db_bootstrap_password: str | None = Field(default=None, repr=False)
     db_init_max_retries: int = Field(default=3, ge=1, le=10)
     db_init_retry_delay_seconds: float = Field(default=1.0, ge=0.0, le=30.0)
 
@@ -177,8 +421,8 @@ class Settings(BaseSettings):
     acs_email_connection_string: str | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
-    def validate_security_invariants(self) -> "Settings":
-        """Prevent unsafe development settings from ever activating in non-local environments."""
+    def validate_security_invariants(self) -> Settings:
+        """Prevent unsafe settings or non-Azure SQL fallbacks from ever activating."""
         is_local = self.environment in ("local", "development")
 
         if self.auth_mode == "dev_mock" and (
@@ -195,19 +439,68 @@ class Settings(BaseSettings):
             except ValueError as exc:
                 raise ValueError("AZURE_CLIENT_ID must be a valid UUID.") from exc
 
-        if not _SAFE_DB_IDENTIFIER_RE.match(self.db_name):
+        if self.db_auto_create:
             raise ValueError(
-                "DB_NAME must start with a letter or underscore and contain only "
-                "alphanumeric characters and underscores (max 128 chars)."
+                "DB_AUTO_CREATE is not supported in cloud-only Azure SQL architecture. "
+                "Provision Azure SQL Database via Azure CLI or Bicep."
             )
 
-        if self.db_port < 1 or self.db_port > 65535:
-            raise ValueError("DB_PORT must be between 1 and 65535.")
+        if not self.db_encrypt:
+            raise ValueError("DB_ENCRYPT must be true for Microsoft Azure SQL Database.")
+
+        if self.db_trust_server_certificate:
+            raise ValueError(
+                "DB_TRUST_SERVER_CERTIFICATE must be false for Microsoft Azure SQL Database."
+            )
+
+        if self.database_url.strip():
+            runtime_target = parse_azure_sql_url(
+                self.database_url,
+                default_driver=self.db_driver,
+                field_name="DATABASE_URL",
+            )
+            if self.db_auth_mode == "sql_password":
+                if not runtime_target.username or not runtime_target.password:
+                    raise ValueError(
+                        "DATABASE_URL must include SQL credentials when DB_AUTH_MODE=sql_password."
+                    )
+            elif runtime_target.has_sql_credentials:
+                raise ValueError(
+                    "DATABASE_URL must not contain SQL username/password when using Entra "
+                    "authentication (DB_AUTH_MODE=entra/entra_default/entra_managed_identity)."
+                )
+
+        if self.database_migration_url and self.database_migration_url.strip():
+            mig_target = parse_azure_sql_url(
+                self.database_migration_url,
+                default_driver=self.db_driver,
+                field_name="DATABASE_MIGRATION_URL",
+            )
+            if self.environment in ("staging", "production") and mig_target.has_sql_credentials:
+                raise ValueError(
+                    "DATABASE_MIGRATION_URL cannot use SQL credentials in staging/production; "
+                    "use Entra authentication."
+                )
+            if self.database_url.strip():
+                runtime_target_check = parse_azure_sql_url(
+                    self.database_url,
+                    default_driver=self.db_driver,
+                    field_name="DATABASE_URL",
+                )
+                if (
+                    mig_target.host != runtime_target_check.host
+                    or mig_target.database.casefold() != runtime_target_check.database.casefold()
+                ):
+                    raise ValueError(
+                        "DATABASE_MIGRATION_URL and DATABASE_URL must target the same "
+                        "Azure SQL logical server and database."
+                    )
 
         if self.environment in ("staging", "production"):
-            if self.db_auto_create:
+            if not self.database_url.strip():
                 raise ValueError(
-                    "DB_AUTO_CREATE is strictly prohibited in staging/production environments."
+                    "DATABASE_URL must be configured for Microsoft Azure SQL in "
+                    "staging/production environments."
                 )
             if self.db_auto_migrate:
                 raise ValueError(
@@ -219,8 +512,6 @@ class Settings(BaseSettings):
                     "SQL password authentication is prohibited in staging/production; "
                     "use Entra-only authentication (entra_managed_identity)."
                 )
-            if self.db_trust_server_certificate:
-                raise ValueError("DB_TRUST_SERVER_CERTIFICATE must be false in staging/production.")
             if self.debug:
                 raise ValueError("DEBUG must be false in staging/production.")
             if not self.resolved_staff_issuer or not self.entra_staff_audience:
@@ -254,16 +545,6 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "Staff Entra ID issuer and Patient Entra External ID issuer must be distinct."
-            )
-
-        if (
-            self.db_bootstrap_auth_mode == "sql_password"
-            and self.db_auto_create
-            and (not self.db_bootstrap_user or not self.db_bootstrap_password)
-        ):
-            raise ValueError(
-                "DB_BOOTSTRAP_USER and DB_BOOTSTRAP_PASSWORD must be configured when "
-                "DB_BOOTSTRAP_AUTH_MODE=sql_password and DB_AUTO_CREATE=true."
             )
 
         if self.mediconnect_bootstrap_admin_enabled:
@@ -334,6 +615,86 @@ class Settings(BaseSettings):
                 raise ValueError(redirect_error)
 
         return self
+
+    def validate_database_configuration(
+        self, *, use_migration_credentials: bool = False
+    ) -> AzureSqlTarget:
+        """Validate and return the parsed Azure SQL target, failing fast if missing/invalid."""
+        if (
+            use_migration_credentials
+            and self.database_migration_url
+            and self.database_migration_url.strip()
+        ):
+            return parse_azure_sql_url(
+                self.database_migration_url,
+                default_driver=self.db_driver,
+                field_name="DATABASE_MIGRATION_URL",
+            )
+        return parse_azure_sql_url(
+            self.database_url,
+            default_driver=self.db_driver,
+            field_name="DATABASE_URL",
+        )
+
+    def resolved_db_auth_mode(
+        self, *, use_migration_credentials: bool = False
+    ) -> ResolvedDatabaseAuthMode:
+        """Resolve the effective Azure SQL authentication mode for runtime or migration."""
+        if (
+            use_migration_credentials
+            and self.database_migration_url
+            and self.database_migration_url.strip()
+        ):
+            target = self.validate_database_configuration(use_migration_credentials=True)
+            if target.has_sql_credentials:
+                return "sql_password"
+            if self.environment in ("staging", "production") or bool(self.azure_client_id):
+                return "entra_managed_identity"
+            return "entra_default"
+
+        if self.db_auth_mode == "sql_password":
+            return "sql_password"
+        if self.db_auth_mode == "entra_managed_identity":
+            return "entra_managed_identity"
+        if self.db_auth_mode == "entra_default":
+            return "entra_default"
+        # `entra`: Managed Identity in Azure / with AZURE_CLIENT_ID; Entra Default locally.
+        if self.environment in ("staging", "production") or bool(self.azure_client_id):
+            return "entra_managed_identity"
+        return "entra_default"
+
+    def uses_entra_auth(self, *, use_migration_credentials: bool = False) -> bool:
+        return self.resolved_db_auth_mode(
+            use_migration_credentials=use_migration_credentials
+        ) in ("entra_managed_identity", "entra_default")
+
+    @property
+    def db_host(self) -> str:
+        """Non-secret Azure SQL logical server hostname parsed from DATABASE_URL."""
+        if not self.database_url.strip():
+            return ""
+        return parse_azure_sql_url(self.database_url, default_driver=self.db_driver).host
+
+    @property
+    def db_port(self) -> int:
+        """Azure SQL TCP port parsed from DATABASE_URL."""
+        if not self.database_url.strip():
+            return 1433
+        return parse_azure_sql_url(self.database_url, default_driver=self.db_driver).port
+
+    @property
+    def db_name(self) -> str:
+        """Non-secret Azure SQL database name parsed from DATABASE_URL."""
+        if not self.database_url.strip():
+            return ""
+        return parse_azure_sql_url(self.database_url, default_driver=self.db_driver).database
+
+    def redact_database_url(self, *, use_migration_credentials: bool = False) -> str:
+        """Return a safe, secret-free Azure SQL target string for diagnostics/logging."""
+        target = self.validate_database_configuration(
+            use_migration_credentials=use_migration_credentials
+        )
+        return target.redacted_summary()
 
     @property
     def resolved_graph_tenant_id(self) -> str:
@@ -441,83 +802,40 @@ class Settings(BaseSettings):
         return ""
 
     def build_odbc_connection_string(self, *, use_migration_credentials: bool = False) -> str:
-        """Build an ODBC Driver 18 connection string for SQL Server / Azure SQL."""
+        """Build an ODBC Driver 18 connection string strictly for Microsoft Azure SQL."""
+        target = self.validate_database_configuration(
+            use_migration_credentials=use_migration_credentials
+        )
+        effective_auth = self.resolved_db_auth_mode(
+            use_migration_credentials=use_migration_credentials
+        )
+        timeout = target.connect_timeout or self.db_connect_timeout
         parts = [
-            f"DRIVER={{{self.db_driver}}}",
-            f"SERVER=tcp:{self.db_host},{self.db_port}",
-            f"DATABASE={self.db_name}",
-            f"Encrypt={'yes' if self.db_encrypt else 'no'}",
-            f"TrustServerCertificate={'yes' if self.db_trust_server_certificate else 'no'}",
-            f"Connection Timeout={self.db_connect_timeout}",
+            f"DRIVER={{{target.driver}}}",
+            f"SERVER=tcp:{target.host},{target.port}",
+            f"DATABASE={target.database}",
+            "Encrypt=yes",
+            "TrustServerCertificate=no",
+            f"Connection Timeout={timeout}",
         ]
-        if self.db_always_encrypted:
+        if self.db_always_encrypted or target.column_encryption:
             parts.append("ColumnEncryption=Enabled")
 
-        if self.db_auth_mode == "sql_password":
-            user: str | None
-            password: str | None
-            if use_migration_credentials and self.db_migration_user:
-                user = self.db_migration_user
-                password = self.db_migration_password
-                if not password:
-                    raise ValueError(
-                        "DB_MIGRATION_PASSWORD must be set when DB_MIGRATION_USER is configured."
-                    )
-            else:
-                user = self.db_user
-                password = self.db_password
-
-            if user:
-                escaped_user = user.replace("}", "}}")
-                parts.append(f"UID={{{escaped_user}}}")
-            if password:
-                escaped_pwd = password.replace("}", "}}")
-                parts.append(f"PWD={{{escaped_pwd}}}")
-
-        return ";".join(parts) + ";"
-
-    def build_bootstrap_odbc_connection_string(self, *, database: str = "master") -> str:
-        """Build an ODBC Driver 18 connection string for the separate bootstrap principal."""
-        if not self.db_bootstrap_auth_mode:
-            raise ValueError(
-                "DB_BOOTSTRAP_AUTH_MODE is not configured. Set DB_BOOTSTRAP_AUTH_MODE to "
-                "'windows_integrated' or 'sql_password' (with DB_BOOTSTRAP_USER and "
-                "DB_BOOTSTRAP_PASSWORD) to enable automatic local database creation."
-            )
-        server_host = (
-            "localhost"
-            if self.db_bootstrap_auth_mode == "windows_integrated" and self.db_host == "127.0.0.1"
-            else self.db_host
-        )
-        encrypt_val = (
-            "optional"
-            if self.db_bootstrap_auth_mode == "windows_integrated"
-            else ("yes" if self.db_encrypt else "no")
-        )
-        parts = [
-            f"DRIVER={{{self.db_driver}}}",
-            f"SERVER={server_host},{self.db_port}",
-            f"DATABASE={database}",
-            f"Encrypt={encrypt_val}",
-            f"TrustServerCertificate={'yes' if self.db_trust_server_certificate else 'no'}",
-            f"Connection Timeout={self.db_connect_timeout}",
-        ]
-        if self.db_bootstrap_auth_mode == "windows_integrated":
-            parts.append("Trusted_Connection=yes")
-        else:
-            if not self.db_bootstrap_user or not self.db_bootstrap_password:
+        if effective_auth == "sql_password":
+            if not target.username or not target.password:
                 raise ValueError(
-                    "DB_BOOTSTRAP_USER and DB_BOOTSTRAP_PASSWORD are required when "
-                    "DB_BOOTSTRAP_AUTH_MODE=sql_password."
+                    "Azure SQL credentials are required in DATABASE_URL when "
+                    "DB_AUTH_MODE=sql_password."
                 )
-            escaped_user = self.db_bootstrap_user.replace("}", "}}")
-            escaped_pwd = self.db_bootstrap_password.replace("}", "}}")
+            escaped_user = target.username.replace("}", "}}")
+            escaped_pwd = target.password.replace("}", "}}")
             parts.append(f"UID={{{escaped_user}}}")
             parts.append(f"PWD={{{escaped_pwd}}}")
+
         return ";".join(parts) + ";"
 
     def build_sqlalchemy_url(self, *, use_migration_credentials: bool = False) -> str:
-        """Return the SQLAlchemy 2.x mssql+pyodbc URL using odbc_connect."""
+        """Return the SQLAlchemy 2.x mssql+pyodbc URL for Microsoft Azure SQL."""
         odbc_str = self.build_odbc_connection_string(
             use_migration_credentials=use_migration_credentials
         )

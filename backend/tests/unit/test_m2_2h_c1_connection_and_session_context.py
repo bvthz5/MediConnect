@@ -51,18 +51,23 @@ from app.shared.constants.statuses import AccountStatus, IdentityProvider
 
 def _make_settings(**overrides: Any) -> Settings:
     defaults: dict[str, Any] = {
-        "app_env": "test",
-        "db_server": "localhost",
-        "db_port": 1435,
-        "db_name": "MediConnectDev_PostM1_Test",
-        "db_user": "mediconnect_app",
-        "db_password": "app-secret-not-used",
-        "db_migration_user": "mediconnect_migrator",
-        "db_migration_password": "migrator-secret-not-used",
+        "environment": "test",
+        "database_provider": "azure_sql",
+        "database_url": (
+            "mssql+pyodbc://mediconnect_app:app-secret-not-used@"
+            "sql-mediconnect-test.database.windows.net:1433/MediConnectTest"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
+        "database_migration_url": (
+            "mssql+pyodbc://mediconnect_migrator:migrator-secret-not-used@"
+            "sql-mediconnect-test.database.windows.net:1433/MediConnectTest"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
+        "db_auth_mode": "sql_password",
         "db_rls_enabled": False,
     }
     defaults.update(overrides)
-    return Settings(**defaults)
+    return Settings(_env_file=None, **defaults)
 
 
 def _make_principal(

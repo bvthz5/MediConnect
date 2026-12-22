@@ -1180,10 +1180,13 @@ def test_redirect_url_environment_validation_and_missing_branded_provider() -> N
         "_env_file": None,
         "environment": "production",
         "debug": False,
+        "database_provider": "azure_sql",
+        "database_url": (
+            "mssql+pyodbc://@sql-mc-prod.database.windows.net:1433/MediConnectProd"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
         "db_auth_mode": "entra_managed_identity",
         "azure_client_id": "11111111-2222-3333-4444-555555555555",
-        "db_host": "sql-mc-prod.database.windows.net",
-        "db_name": "MediConnectProd",
         "db_encrypt": True,
         "db_trust_server_certificate": False,
         "auth_mode": "entra",

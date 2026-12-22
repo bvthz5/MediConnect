@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -113,14 +114,17 @@ def test_distributed_database_revocation_across_workers_and_fail_closed(tmp_path
 
 
 def test_production_config_requires_durable_fail_closed_revocation() -> None:
-    prod_base = {
+    prod_base: dict[str, Any] = {
         "_env_file": None,
         "environment": "production",
         "debug": False,
+        "database_provider": "azure_sql",
+        "database_url": (
+            "mssql+pyodbc://@sql-mc-prod.database.windows.net:1433/MediConnectProd"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
         "db_auth_mode": "entra_managed_identity",
         "azure_client_id": "11111111-2222-3333-4444-555555555555",
-        "db_host": "sql-mc-prod.database.windows.net",
-        "db_name": "MediConnectProd",
         "db_encrypt": True,
         "db_trust_server_certificate": False,
         "auth_mode": "entra",

@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    Runs Alembic database migration commands safely against the configured SQL Server / Azure SQL database.
+    Runs Alembic database migration commands safely against Microsoft Azure SQL Database.
+    Uses DATABASE_MIGRATION_URL (preferred, Entra auth) or DATABASE_URL from root `.env`.
 #>
 [CmdletBinding()]
 param(

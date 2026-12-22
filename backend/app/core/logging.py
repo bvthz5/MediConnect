@@ -14,6 +14,8 @@ REDACTED_KEYS = frozenset(
         "authorization",
         "password",
         "passwd",
+        "database_url",
+        "database_migration_url",
         "db_password",
         "db_migration_password",
         "odbc_connect",

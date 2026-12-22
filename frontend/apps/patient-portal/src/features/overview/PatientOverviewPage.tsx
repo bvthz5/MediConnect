@@ -106,7 +106,7 @@ export function PatientOverviewPage() {
 
       <SurfaceCard
         title="Backend Identity Verification (/api/v1/identity/me)"
-        description="Verifies the delegated Patient API access token against FastAPI and MediConnectDev."
+        description="Verifies the delegated Patient API access token against FastAPI and Azure SQL."
       >
         {!isAuthenticated && (
           <StatePanel

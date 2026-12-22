@@ -19,10 +19,13 @@ def _prod_kwargs(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "environment": "production",
         "debug": False,
+        "database_provider": "azure_sql",
+        "database_url": (
+            "mssql+pyodbc://@sql-mc-prod.database.windows.net:1433/MediConnectProd"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
         "db_auth_mode": "entra_managed_identity",
         "azure_client_id": VALID_UAMI_CLIENT_ID,
-        "db_host": "sql-mc-prod.database.windows.net",
-        "db_name": "MediConnectProd",
         "db_encrypt": True,
         "db_trust_server_certificate": False,
         "auth_mode": "entra",

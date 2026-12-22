@@ -30,14 +30,15 @@ def _base_local_settings(**overrides: object) -> Settings:
         "environment": "local",
         "auth_mode": "entra",
         "entra_staff_tenant_id": STAFF_TENANT,
+        "database_provider": "azure_sql",
+        "database_url": (
+            "mssql+pyodbc://mediconnect_app:app-secret-value@"
+            "sql-mediconnect-dev.database.windows.net:1433/MediConnectBootstrapUnit"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
         "db_auth_mode": "sql_password",
-        "db_host": "127.0.0.1",
-        "db_port": 1435,
-        "db_name": "MediConnectBootstrapUnit",
-        "db_user": "mediconnect_app",
-        "db_password": "app-secret-value",
         "db_encrypt": True,
-        "db_trust_server_certificate": True,
+        "db_trust_server_certificate": False,
         "mediconnect_bootstrap_admin_enabled": True,
         "mediconnect_bootstrap_admin_oid": ADMIN_OID,
         "mediconnect_bootstrap_admin_email": ADMIN_EMAIL,
@@ -251,6 +252,11 @@ def test_9_production_environment_rejects_bootstrap_admin() -> None:
         Settings(
             _env_file=None,
             environment="production",
+            database_provider="azure_sql",
+            database_url=(
+                "mssql+pyodbc://@sql-mc-prod.database.windows.net:1433/MediConnectProd"
+                "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+            ),
             db_auth_mode="entra_managed_identity",
             db_trust_server_certificate=False,
             debug=False,

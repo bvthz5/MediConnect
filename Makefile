@@ -1,6 +1,7 @@
 .PHONY: help backend-install backend-run backend-lint backend-typecheck backend-test \
         frontend-install frontend-build frontend-lint frontend-typecheck frontend-test \
-        functions-test db-current db-upgrade docker-up docker-down docker-validate bicep-validate check
+        functions-test db-check db-provision db-current db-upgrade dev-cloud \
+        docker-up docker-down docker-validate bicep-validate check
 
 help:
 	@echo "MediConnect Development Commands"
@@ -15,10 +16,13 @@ help:
 	@echo "  make frontend-test      Run Vitest + React Testing Library tests"
 	@echo "  make frontend-build     Build all three portal apps"
 	@echo "  make functions-test     Run Azure Functions worker unit tests"
+	@echo "  make db-check           Run Azure SQL diagnostic CLI (check_database)"
+	@echo "  make db-provision       Verify Azure SQL resources (idempotent)"
 	@echo "  make db-current         Show current Alembic migration revision"
 	@echo "  make db-upgrade         Apply Alembic migrations to head"
+	@echo "  make dev-cloud          Run cloud-only Azure SQL preflight and start backend"
 	@echo "  make docker-validate    Validate docker-compose.yml"
-	@echo "  make docker-up          Start local SQL Server 2022 + Azurite containers"
+	@echo "  make docker-up          Start local Azurite storage emulator container"
 	@echo "  make docker-down        Stop local containers"
 	@echo "  make bicep-validate     Build & lint Azure Bicep templates"
 	@echo "  make check              Run all local validation checks"
@@ -36,7 +40,7 @@ backend-typecheck:
 	cd backend && uv run mypy app
 
 backend-test:
-	cd backend && uv run pytest
+	cd backend && uv run pytest -m "not integration"
 
 frontend-install:
 	cd frontend && pnpm install
@@ -56,17 +60,26 @@ frontend-build:
 functions-test:
 	cd functions && uv run pytest
 
+db-check:
+	cd backend && uv run python -m app.cli.check_database
+
+db-provision:
+	powershell -ExecutionPolicy Bypass -File infrastructure/scripts/provision-azure-sql.ps1
+
 db-current:
 	cd backend && uv run alembic current
 
 db-upgrade:
 	cd backend && uv run alembic upgrade head
 
+dev-cloud:
+	powershell -ExecutionPolicy Bypass -File scripts/dev-cloud.ps1
+
 docker-validate:
 	docker compose config -q
 
 docker-up:
-	docker compose up -d mssql azurite
+	docker compose up -d azurite
 
 docker-down:
 	docker compose down

@@ -51,7 +51,7 @@ stages:
               pip install uv
               uv sync --extra dev
               uv run ruff check app tests migrations
-              uv run pytest
+              uv run pytest -m "not integration"
             workingDirectory: backend
             displayName: Backend checks & unit tests
 
@@ -107,11 +107,13 @@ stages:
                       pip install uv
                       uv sync --frozen
                       export ENVIRONMENT="${{ parameters.targetEnvironment }}"
+                      export DATABASE_PROVIDER="azure_sql"
                       export DB_AUTH_MODE="entra_default"
-                      export DB_HOST="${{ parameters.sqlServerFqdn }}"
-                      export DB_NAME="${{ parameters.sqlDatabaseName }}"
+                      export DATABASE_URL="mssql+pyodbc://@${{ parameters.sqlServerFqdn }}:1433/${{ parameters.sqlDatabaseName }}?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no&Connection+Timeout=30"
+                      export DATABASE_MIGRATION_URL="${DATABASE_URL}"
                       export DB_ENCRYPT="true"
                       export DB_TRUST_SERVER_CERTIFICATE="false"
+                      export DB_AUTO_CREATE="false"
                       export DB_RLS_ENABLED="false"
                       uv run alembic current
                       uv run alembic upgrade head

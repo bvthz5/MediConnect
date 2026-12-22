@@ -238,19 +238,20 @@ def _reset_token_revocation_store() -> Generator[None, None, None]:
 
 @pytest.fixture()
 def test_settings() -> Settings:
-    """Isolated local test settings with explicitly enabled local mock auth."""
+    """Isolated test settings targeting a synthetic Azure SQL URL with mocked auth."""
     return Settings(
         _env_file=None,  # type: ignore[call-arg]
         environment="local",
         auth_mode="dev_mock",
         dev_auth_allow_insecure_local=True,
-        db_auth_mode="sql_password",
-        db_host="localhost",
-        db_port=1433,
-        db_name="MediConnectTest",
-        db_user="sa",
-        db_password="TestPassword!123",
-        db_trust_server_certificate=True,
+        database_provider="azure_sql",
+        database_url=(
+            "mssql+pyodbc://@sql-mediconnect-test.database.windows.net:1433/MediConnectTest"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
+        db_auth_mode="entra_default",
+        db_encrypt=True,
+        db_trust_server_certificate=False,
         db_auto_create=False,
         db_auto_migrate=False,
         db_auto_seed=False,

@@ -1,10 +1,12 @@
-"""Automatic SQL Server database provisioning, migration locking, and startup verification.
+"""Azure SQL Database migration locking, startup verification, and reference-data checks.
 
-Separates one-time startup initialization from normal request handling:
-- Uses a dedicated bootstrap identity (never grants sysadmin to the runtime app login).
-- Uses SQL Server `sp_getapplock` so concurrent workers serialize Alembic migrations.
+Cloud-only database design rules:
+- Automatic local database creation (`CREATE DATABASE`) is permanently removed.
+- Uses Azure SQL `sp_getapplock` so concurrent workers serialize Alembic migrations.
 - Uses Alembic as the sole schema source of truth (never calls `Base.metadata.create_all()`).
-- Never logs or returns passwords, secrets, or raw ODBC connection strings.
+- Retries transient cloud errors (including Azure SQL Serverless auto-pause resume) with bounded
+  exponential backoff.
+- Never logs or returns passwords, secrets, or credential-bearing connection strings.
 """
 
 from __future__ import annotations
@@ -14,19 +16,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote_plus
 
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, pool, text
-from sqlalchemy.exc import (
-    DBAPIError,
-    IntegrityError,
-    OperationalError,
-    ProgrammingError,
-    SQLAlchemyError,
-)
+from sqlalchemy import pool, text
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -55,12 +50,12 @@ MIGRATION_APPLOCK_TIMEOUT_MS = 30_000
 
 
 class DatabaseInitializationError(RuntimeError):
-    """Raised when startup database provisioning, migration, or verification fails."""
+    """Raised when Azure SQL startup verification, migration, or initialization fails."""
 
 
 @dataclass(frozen=True, slots=True)
 class DatabaseInitStatus:
-    """Secret-free structured status of SQL Server database initialization & readiness."""
+    """Secret-free structured status of Azure SQL database readiness."""
 
     status: Literal["ready", "degraded"]
     database_exists: bool = False
@@ -104,19 +99,15 @@ def _is_permission_error(exc: Exception) -> bool:
         token in msg
         for token in (
             "permission was denied",
-            "create database permission denied",
             "login failed",
             "cannot open database",
+            "firewall",
             "(262)",
             "(229)",
             "(18456)",
+            "(40615)",
         )
     )
-
-
-def _is_already_exists_error(exc: Exception) -> bool:
-    msg = str(exc).lower()
-    return "already exists" in msg or "(1801)" in msg
 
 
 def _with_retry[T](
@@ -126,7 +117,7 @@ def _with_retry[T](
     base_delay_seconds: float,
     operation_name: str,
 ) -> T:
-    """Retry transient connectivity errors with bounded exponential backoff."""
+    """Retry transient Azure SQL connectivity/serverless-resume errors with bounded backoff."""
     last_exc: Exception | None = None
     for attempt in range(1, max_retries + 1):
         try:
@@ -150,138 +141,33 @@ def _with_retry[T](
                 time.sleep(sleep_for)
     assert last_exc is not None
     raise DatabaseInitializationError(
-        f"SQL Server unavailable during {operation_name} after {max_retries} attempt(s) "
+        f"Azure SQL Database unavailable during {operation_name} after {max_retries} attempt(s) "
         f"({type(last_exc).__name__})."
     ) from last_exc
 
 
-def _can_connect_target_database(settings: Settings) -> bool:
-    """Return True if the target database already exists and accepts a SELECT 1 probe."""
+def _probe_target_database(settings: Settings) -> bool:
+    """Return True if the configured Azure SQL database accepts a `SELECT 1` probe."""
     engine = create_database_engine(settings, poolclass=pool.NullPool)
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return True
-    except (SQLAlchemyError, OSError):
-        return False
     finally:
         engine.dispose()
 
 
-def _map_least_privilege_principals(settings: Settings) -> None:
-    """Map configured migration (db_owner) and runtime app (reader/writer) principals."""
-    odbc_str = settings.build_bootstrap_odbc_connection_string(database=settings.db_name)
-    engine = create_engine(
-        f"mssql+pyodbc:///?odbc_connect={quote_plus(odbc_str)}",
-        isolation_level="AUTOCOMMIT",
-        poolclass=pool.NullPool,
-        future=True,
-    )
+def _can_connect_target_database(settings: Settings) -> bool:
+    """Probe Azure SQL reachability with bounded retries for serverless resume."""
     try:
-        with engine.connect() as conn:
-            if settings.db_migration_user:
-                mig = settings.db_migration_user.replace("]", "]]")
-                conn.execute(
-                    text(
-                        f"IF DATABASE_PRINCIPAL_ID(:u) IS NULL "
-                        f"CREATE USER [{mig}] FOR LOGIN [{mig}];"
-                    ),
-                    {"u": settings.db_migration_user},
-                )
-                conn.execute(text(f"ALTER ROLE [db_owner] ADD MEMBER [{mig}];"))
-
-            if settings.db_user:
-                app_u = settings.db_user.replace("]", "]]")
-                conn.execute(
-                    text(
-                        f"IF DATABASE_PRINCIPAL_ID(:u) IS NULL "
-                        f"CREATE USER [{app_u}] FOR LOGIN [{app_u}];"
-                    ),
-                    {"u": settings.db_user},
-                )
-                conn.execute(text(f"ALTER ROLE [db_datareader] ADD MEMBER [{app_u}];"))
-                conn.execute(text(f"ALTER ROLE [db_datawriter] ADD MEMBER [{app_u}];"))
-    finally:
-        engine.dispose()
-
-
-def ensure_database_exists(settings: Settings) -> bool:
-    """Ensure the configured SQL Server database exists using the separate bootstrap identity.
-
-    Returns True if the database was newly created, False if it already existed.
-    """
-    if not settings.db_bootstrap_auth_mode:
-        if _can_connect_target_database(settings):
-            return False
-        raise DatabaseInitializationError(
-            f"Database '{settings.db_name}' is not reachable and DB_BOOTSTRAP_AUTH_MODE is not "
-            "configured. Configure DB_BOOTSTRAP_AUTH_MODE ('windows_integrated' or "
-            "'sql_password' with DB_BOOTSTRAP_USER/DB_BOOTSTRAP_PASSWORD) to auto-create "
-            "the local development database."
-        )
-
-    def _create_if_missing() -> bool:
-        odbc_str = settings.build_bootstrap_odbc_connection_string(database="master")
-        engine = create_engine(
-            f"mssql+pyodbc:///?odbc_connect={quote_plus(odbc_str)}",
-            isolation_level="AUTOCOMMIT",
-            poolclass=pool.NullPool,
-            future=True,
-        )
-        try:
-            with engine.connect() as conn:
-                db_id = conn.execute(
-                    text("SELECT DB_ID(:db_name)"), {"db_name": settings.db_name}
-                ).scalar()
-                if db_id is not None:
-                    return False
-
-                if not settings.db_auto_create:
-                    raise DatabaseInitializationError(
-                        f"Database '{settings.db_name}' does not exist and DB_AUTO_CREATE is false."
-                    )
-
-                safe_name = settings.db_name.replace("]", "]]")
-                try:
-                    conn.execute(
-                        text(f"CREATE DATABASE [{safe_name}] COLLATE Latin1_General_CI_AS;")
-                    )
-                except DBAPIError as exc:
-                    if _is_already_exists_error(exc):
-                        return False
-                    if _is_permission_error(exc):
-                        raise DatabaseInitializationError(
-                            f"Bootstrap identity lacks CREATE DATABASE permission on SQL Server "
-                            f"to provision '{settings.db_name}'."
-                        ) from exc
-                    raise
-                return True
-        finally:
-            engine.dispose()
-
-    try:
-        created = _with_retry(
-            _create_if_missing,
+        return _with_retry(
+            lambda: _probe_target_database(settings),
             max_retries=settings.db_init_max_retries,
             base_delay_seconds=settings.db_init_retry_delay_seconds,
-            operation_name="ensure_database_exists",
+            operation_name="azure_sql_connectivity_probe",
         )
-    except DatabaseInitializationError:
-        raise
-    except (ProgrammingError, DBAPIError) as exc:
-        if _is_permission_error(exc):
-            raise DatabaseInitializationError(
-                f"Bootstrap identity lacks permission to inspect or create '{settings.db_name}'."
-            ) from exc
-        raise DatabaseInitializationError(
-            f"Failed to verify or create database '{settings.db_name}' ({type(exc).__name__})."
-        ) from exc
-
-    if created:
-        logger.info("db_bootstrap_database_created", db_name=settings.db_name)
-        _map_least_privilege_principals(settings)
-
-    return created
+    except (DatabaseInitializationError, SQLAlchemyError, OSError, ValueError):
+        return False
 
 
 def _read_current_alembic_revision(conn: object) -> str | None:
@@ -293,7 +179,7 @@ def _read_current_alembic_revision(conn: object) -> str | None:
 
 
 def run_alembic_migrations_locked(settings: Settings) -> bool:
-    """Apply pending Alembic migrations under a SQL Server session-level `sp_getapplock`.
+    """Apply pending Alembic migrations against Azure SQL under session `sp_getapplock`.
 
     Returns True if Alembic upgrade executed, False if database was already at HEAD.
     """
@@ -317,7 +203,7 @@ def run_alembic_migrations_locked(settings: Settings) -> bool:
             )
             if lock_res < 0:
                 raise DatabaseInitializationError(
-                    f"Unable to acquire SQL Server migration lock (sp_getapplock code={lock_res})."
+                    f"Unable to acquire Azure SQL migration lock (sp_getapplock code={lock_res})."
                 )
             try:
                 current_rev = _read_current_alembic_revision(conn)
@@ -344,9 +230,9 @@ def run_alembic_migrations_locked(settings: Settings) -> bool:
                     logger.warning("db_migration_lock_release_failed")
     except DatabaseInitializationError:
         raise
-    except (SQLAlchemyError, OSError) as exc:
+    except (SQLAlchemyError, OSError, ValueError) as exc:
         raise DatabaseInitializationError(
-            f"Alembic migration failed for '{settings.db_name}' ({type(exc).__name__})."
+            f"Alembic migration failed for Azure SQL database ({type(exc).__name__})."
         ) from exc
     finally:
         lock_engine.dispose()
@@ -376,7 +262,7 @@ def ensure_reference_data(settings: Settings) -> int:
                     )
                     inserted += 1
         return inserted
-    except SQLAlchemyError as exc:
+    except (SQLAlchemyError, ValueError) as exc:
         raise DatabaseInitializationError(
             f"Reference data initialization failed ({type(exc).__name__})."
         ) from exc
@@ -385,7 +271,7 @@ def ensure_reference_data(settings: Settings) -> int:
 
 
 def ensure_initial_superadmin_on_startup(settings: Settings) -> bool:
-    """Provision the configured initial SuperAdmin idempotently under a SQL Server applock.
+    """Provision the configured initial SuperAdmin idempotently under an Azure SQL applock.
 
     Returns True if a new SuperAdmin account was created, False if disabled or preserved.
     """
@@ -458,7 +344,7 @@ def verify_database_initialization(
     database_created: bool = False,
     migrations_applied: bool = False,
 ) -> DatabaseInitStatus:
-    """Verify SQL Server connectivity, ONLINE state, HEAD revision, schemas, tables, and roles."""
+    """Verify Azure SQL connectivity, ONLINE state, HEAD revision, schemas, tables, and roles."""
     start = time.perf_counter()
     head_rev: str | None = None
     try:
@@ -466,7 +352,22 @@ def verify_database_initialization(
     except DatabaseInitializationError:
         head_rev = None
 
-    engine = create_database_engine(settings, poolclass=pool.NullPool)
+    try:
+        engine = create_database_engine(settings, poolclass=pool.NullPool)
+    except ValueError as exc:
+        latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        return DatabaseInitStatus(
+            status="degraded",
+            database_exists=False,
+            database_online=False,
+            database_created=database_created,
+            migrations_applied=migrations_applied,
+            current_revision=None,
+            head_revision=head_rev,
+            latency_ms=latency_ms,
+            detail=f"Invalid Azure SQL configuration ({type(exc).__name__})",
+        )
+
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
@@ -553,28 +454,29 @@ def verify_database_initialization(
             current_revision=None,
             head_revision=head_rev,
             latency_ms=latency_ms,
-            detail=f"Database unreachable ({type(exc).__name__})",
+            detail=f"Azure SQL Database unreachable ({type(exc).__name__})",
         )
     finally:
         engine.dispose()
 
 
 def initialize_database_on_startup(settings: Settings) -> DatabaseInitStatus:
-    """Run configured startup provisioning, migrations, seeding, and schema verification.
+    """Verify Azure SQL readiness and run optional startup migrations/seeding if explicitly enabled.
 
-    Raises DatabaseInitializationError if any enabled step or verification fails so the
-    application never serves requests against an incomplete schema.
+    Never attempts to create a local database or fall back to local SQL Server.
     """
-    database_created = False
-    migrations_applied = False
-
     if settings.db_auto_create:
-        database_created = ensure_database_exists(settings)
-    elif not _can_connect_target_database(settings):
         raise DatabaseInitializationError(
-            f"Database '{settings.db_name}' is unreachable and DB_AUTO_CREATE is disabled."
+            "DB_AUTO_CREATE is prohibited; Azure SQL Database must be provisioned externally."
         )
 
+    target = settings.validate_database_configuration()
+    if not _can_connect_target_database(settings):
+        raise DatabaseInitializationError(
+            f"Azure SQL Database '{target.database}' on '{target.host}' is unreachable."
+        )
+
+    migrations_applied = False
     if settings.db_auto_migrate:
         migrations_applied = run_alembic_migrations_locked(settings)
 
@@ -586,18 +488,19 @@ def initialize_database_on_startup(settings: Settings) -> DatabaseInitStatus:
 
     status_result = verify_database_initialization(
         settings,
-        database_created=database_created,
+        database_created=False,
         migrations_applied=migrations_applied,
     )
     if status_result.status != "ready":
         raise DatabaseInitializationError(
-            f"Database initialization verification failed: {status_result.detail}"
+            f"Azure SQL initialization verification failed: {status_result.detail}"
         )
 
     logger.info(
         "db_startup_initialization_complete",
-        db_name=settings.db_name,
-        database_created=database_created,
+        provider=settings.database_provider,
+        host=target.host,
+        db_name=target.database,
         migrations_applied=migrations_applied,
         revision=status_result.current_revision,
         latency_ms=status_result.latency_ms,

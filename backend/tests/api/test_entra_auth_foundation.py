@@ -144,13 +144,13 @@ def entra_settings() -> Settings:
         entra_patient_subdomain=PATIENT_SUBDOMAIN,
         entra_patient_client_id="patient-client-id",
         entra_patient_audience=PATIENT_AUDIENCE,
-        db_auth_mode="sql_password",
-        db_host="localhost",
-        db_port=1433,
-        db_name="MediConnectTest",
-        db_user="sa",
-        db_password="TestPassword!123",
-        db_trust_server_certificate=True,
+        database_provider="azure_sql",
+        database_url=(
+            "mssql+pyodbc://@sql-mediconnect-test.database.windows.net:1433/MediConnectTest"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
+        db_auth_mode="entra_default",
+        db_trust_server_certificate=False,
     )
 
 

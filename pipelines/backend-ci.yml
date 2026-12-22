@@ -34,7 +34,7 @@ steps:
       uv run ruff check app tests migrations
       uv run ruff format --check app tests migrations
       uv run mypy app
-      uv run pytest --junitxml=test-results/backend-pytest.xml --cov=app
+      uv run pytest -m "not integration" --junitxml=test-results/backend-pytest.xml --cov=app
     workingDirectory: backend
     displayName: Lint, typecheck, and test FastAPI backend
 

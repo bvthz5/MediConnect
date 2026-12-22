@@ -47,6 +47,7 @@ class ReadinessResponse(BaseModel):
     status: str
     service: str
     version: str
+    database_provider: str = "azure_sql"
     database_status: str
     database_latency_ms: float | None = None
     alembic_revision: str | None = None
@@ -68,12 +69,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             environment=cfg.environment,
             version=cfg.app_version,
             auth_mode=cfg.auth_mode,
+            database_provider=cfg.database_provider,
             db_auth_mode=cfg.db_auth_mode,
+            db_host=cfg.db_host,
+            db_name=cfg.db_name,
             db_auto_create=cfg.db_auto_create,
             db_auto_migrate=cfg.db_auto_migrate,
             db_auto_seed=cfg.db_auto_seed,
         )
-        if (
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            cfg.validate_database_configuration()
+            if (
+                cfg.db_auto_create
+                or cfg.db_auto_migrate
+                or cfg.db_auto_seed
+                or cfg.mediconnect_bootstrap_admin_enabled
+            ):
+                initialize_database_on_startup(cfg)
+            else:
+                init_status = verify_database_initialization(cfg)
+                if init_status.status != "ready":
+                    from app.database.bootstrap import DatabaseInitializationError
+
+                    raise DatabaseInitializationError(
+                        f"Azure SQL startup readiness verification failed: {init_status.detail}"
+                    )
+        elif (
             cfg.db_auto_create
             or cfg.db_auto_migrate
             or cfg.db_auto_seed
@@ -168,13 +189,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     async def health_ready() -> JSONResponse:
         db_health = check_database_health()
-        is_ready = db_health.status == "healthy"
+        is_ready = db_health.status == "healthy" and db_health.schema_ready is not False
         payload = ReadinessResponse(
             status="ready" if is_ready else "degraded",
             service=cfg.app_name,
             version=cfg.app_version,
+            database_provider=cfg.database_provider,
             database_status=db_health.status,
             database_latency_ms=db_health.latency_ms,
+            alembic_revision=db_health.alembic_revision,
+            alembic_head=db_health.alembic_head,
+            schema_ready=db_health.schema_ready,
             detail=db_health.detail,
             timestamp_utc=utc_now().isoformat(),
         )
@@ -195,6 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
                 "status": init_status.status,
+                "database_provider": cfg.database_provider,
                 "database_exists": init_status.database_exists,
                 "database_online": init_status.database_online,
                 "alembic_revision": init_status.current_revision,

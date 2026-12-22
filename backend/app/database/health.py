@@ -1,4 +1,4 @@
-"""Non-destructive database connectivity probe used by /health/ready."""
+"""Non-destructive Azure SQL Database connectivity & schema readiness probe for /health/ready."""
 
 import time
 from dataclasses import dataclass
@@ -7,34 +7,88 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.logging import get_logger
-from app.database.connection import get_engine
+from app.database.bootstrap import DatabaseInitializationError, get_alembic_head_revision
+from app.database.connection import connect_with_serverless_retry, get_engine
 
 logger = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
 class DatabaseHealthResult:
-    """Structured result from the SQL Server / Azure SQL readiness check."""
+    """Structured secret-free result from the Azure SQL Database readiness check."""
 
     status: str
     latency_ms: float | None = None
+    alembic_revision: str | None = None
+    alembic_head: str | None = None
+    schema_ready: bool | None = None
     detail: str | None = None
 
 
 def check_database_health() -> DatabaseHealthResult:
-    """Execute a lightweight read-only `SELECT 1` probe against Azure SQL / SQL Server."""
+    """Verify Azure SQL connectivity, `SELECT 1`, and Alembic HEAD schema readiness."""
     start = time.perf_counter()
+    head_rev: str | None = None
+    try:
+        head_rev = get_alembic_head_revision()
+    except DatabaseInitializationError:
+        head_rev = None
+
     try:
         engine = get_engine()
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
+        connection, _attempts = connect_with_serverless_retry(
+            engine,
+            max_attempts=2,
+            base_delay_seconds=1.5,
+        )
+        try:
+            current_rev_raw = connection.execute(
+                text("SELECT version_num FROM dbo.alembic_version")
+            ).scalar()
+            current_rev = str(current_rev_raw) if current_rev_raw is not None else None
+        except SQLAlchemyError:
+            current_rev = None
+        finally:
+            connection.close()
+
         latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
-        return DatabaseHealthResult(status="healthy", latency_ms=latency_ms)
+        schema_ready = head_rev is not None and current_rev == head_rev
+        if not schema_ready:
+            return DatabaseHealthResult(
+                status="unhealthy",
+                latency_ms=latency_ms,
+                alembic_revision=current_rev,
+                alembic_head=head_rev,
+                schema_ready=False,
+                detail=(
+                    f"Azure SQL schema revision mismatch "
+                    f"(current={current_rev}, expected={head_rev})."
+                ),
+            )
+        return DatabaseHealthResult(
+            status="healthy",
+            latency_ms=latency_ms,
+            alembic_revision=current_rev,
+            alembic_head=head_rev,
+            schema_ready=True,
+        )
+    except ValueError as exc:
+        latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        logger.warning("database_health_check_misconfigured", error=type(exc).__name__)
+        return DatabaseHealthResult(
+            status="unhealthy",
+            latency_ms=latency_ms,
+            alembic_head=head_rev,
+            schema_ready=False,
+            detail="Azure SQL DATABASE_URL is missing or invalid.",
+        )
     except (SQLAlchemyError, OSError, RuntimeError) as exc:
         latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
         logger.warning("database_health_check_failed", error=type(exc).__name__)
         return DatabaseHealthResult(
             status="unhealthy",
             latency_ms=latency_ms,
-            detail=f"Database unreachable ({type(exc).__name__})",
+            alembic_head=head_rev,
+            schema_ready=False,
+            detail=f"Azure SQL Database unreachable ({type(exc).__name__})",
         )

@@ -1,4 +1,4 @@
-"""Unit tests for automatic SQL Server database provisioning and initialization."""
+"""Unit tests for Azure SQL database migration locking, verification, and startup guards."""
 
 from __future__ import annotations
 
@@ -13,24 +13,29 @@ from app.core.config import Settings
 from app.database import bootstrap
 from app.main import create_app
 
+AZURE_TEST_SQL_URL = (
+    "mssql+pyodbc://mediconnect_app:app-secret-value@"
+    "sql-mediconnect-dev.database.windows.net:1433/MediConnectUnitTest"
+    "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+)
+AZURE_TEST_MIG_URL = (
+    "mssql+pyodbc://@sql-mediconnect-dev.database.windows.net:1433/MediConnectUnitTest"
+    "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+)
 
-def _local_settings(**overrides: object) -> Settings:
+
+def _azure_dev_settings(**overrides: object) -> Settings:
     base: dict[str, object] = {
         "environment": "local",
+        "database_provider": "azure_sql",
+        "database_url": AZURE_TEST_SQL_URL,
+        "database_migration_url": AZURE_TEST_MIG_URL,
         "db_auth_mode": "sql_password",
-        "db_host": "127.0.0.1",
-        "db_port": 1435,
-        "db_name": "MediConnectUnitTest",
-        "db_user": "mediconnect_app",
-        "db_password": "app-secret-value",
-        "db_migration_user": "mediconnect_migrator",
-        "db_migration_password": "mig-secret-value",
         "db_encrypt": True,
-        "db_trust_server_certificate": True,
-        "db_auto_create": True,
+        "db_trust_server_certificate": False,
+        "db_auto_create": False,
         "db_auto_migrate": True,
         "db_auto_seed": True,
-        "db_bootstrap_auth_mode": "windows_integrated",
         "db_init_max_retries": 2,
         "db_init_retry_delay_seconds": 0.0,
     }
@@ -48,106 +53,40 @@ def _mock_engine_with_conn(conn: MagicMock) -> MagicMock:
     return engine
 
 
-def test_1_database_already_exists_does_not_recreate() -> None:
-    cfg = _local_settings()
-    conn = MagicMock()
-    conn.execute.return_value.scalar.return_value = 7  # DB_ID exists
-    engine = _mock_engine_with_conn(conn)
-
-    with (
-        patch.object(bootstrap, "create_engine", return_value=engine),
-        patch.object(bootstrap, "_map_least_privilege_principals") as map_mock,
-    ):
-        created = bootstrap.ensure_database_exists(cfg)
-
-    assert created is False
-    map_mock.assert_not_called()
-    engine.dispose.assert_called_once()
+def test_1_db_auto_create_is_prohibited_in_cloud_only_architecture() -> None:
+    with pytest.raises(ValidationError, match="DB_AUTO_CREATE"):
+        _azure_dev_settings(db_auto_create=True)
 
 
-def test_2_database_missing_when_auto_create_disabled_fails_clearly() -> None:
-    cfg = _local_settings(db_auto_create=False)
-    conn = MagicMock()
-    conn.execute.return_value.scalar.return_value = None
-    engine = _mock_engine_with_conn(conn)
-
-    with (
-        patch.object(bootstrap, "create_engine", return_value=engine),
-        pytest.raises(bootstrap.DatabaseInitializationError, match="DB_AUTO_CREATE is false"),
-    ):
-        bootstrap.ensure_database_exists(cfg)
-
-
-def test_3_database_creation_succeeds_and_maps_principals() -> None:
-    cfg = _local_settings()
-    conn = MagicMock()
-    conn.execute.side_effect = [MagicMock(scalar=MagicMock(return_value=None)), MagicMock()]
-    engine = _mock_engine_with_conn(conn)
-
-    with (
-        patch.object(bootstrap, "create_engine", return_value=engine),
-        patch.object(bootstrap, "_map_least_privilege_principals") as map_mock,
-    ):
-        created = bootstrap.ensure_database_exists(cfg)
-
-    assert created is True
-    map_mock.assert_called_once_with(cfg)
-    engine.dispose.assert_called_once()
-
-
-def test_4_database_creation_permission_denied_is_actionable_and_never_retries() -> None:
-    cfg = _local_settings(db_init_max_retries=3)
-    conn = MagicMock()
-    perm_exc = ProgrammingError(
-        "CREATE DATABASE",
-        {},
-        Exception("CREATE DATABASE permission denied in database 'master'. (262)"),
-    )
-    conn.execute.side_effect = [MagicMock(scalar=MagicMock(return_value=None)), perm_exc]
-    engine = _mock_engine_with_conn(conn)
-
-    with (
-        patch.object(bootstrap, "create_engine", return_value=engine),
-        pytest.raises(bootstrap.DatabaseInitializationError, match="CREATE DATABASE permission"),
-    ):
-        bootstrap.ensure_database_exists(cfg)
-
-    assert conn.execute.call_count == 2  # No retries on permission error
-
-
-def test_5_sql_server_unavailable_retries_then_fails_clearly() -> None:
-    cfg = _local_settings(db_init_max_retries=2, db_init_retry_delay_seconds=0.0)
-    op_err = OperationalError("SELECT DB_ID", {}, Exception("Login timeout expired"))
+def test_2_unreachable_azure_sql_retries_then_fails_clearly() -> None:
+    cfg = _azure_dev_settings(db_init_max_retries=2, db_init_retry_delay_seconds=0.0)
+    op_err = OperationalError("SELECT 1", {}, Exception("Database is currently resuming (40613)"))
     engine = MagicMock()
     engine.connect.side_effect = op_err
 
     with (
-        patch.object(bootstrap, "create_engine", return_value=engine),
-        pytest.raises(bootstrap.DatabaseInitializationError, match="SQL Server unavailable"),
+        patch.object(bootstrap, "create_database_engine", return_value=engine),
+        pytest.raises(bootstrap.DatabaseInitializationError, match="unreachable"),
     ):
-        bootstrap.ensure_database_exists(cfg)
+        bootstrap.initialize_database_on_startup(cfg)
 
     assert engine.connect.call_count == 2
 
 
-def test_6_invalid_connection_configuration_rejected() -> None:
-    with pytest.raises(ValidationError, match="DB_NAME"):
-        _local_settings(db_name="Bad;DROP TABLE dbo.Hospital;--")
+def test_3_invalid_database_url_rejected() -> None:
+    with pytest.raises(ValidationError, match="valid Azure SQL database name"):
+        _azure_dev_settings(
+            database_url="mssql+pyodbc://u:p@sql-mc.database.windows.net:1433/Bad;DROP"
+        )
 
-    with pytest.raises(ValidationError, match="DB_PORT"):
-        _local_settings(db_port=70000)
-
-    with pytest.raises(ValidationError, match="DB_BOOTSTRAP_USER"):
-        _local_settings(
-            db_bootstrap_auth_mode="sql_password",
-            db_bootstrap_user=None,
-            db_bootstrap_password=None,
-            db_auto_create=True,
+    with pytest.raises(ValidationError, match="Local SQL Server"):
+        _azure_dev_settings(
+            database_url="mssql+pyodbc://u:p@127.0.0.1:1435/MediConnectDev"
         )
 
 
-def test_7_alembic_behind_head_acquires_lock_and_upgrades() -> None:
-    cfg = _local_settings()
+def test_4_alembic_behind_head_acquires_lock_and_upgrades() -> None:
+    cfg = _azure_dev_settings()
     conn = MagicMock()
     conn.execute.side_effect = [
         MagicMock(scalar_one=MagicMock(return_value=0)),  # sp_getapplock ok
@@ -157,7 +96,7 @@ def test_7_alembic_behind_head_acquires_lock_and_upgrades() -> None:
     engine = _mock_engine_with_conn(conn)
 
     with (
-        patch.object(bootstrap, "get_alembic_head_revision", return_value="b7e3d9c14a22"),
+        patch.object(bootstrap, "get_alembic_head_revision", return_value="b3c4d5e6f7a8"),
         patch.object(bootstrap, "create_database_engine", return_value=engine),
         patch.object(bootstrap.alembic_command, "upgrade") as upg_mock,
     ):
@@ -168,18 +107,18 @@ def test_7_alembic_behind_head_acquires_lock_and_upgrades() -> None:
     engine.dispose.assert_called_once()
 
 
-def test_8_alembic_already_at_head_skips_upgrade() -> None:
-    cfg = _local_settings()
+def test_5_alembic_already_at_head_skips_upgrade() -> None:
+    cfg = _azure_dev_settings()
     conn = MagicMock()
     conn.execute.side_effect = [
         MagicMock(scalar_one=MagicMock(return_value=0)),
-        MagicMock(scalar=MagicMock(return_value="b7e3d9c14a22")),
+        MagicMock(scalar=MagicMock(return_value="b3c4d5e6f7a8")),
         MagicMock(),
     ]
     engine = _mock_engine_with_conn(conn)
 
     with (
-        patch.object(bootstrap, "get_alembic_head_revision", return_value="b7e3d9c14a22"),
+        patch.object(bootstrap, "get_alembic_head_revision", return_value="b3c4d5e6f7a8"),
         patch.object(bootstrap, "create_database_engine", return_value=engine),
         patch.object(bootstrap.alembic_command, "upgrade") as upg_mock,
     ):
@@ -189,8 +128,8 @@ def test_8_alembic_already_at_head_skips_upgrade() -> None:
     upg_mock.assert_not_called()
 
 
-def test_9_fresh_empty_database_without_alembic_version_upgrades_to_head() -> None:
-    cfg = _local_settings()
+def test_6_fresh_empty_azure_database_without_alembic_version_upgrades_to_head() -> None:
+    cfg = _azure_dev_settings()
     conn = MagicMock()
     conn.execute.side_effect = [
         MagicMock(scalar_one=MagicMock(return_value=0)),
@@ -202,7 +141,7 @@ def test_9_fresh_empty_database_without_alembic_version_upgrades_to_head() -> No
     engine = _mock_engine_with_conn(conn)
 
     with (
-        patch.object(bootstrap, "get_alembic_head_revision", return_value="b7e3d9c14a22"),
+        patch.object(bootstrap, "get_alembic_head_revision", return_value="b3c4d5e6f7a8"),
         patch.object(bootstrap, "create_database_engine", return_value=engine),
         patch.object(bootstrap.alembic_command, "upgrade") as upg_mock,
     ):
@@ -212,8 +151,8 @@ def test_9_fresh_empty_database_without_alembic_version_upgrades_to_head() -> No
     upg_mock.assert_called_once()
 
 
-def test_10_missing_schema_objects_fail_startup_verification() -> None:
-    cfg = _local_settings()
+def test_7_missing_schema_objects_fail_startup_verification() -> None:
+    cfg = _azure_dev_settings()
     degraded = bootstrap.DatabaseInitStatus(
         status="degraded",
         database_exists=True,
@@ -223,7 +162,7 @@ def test_10_missing_schema_objects_fail_startup_verification() -> None:
     )
 
     with (
-        patch.object(bootstrap, "ensure_database_exists", return_value=False),
+        patch.object(bootstrap, "_can_connect_target_database", return_value=True),
         patch.object(bootstrap, "run_alembic_migrations_locked", return_value=False),
         patch.object(bootstrap, "ensure_reference_data", return_value=0),
         patch.object(bootstrap, "verify_database_initialization", return_value=degraded),
@@ -232,9 +171,8 @@ def test_10_missing_schema_objects_fail_startup_verification() -> None:
         bootstrap.initialize_database_on_startup(cfg)
 
 
-def test_11_reference_data_seeding_is_idempotent() -> None:
-    cfg = _local_settings()
-    # First run: none exist -> inserts 4
+def test_8_reference_data_seeding_is_idempotent() -> None:
+    cfg = _azure_dev_settings()
     conn1 = MagicMock()
     conn1.execute.side_effect = [
         MagicMock(scalar_one=MagicMock(return_value=0)),
@@ -246,7 +184,6 @@ def test_11_reference_data_seeding_is_idempotent() -> None:
         MagicMock(scalar_one=MagicMock(return_value=0)),
         MagicMock(),
     ]
-    # Second run: all 4 exist -> inserts 0
     conn2 = MagicMock()
     conn2.execute.side_effect = [MagicMock(scalar_one=MagicMock(return_value=1)) for _ in range(4)]
 
@@ -259,21 +196,21 @@ def test_11_reference_data_seeding_is_idempotent() -> None:
         assert bootstrap.ensure_reference_data(cfg) == 0
 
 
-def test_12_repeated_startup_is_safe_and_idempotent() -> None:
-    cfg = _local_settings()
+def test_9_repeated_startup_is_safe_and_idempotent() -> None:
+    cfg = _azure_dev_settings()
     ready = bootstrap.DatabaseInitStatus(
         status="ready",
         database_exists=True,
         database_online=True,
-        current_revision="b7e3d9c14a22",
-        head_revision="b7e3d9c14a22",
+        current_revision="b3c4d5e6f7a8",
+        head_revision="b3c4d5e6f7a8",
         schemas_verified=True,
         tables_verified=True,
         procedures_verified=True,
         roles_verified=True,
     )
     with (
-        patch.object(bootstrap, "ensure_database_exists", return_value=False),
+        patch.object(bootstrap, "_can_connect_target_database", return_value=True),
         patch.object(bootstrap, "run_alembic_migrations_locked", return_value=False),
         patch.object(bootstrap, "ensure_reference_data", return_value=0),
         patch.object(bootstrap, "verify_database_initialization", return_value=ready),
@@ -285,24 +222,10 @@ def test_12_repeated_startup_is_safe_and_idempotent() -> None:
     assert r2.database_created is False
 
 
-def test_13_concurrent_creation_error_1801_is_handled_safely() -> None:
-    cfg = _local_settings()
-    conn = MagicMock()
-    race_exc = ProgrammingError(
-        "CREATE DATABASE", {}, Exception("Database 'MediConnectUnitTest' already exists. (1801)")
-    )
-    conn.execute.side_effect = [MagicMock(scalar=MagicMock(return_value=None)), race_exc]
-    engine = _mock_engine_with_conn(conn)
-
-    with patch.object(bootstrap, "create_engine", return_value=engine):
-        created = bootstrap.ensure_database_exists(cfg)
-
-    assert created is False
-
-
-def test_14_production_auto_create_and_auto_migrate_prohibited() -> None:
+def test_10_production_auto_create_and_auto_migrate_prohibited() -> None:
     prod_base: dict[str, object] = {
         "environment": "production",
+        "database_url": AZURE_TEST_MIG_URL,
         "db_auth_mode": "entra_managed_identity",
         "db_trust_server_certificate": False,
         "debug": False,
@@ -318,15 +241,15 @@ def test_14_production_auto_create_and_auto_migrate_prohibited() -> None:
         Settings(_env_file=None, db_auto_migrate=True, **prod_base)  # type: ignore[arg-type]
 
 
-def test_15_health_db_endpoint_reports_status_without_leaking_secrets() -> None:
-    cfg = _local_settings(db_auto_create=False, db_auto_migrate=False, db_auto_seed=False)
+def test_11_health_db_endpoint_reports_status_without_leaking_secrets() -> None:
+    cfg = _azure_dev_settings(db_auto_create=False, db_auto_migrate=False, db_auto_seed=False)
     app = create_app(cfg)
     ready = bootstrap.DatabaseInitStatus(
         status="ready",
         database_exists=True,
         database_online=True,
-        current_revision="b7e3d9c14a22",
-        head_revision="b7e3d9c14a22",
+        current_revision="b3c4d5e6f7a8",
+        head_revision="b3c4d5e6f7a8",
         schemas_verified=True,
         tables_verified=True,
         procedures_verified=True,
@@ -341,8 +264,8 @@ def test_15_health_db_endpoint_reports_status_without_leaking_secrets() -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ready"
-    assert body["alembic_revision"] == "b7e3d9c14a22"
+    assert body["database_provider"] == "azure_sql"
+    assert body["alembic_revision"] == "b3c4d5e6f7a8"
     assert body["roles_verified"] is True
     assert "app-secret-value" not in resp.text
-    assert "mig-secret-value" not in resp.text
     assert "PWD=" not in resp.text

@@ -1,9 +1,9 @@
 # MediConnect — Hospital Appointment Management & Telehealth Platform
 
 **Project Code:** `ACAD-AZR-2026-01`  
-**Architecture:** Modular Monolith (FastAPI) · Three Independent React Portals · Azure SQL / SQL Server 2022 · Event-Driven Azure Functions
+**Architecture:** Modular Monolith (FastAPI) · Three Independent React Portals · Microsoft Azure SQL Database (Cloud-Only) · Event-Driven Azure Functions
 
-MediConnect is an enterprise hospital outpatient appointment management and telehealth platform built for Microsoft Azure PaaS. It separates **Patient**, **Doctor**, and **Hospital Administrator** workflows across dedicated React portals backed by a 13-module Python FastAPI API, a 27-table SQL Server / Azure SQL schema, and strict Microsoft Entra authentication with server-side MFA enforcement.
+MediConnect is an enterprise hospital outpatient appointment management and telehealth platform built for Microsoft Azure PaaS. It separates **Patient**, **Doctor**, and **Hospital Administrator** workflows across dedicated React portals backed by a 13-module Python FastAPI API, a cloud-only Microsoft Azure SQL Database schema with strict multi-hospital tenant isolation, and Microsoft Entra authentication with server-side MFA enforcement.
 
 ---
 
@@ -16,7 +16,7 @@ MediConnect is an enterprise hospital outpatient appointment management and tele
 | **Frontend Portals (3 Apps)** | React 19, TypeScript (strict), Vite 6, Tailwind CSS v4, MSAL (`@azure/msal-react`), TanStack Query, React Router, Zod | `frontend/apps/{patient,doctor,admin}-portal` |
 | **Shared Frontend Packages** | Shared UI primitives, Axios API client (`401` handling), canonical TypeScript contracts, Zod schemas, Tailwind tokens | `frontend/packages/{ui,api-client,shared-types,validation,shared-config}` |
 | **Backend API** | Python 3.12, FastAPI (13-module Modular Monolith), Pydantic v2, `structlog` (redacted logging) | `backend/app/` |
-| **Database & Migrations** | SQL Server 2022 / Microsoft Azure SQL, SQLAlchemy 2.x, Alembic, ODBC Driver 18 + `pyodbc` | `backend/app/database/`, `backend/migrations/` |
+| **Database & Migrations** | Microsoft Azure SQL Database (Cloud-Only), SQLAlchemy 2.x, Alembic, ODBC Driver 18 + `pyodbc` | `backend/app/database/`, `backend/migrations/` |
 | **Background Workers** | Azure Functions (Python v2) + Azure Queue Storage / Azurite | `functions/` |
 | **Identity & Security** | Microsoft Entra External ID (Patients), Microsoft Entra ID + mandatory MFA (Doctors & Admins) | `backend/app/core/security.py`, `backend/app/modules/identity/` |
 | **Infrastructure as Code** | Modular Azure Bicep (`dev` / `test` / `prod` parameter files) | `infrastructure/` |
@@ -56,7 +56,7 @@ MediConnect/
 ├── scripts/                         # PowerShell automation helpers (dev checks, DB migration, Bicep lint)
 ├── tests/                           # Cross-portal Playwright end-to-end smoke tests (tests/e2e/)
 ├── .env.example                     # Safe environment template (copy to root .env for local setup)
-├── docker-compose.yml               # Local SQL Server 2022 & Azurite storage emulator stack
+├── docker-compose.yml               # Local Azurite storage emulator (and optional API container)
 └── Makefile                         # Developer task shortcuts
 ```
 
@@ -65,7 +65,7 @@ MediConnect/
 | Folder | Primary Use Case |
 |---|---|
 | `backend/app/modules/` | Houses the 13 domain modules: `identity`, `hospital`, `doctor`, `patient`, `scheduling`, `appointment`, `consultation`, `prescription`, `telehealth`, `documents`, `notification`, `audit`, and `reporting`. Each owns its SQLAlchemy models and business logic. |
-| `backend/migrations/` | Manages deterministic DDL via Alembic using the dedicated `mediconnect_migrator` SQL login (least-privilege separation from runtime `mediconnect_app`). |
+| `backend/migrations/` | Manages deterministic DDL via Alembic targeting Microsoft Azure SQL Database using a dedicated Entra migration identity (`DATABASE_MIGRATION_URL`, separated from least-privilege runtime `DATABASE_URL`). |
 | `frontend/apps/patient-portal/` | Allows patients to sign up/sign in via Entra External ID, complete onboarding (`PrivacyNotice` v1.0), and manage their profile & communication consents. |
 | `frontend/apps/doctor-portal/` | Dedicated workspace for MFA-verified doctors authenticated through Workforce Entra ID. |
 | `frontend/apps/admin-portal/` | Hospital Operations Command Center for MFA-verified Admins: live SQL Server KPI dashboard (`GET /api/v1/reporting/admin-dashboard`), 7-day trends, slot utilization, and governance views. |
@@ -82,8 +82,9 @@ MediConnect/
 
 - **Python 3.12+** and **[uv](https://docs.astral.sh/uv/)** (Python package & environment manager)
 - **Node.js 20+** and **[pnpm 10/11](https://pnpm.io/)** (`corepack enable`)
-- **Microsoft SQL Server 2022** (local Windows instance or Docker container) + **ODBC Driver 18 for SQL Server**
-- **Docker Desktop** *(optional, required only if running containerized SQL Server / Azurite via `docker-compose.yml`)*
+- **Microsoft Azure SQL Database** access (developer IP allowlisted on the Azure SQL firewall) + **ODBC Driver 18 for SQL Server**
+- **Azure CLI (`az login`)** for Microsoft Entra authentication against Azure SQL (`DB_AUTH_MODE=entra` / `entra_default`)
+- **Docker Desktop** *(optional, required only if running the local Azurite storage emulator via `docker-compose.yml`)*
 
 ---
 
@@ -108,42 +109,47 @@ Copy-Item frontend\apps\admin-portal\.env.example   frontend\apps\admin-portal\.
 
 > **Security Note:** `.env.example` files contain safe placeholders only. Store real passwords, tenant IDs, and client IDs strictly in your local `.env` files.
 
-### Step 2 — Start Data Services & Apply Database Migrations
+### Step 2 — Configure Azure SQL Connectivity & Verify Migrations
 
-If using Docker for SQL Server & Azurite:
+MediConnect uses a **cloud-only Azure SQL Database architecture**. Local SQL Server, Docker SQL Server, and SQLite fallbacks are disabled.
 
-```powershell
-docker compose up -d mssql azurite
-```
+1. Sign in to Azure CLI and select your MediConnect subscription:
+   ```powershell
+   az login
+   az account set --subscription "<YOUR_SUBSCRIPTION_ID>"
+   ```
+2. Set `DATABASE_PROVIDER=azure_sql`, `DATABASE_URL`, and `DATABASE_MIGRATION_URL` in your local `.env` pointing to your Microsoft Azure SQL Database (`*.database.windows.net`) with `Encrypt=yes&TrustServerCertificate=no`.
+3. Verify (or idempotently provision if missing) Azure SQL infrastructure via the dedicated infrastructure workflow:
+   ```powershell
+   # Verify existing Azure SQL server, firewall, Entra admin, database state, and connectivity
+   .\infrastructure\scripts\provision-azure-sql.ps1
 
-If using an existing local SQL Server 2022 instance, ensure Mixed Mode Authentication is enabled. You can either let MediConnect **automatically create, migrate, and initialize** the local database on backend startup (zero manual SSMS setup), or run Alembic manually:
-
-**Option A — Automatic Local Database Provisioning (Zero SSMS Setup):**
-
-Configure these variables in your local `.env` (never enable in `staging` or `production`):
-
-```env
-ENVIRONMENT=local
-DB_AUTO_CREATE=true
-DB_AUTO_MIGRATE=true
-DB_AUTO_SEED=true
-DB_BOOTSTRAP_AUTH_MODE=windows_integrated   # or sql_password with DB_BOOTSTRAP_USER & DB_BOOTSTRAP_PASSWORD
-```
-
-On startup, `backend/app/database/bootstrap.py`:
-1. Connects to `master` using the **separate bootstrap identity** (leaving `mediconnect_app` least-privilege without `sysadmin`).
-2. Creates the configured database if missing and maps `mediconnect_migrator` (`db_owner`) and `mediconnect_app` (`db_datareader`, `db_datawriter`).
-3. Acquires a SQL Server `sp_getapplock` so concurrent workers serialize Alembic upgrades to HEAD.
-4. Verifies `ONLINE` state, Alembic HEAD, required schemas (`dbo`, `sec`), tables, `sec.usp_record_global_audit_event`, and all 4 canonical roles (`SuperAdmin`, `HospitalAdmin`, `Doctor`, `Patient`).
-5. Exposes secret-free initialization verification at `GET /health/db`.
-
-**Option B — Manual Migration:**
-
-```powershell
-cd backend
-uv sync --python 3.12 --extra dev
-uv run alembic upgrade head
-```
+   # Optional: update your current developer workstation IP on the Azure SQL firewall
+   .\infrastructure\scripts\provision-azure-sql.ps1 -EnsureFirewallRule
+   ```
+4. Run the Azure SQL diagnostic CLI to confirm connectivity, TLS, Alembic revision, transaction commit/rollback, and connection pool recovery:
+   ```powershell
+   cd backend
+   uv sync --python 3.12 --extra dev
+   uv run python -m app.cli.check_database
+   ```
+5. Apply approved migrations directly against Azure SQL (uses `DATABASE_MIGRATION_URL` / Entra auth):
+   ```powershell
+   cd backend
+   uv run alembic current
+   uv run alembic upgrade head
+   ```
+6. Optionally start Azurite if testing local Blob/Queue storage:
+   ```powershell
+   docker compose up -d azurite
+   ```
+7. Or run the unified cloud-only startup workflow (Azure login → resource check → diagnostics → Alembic → FastAPI + portals):
+   ```powershell
+   .\scripts\dev-cloud.ps1 -CheckOnly        # Preflight verification only
+   .\scripts\dev-cloud.ps1 -StartPortals     # Preflight + FastAPI + all 3 portals
+   # or from frontend/: pnpm dev:cloud
+   ```
+8. Verify live cloud database health via `GET /health/live`, `GET /health/ready`, and `GET /health/db`.
 
 ### Step 3 — Provision Workforce Staff (`Admin` / `Doctor`)
 
@@ -256,3 +262,15 @@ pnpm -r build
 ```powershell
 .\scripts\dev-check.ps1
 ```
+
+---
+
+## Azure SQL Troubleshooting
+
+- **Serverless Auto-Pause Wake-Up (`40613` / `Login timeout expired`):** The dev database uses General Purpose Serverless with a 60-minute auto-pause delay. The first connection after idle automatically resumes compute (~20–45 seconds). `backend/app/database/connection.py` automatically retries transient Serverless wake-up errors; re-run `python -m app.cli.check_database` if a cold wake-up exceeds the initial window.
+- **Firewall Blocked (`40615` / Client IP not allowed):** If your workstation public IP changes, update the explicit single-IP firewall rule without opening public ranges:
+  ```powershell
+  .\infrastructure\scripts\provision-azure-sql.ps1 -EnsureFirewallRule
+  ```
+- **Entra Token / Migration Auth Failure (`18456`):** Refresh your Azure CLI session in the workforce tenant (`az login --tenant <ENTRA_STAFF_TENANT_ID>`) and verify the selected subscription (`az account show`).
+- **Missing or Local `DATABASE_URL`:** MediConnect fails closed if `DATABASE_URL` is missing, points to `localhost`/`127.0.0.1`/`mssql`/`sqlite`, or disables TLS verification. Always configure `DATABASE_URL` in root `.env` pointing to `*.database.windows.net`.

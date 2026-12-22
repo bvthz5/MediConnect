@@ -47,6 +47,11 @@ def _make_settings(**overrides: Any) -> Settings:
         "_env_file": None,
         "environment": "production",
         "auth_mode": "entra",
+        "database_provider": "azure_sql",
+        "database_url": (
+            "mssql+pyodbc://@sql-mc-prod.database.windows.net:1433/MediConnectProd"
+            "?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        ),
         "db_auth_mode": "entra_managed_identity",
         "db_trust_server_certificate": False,
         "debug": False,

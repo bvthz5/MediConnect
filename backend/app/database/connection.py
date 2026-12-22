@@ -1,18 +1,23 @@
-"""Azure SQL / SQL Server SQLAlchemy 2.x engine factory using ODBC Driver 18 + pyodbc.
+"""Microsoft Azure SQL Database SQLAlchemy 2.x engine factory (ODBC Driver 18 + pyodbc).
 
-Supports two authentication modes:
-- `entra_managed_identity` / `entra_default`: Entra-only authentication using Azure
-  DefaultAzureCredential / ManagedIdentityCredential injected via SQL_COPT_SS_ACCESS_TOKEN
-  (mandatory in staging/production per BR-04).
-- `sql_password`: Local Docker SQL Server 2022 development only (blocked in staging/prod).
+Cloud-only database architecture:
+- Connects exclusively to Microsoft Azure SQL Database configured via `DATABASE_URL`.
+- Supports Microsoft Entra authentication (`entra`, `entra_managed_identity`, `entra_default`)
+  via `SQL_COPT_SS_ACCESS_TOKEN` (mandatory in staging/production).
+- Supports temporary least-privilege contained SQL user auth (`sql_password`) in local/dev only
+  (strictly blocked in staging/production).
+- Handles Azure SQL Serverless wake-up delays via targeted transient-error retries only.
+- Never falls back to local SQL Server, Docker SQL Server, or SQLite.
+- Never logs passwords, access tokens, or full connection strings.
 """
 
 import struct
+import time
 from typing import Any
 from weakref import WeakSet
 
-from sqlalchemy import Engine, Pool, create_engine, event, pool
-from sqlalchemy.exc import DisconnectionError
+from sqlalchemy import Connection, Engine, Pool, create_engine, event, pool, text
+from sqlalchemy.exc import DisconnectionError, OperationalError
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
@@ -24,7 +29,85 @@ SQL_COPT_SS_ACCESS_TOKEN = 1256
 AZURE_SQL_TOKEN_SCOPE = "https://database.windows.net/.default"  # noqa: S105
 _RLS_HOOKED_ENGINES: WeakSet[Engine] = WeakSet()
 
+# Azure SQL Serverless wake-up and transient connectivity markers (never retry auth/firewall)
+_NON_RETRYABLE_DB_TOKENS: tuple[str, ...] = (
+    "login failed",
+    "permission was denied",
+    "permission denied",
+    "firewall",
+    "(18456)",
+    "(40615)",
+    "(262)",
+    "(229)",
+)
+_TRANSIENT_AZURE_SQL_TOKENS: tuple[str, ...] = (
+    "(40613)",  # Database is currently unavailable / Serverless resuming
+    "(40197)",  # Transient service error processing request
+    "(40501)",  # Service is currently busy
+    "(49918)",  # Not enough resources to process request
+    "(49919)",  # Cannot process create/update request
+    "(49920)",  # Too many operations in progress
+    "(258)",  # TCP Provider timeout / Serverless cold resume delay
+    "08001",  # Connection/login timeout during wake-up
+    "hyt00",  # Login timeout expired
+    "login timeout expired",
+    "not currently available",
+    "currently resuming",
+    "communication link failure",
+)
+
 _engine: Engine | None = None
+
+
+def is_transient_azure_sql_error(exc: Exception) -> bool:
+    """Return True only for retryable Azure SQL Serverless wake-up / transient errors."""
+    msg = str(exc).lower()
+    if any(token in msg for token in _NON_RETRYABLE_DB_TOKENS):
+        return False
+    if isinstance(exc, (OperationalError, TimeoutError, OSError)):
+        return any(token in msg for token in _TRANSIENT_AZURE_SQL_TOKENS) or isinstance(
+            exc, TimeoutError
+        )
+    return any(token in msg for token in _TRANSIENT_AZURE_SQL_TOKENS)
+
+
+def connect_with_serverless_retry(
+    engine: Engine,
+    *,
+    max_attempts: int = 3,
+    base_delay_seconds: float = 2.0,
+) -> tuple[Connection, int]:
+    """Open a verified Azure SQL connection, retrying transient Serverless wake-up delays.
+
+    Returns `(connection, attempts_used)`. Raises immediately on auth/firewall errors.
+    """
+    attempts = max(1, max_attempts)
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            conn = engine.connect()
+            try:
+                conn.execute(text("SELECT 1"))
+            except Exception:
+                conn.close()
+                raise
+            return conn, attempt
+        except Exception as exc:
+            last_exc = exc
+            if attempt >= attempts or not is_transient_azure_sql_error(exc):
+                raise
+            delay = base_delay_seconds * (2 ** (attempt - 1))
+            logger.warning(
+                "azure_sql_serverless_wakeup_retry",
+                attempt=attempt,
+                max_attempts=attempts,
+                retry_delay_s=delay,
+                error_type=type(exc).__name__,
+            )
+            if delay > 0:
+                time.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
 
 
 def _encode_azure_sql_token(raw_token: str) -> bytes:
@@ -34,7 +117,7 @@ def _encode_azure_sql_token(raw_token: str) -> bytes:
 
 
 def _clear_dbapi_tenant_context(dbapi_conn: Any) -> None:
-    """Clear SQL Server SESSION_CONTEXT tenant keys on a raw DBAPI connection."""
+    """Clear Azure SQL SESSION_CONTEXT tenant keys on a raw DBAPI connection."""
     cursor = dbapi_conn.cursor()
     try:
         cursor.execute("EXEC sec.usp_clear_tenant_context")
@@ -90,9 +173,13 @@ def create_database_engine(
     use_migration_credentials: bool = False,
     poolclass: type[Pool] | None = None,
 ) -> Engine:
-    """Construct a configured SQLAlchemy 2.x Engine for Microsoft Azure SQL / SQL Server."""
+    """Construct a configured SQLAlchemy 2.x Engine strictly for Microsoft Azure SQL."""
     cfg = settings or get_settings()
+    target = cfg.validate_database_configuration(
+        use_migration_credentials=use_migration_credentials
+    )
     url = cfg.build_sqlalchemy_url(use_migration_credentials=use_migration_credentials)
+    effective_auth = cfg.resolved_db_auth_mode(use_migration_credentials=use_migration_credentials)
 
     effective_poolclass = poolclass
     engine_kwargs: dict[str, Any] = {
@@ -106,7 +193,7 @@ def create_database_engine(
             engine_kwargs["poolclass"] = effective_poolclass
         engine_kwargs.update(
             {
-                "pool_pre_ping": True,
+                "pool_pre_ping": cfg.db_pool_pre_ping,
                 "pool_size": cfg.db_pool_size,
                 "max_overflow": cfg.db_max_overflow,
                 "pool_timeout": cfg.db_pool_timeout,
@@ -116,6 +203,18 @@ def create_database_engine(
 
     engine = create_engine(url, **engine_kwargs)
 
+    # Apply per-connection query timeout on pyodbc connections when supported
+    query_timeout = cfg.db_query_timeout
+    if isinstance(engine, Engine):
+
+        @event.listens_for(engine, "connect")
+        def _configure_query_timeout(dbapi_conn: Any, _conn_rec: Any) -> None:
+            if hasattr(dbapi_conn, "timeout"):
+                try:
+                    dbapi_conn.timeout = query_timeout
+                except Exception:
+                    logger.debug("Unable to set DBAPI query timeout.", exc_info=True)
+
     if (
         cfg.db_rls_enabled
         and not use_migration_credentials
@@ -123,13 +222,13 @@ def create_database_engine(
     ):
         _register_rls_pool_hooks(engine)
 
-    if cfg.db_auth_mode in ("entra_managed_identity", "entra_default"):
+    if effective_auth in ("entra_managed_identity", "entra_default"):
         from uuid import UUID
 
         from azure.identity import DefaultAzureCredential, ManagedIdentityCredential
 
         credential: Any
-        if cfg.db_auth_mode == "entra_managed_identity":
+        if effective_auth == "entra_managed_identity":
             if not cfg.azure_client_id:
                 raise ValueError(
                     "AZURE_CLIENT_ID (or MANAGED_IDENTITY_CLIENT_ID) must be set when "
@@ -155,19 +254,21 @@ def create_database_engine(
             attrs_before[SQL_COPT_SS_ACCESS_TOKEN] = _encode_azure_sql_token(access_token.token)
             cparams["attrs_before"] = attrs_before
 
-        logger.info(
-            "database_engine_configured",
-            auth_mode=cfg.db_auth_mode,
-            host=cfg.db_host,
-            database=cfg.db_name,
-            always_encrypted=cfg.db_always_encrypted,
-        )
+    logger.info(
+        "database_engine_configured",
+        provider=cfg.database_provider,
+        auth_mode=effective_auth,
+        host=target.host,
+        database=target.database,
+        always_encrypted=cfg.db_always_encrypted or target.column_encryption,
+        migration_mode=use_migration_credentials,
+    )
 
     return engine
 
 
 def get_engine() -> Engine:
-    """Return the singleton SQLAlchemy Engine, initializing lazily on first use."""
+    """Return the singleton Azure SQL SQLAlchemy Engine, initializing lazily on first use."""
     global _engine
     if _engine is None:
         _engine = create_database_engine()
