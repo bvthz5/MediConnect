@@ -29,8 +29,17 @@ DatabaseProviderName = Literal["azure_sql"]
 DatabaseAuthMode = Literal["entra", "entra_managed_identity", "entra_default", "sql_password"]
 ResolvedDatabaseAuthMode = Literal["entra_managed_identity", "entra_default", "sql_password"]
 AuthMode = Literal["entra", "dev_mock"]
-EmailProviderName = Literal["none", "microsoft_graph", "azure_communication_services"]
-EmailHtmlTransport = Literal["auto", "acs", "graph_mail"]
+EmailProviderName = Literal[
+    "none",
+    "microsoft_graph",
+    "smtp",
+    "resend",
+    "brevo",
+    "sendgrid",
+    "azure_communication_services",
+]
+BrandedEmailProviderSetting = Literal["auto", "none", "smtp", "resend", "brevo", "sendgrid"]
+EmailHtmlTransport = Literal["auto", "branded_provider", "acs", "graph_mail"]
 GraphAuthMode = Literal["managed_identity", "certificate", "client_secret"]
 TokenRevocationBackend = Literal["auto", "memory", "database", "redis"]
 
@@ -416,7 +425,17 @@ class Settings(BaseSettings):
     invitation_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
     invitation_max_send_count: int = Field(default=10, ge=1, le=50)
     email_branded_html_invitations: bool = False
+    email_branded_provider: BrandedEmailProviderSetting = "auto"
     email_html_transport: EmailHtmlTransport = "auto"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: str | None = Field(default=None, repr=False)
+    smtp_use_tls: bool = True
+    email_api_key: str | None = Field(default=None, repr=False)
+    email_api_base_url: str = ""
+    email_template_base_url: str = ""
+    email_support_address: str = ""
     acs_email_endpoint: str = ""
     acs_email_connection_string: str | None = Field(default=None, repr=False)
 
@@ -724,14 +743,27 @@ class Settings(BaseSettings):
         return bool(self.is_graph_invitation_configured and self.email_from_address.strip())
 
     @property
-    def resolved_branded_html_transport(self) -> Literal["acs", "graph_mail"] | None:
+    def is_branded_email_provider_configured(self) -> bool:
+        """True when a provider-independent SMTP/API transactional email provider is configured."""
+        from app.modules.notifications.email_provider import create_email_provider
+
+        return create_email_provider(self).verify_provider().configured
+
+    @property
+    def resolved_branded_html_transport(
+        self,
+    ) -> Literal["branded_provider", "acs", "graph_mail"] | None:
         """Select the active HTML delivery transport when branded invitations are enabled."""
         if not self.email_branded_html_invitations:
             return None
+        if self.email_html_transport == "branded_provider":
+            return "branded_provider" if self.is_branded_email_provider_configured else None
         if self.email_html_transport == "acs":
             return "acs" if self.is_acs_email_configured else None
         if self.email_html_transport == "graph_mail":
             return "graph_mail" if self.is_graph_mail_configured else None
+        if self.is_branded_email_provider_configured:
+            return "branded_provider"
         if self.is_acs_email_configured:
             return "acs"
         if self.is_graph_mail_configured:

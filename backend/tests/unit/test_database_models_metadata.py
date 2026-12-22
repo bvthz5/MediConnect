@@ -100,6 +100,15 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "DeliveryStatus",
         "DeliveryDetail",
         "GraphInvitationID",
+        "GraphRequestID",
+        "GraphCorrelationID",
+        "GraphErrorCode",
+        "InviteRedeemUrlProtected",
+        "EmailDeliveryStatus",
+        "EmailProvider",
+        "EmailProviderMessageID",
+        "EmailDeliveryDetail",
+        "EmailLastAttemptAt",
         "InvitedUserEntraOID",
         "RedirectURL",
         "SendCount",
@@ -451,7 +460,7 @@ def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
     assert len(tables) == 35
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 272
+    assert total_columns == 281
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]

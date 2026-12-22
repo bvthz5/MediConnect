@@ -493,6 +493,33 @@ class HospitalAdminInvitation(Base):
     graph_invitation_id: Mapped[str | None] = mapped_column(
         "GraphInvitationID", NVARCHAR(120), nullable=True
     )
+    graph_request_id: Mapped[str | None] = mapped_column(
+        "GraphRequestID", NVARCHAR(120), nullable=True
+    )
+    graph_correlation_id: Mapped[str | None] = mapped_column(
+        "GraphCorrelationID", NVARCHAR(120), nullable=True
+    )
+    graph_error_code: Mapped[str | None] = mapped_column(
+        "GraphErrorCode", NVARCHAR(100), nullable=True
+    )
+    invite_redeem_url_protected: Mapped[str | None] = mapped_column(
+        "InviteRedeemUrlProtected", NVARCHAR(1500), nullable=True
+    )
+    email_delivery_status: Mapped[str | None] = mapped_column(
+        "EmailDeliveryStatus", NVARCHAR(40), nullable=True
+    )
+    email_provider: Mapped[str | None] = mapped_column(
+        "EmailProvider", NVARCHAR(40), nullable=True
+    )
+    email_provider_message_id: Mapped[str | None] = mapped_column(
+        "EmailProviderMessageID", NVARCHAR(160), nullable=True
+    )
+    email_delivery_detail: Mapped[str | None] = mapped_column(
+        "EmailDeliveryDetail", NVARCHAR(500), nullable=True
+    )
+    email_last_attempt_at: Mapped[datetime | None] = mapped_column(
+        "EmailLastAttemptAt", DATETIME2(precision=3), nullable=True
+    )
     invited_user_entra_oid: Mapped[str | None] = mapped_column(
         "InvitedUserEntraOID", NVARCHAR(200), nullable=True
     )

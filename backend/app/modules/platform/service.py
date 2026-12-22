@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import math
+import secrets
 import threading
 import time
 import uuid
@@ -42,6 +46,7 @@ from app.integrations.email import (
     MicrosoftGraphDirectoryProvider,
     MicrosoftGraphInvitationProvider,
 )
+from app.integrations.email.microsoft_graph import TENANT_INVITATIONS_BLOCKED_MESSAGE
 from app.modules.appointment.models import Appointment, WaitingListEntry
 from app.modules.audit.models import AuditEvent, PatientRecordAccessLog
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
@@ -64,17 +69,26 @@ from app.modules.hospital.models import (
 )
 from app.modules.identity.models import Role, UserAccount, UserRole
 from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.notifications.email_service import MediConnectEmailService
 from app.modules.patient.models import Patient
 from app.modules.platform.schemas import (
     AuditLogItem,
     AuditLogListResponse,
     AuditOutcomeValue,
     AuthProviderHealth,
+    EmailDeliveryStateValue,
+    EntraInvitationStateValue,
     HealthStateValue,
     InvitationLifecycleStageValue,
     InvitationRecordStatusValue,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
+    PlatformEmailProviderStatusResponse,
+    PlatformEmailTemplateCatalogItem,
+    PlatformEmailTemplatePreviewRequest,
+    PlatformEmailTemplatePreviewResponse,
+    PlatformEmailTestSendRequest,
+    PlatformEmailTestSendResponse,
     PlatformEntraUserStatusResponse,
     PlatformHealthSnapshot,
     PlatformHospitalAdminInviteRequest,
@@ -92,6 +106,8 @@ from app.modules.platform.schemas import (
     PlatformHospitalSpecializationItem,
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
+    PlatformInvitationEmailResendResponse,
+    PlatformInvitationRedemptionCheckResponse,
     PlatformLinkAdminIdentityRequest,
     PlatformNameChangeRequestItem,
     PlatformNameChangeRequestListResponse,
@@ -116,6 +132,7 @@ from app.modules.platform.schemas import (
     PlatformUserListResponse,
     PlatformUserRestoreRequest,
     PlatformUserSummary,
+    RedemptionStateValue,
     RoleCatalogItem,
     SafeEnvironmentInfo,
     SchemaVerificationStatus,
@@ -450,15 +467,74 @@ def _derive_lifecycle_stage(
     return "Created"
 
 
+def _redeem_url_secret_key() -> bytes:
+    """Derive a deterministic server-side sealing key for stored Graph redemption URLs."""
+    cfg = get_settings()
+    seed = "|".join(
+        [
+            "mediconnect-redeem-url-seal-v1",
+            cfg.resolved_graph_tenant_id or cfg.entra_staff_tenant_id or "local",
+            cfg.graph_client_id or cfg.entra_staff_client_id or "mediconnect",
+        ]
+    ).encode("utf-8")
+    return hashlib.sha256(seed).digest()
+
+
+def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        block = hmac.new(
+            key, nonce + counter.to_bytes(4, "big"), hashlib.sha256
+        ).digest()
+        out.extend(block)
+        counter += 1
+    return bytes(out[:length])
+
+
+def _protect_redeem_url(url: str | None) -> str | None:
+    """Seal an actual Graph inviteRedeemUrl before DB persistence (never stored plaintext)."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return None
+    raw = cleaned.encode("utf-8")
+    key = _redeem_url_secret_key()
+    nonce = secrets.token_bytes(16)
+    stream = _keystream(key, nonce, len(raw))
+    cipher = bytes(a ^ b for a, b in zip(raw, stream, strict=True))
+    tag = hmac.new(key, nonce + cipher, hashlib.sha256).digest()[:16]
+    return "v1:" + base64.urlsafe_b64encode(nonce + cipher + tag).decode("ascii")
+
+
+def _unprotect_redeem_url(protected: str | None) -> str | None:
+    """Unseal a server-protected Graph inviteRedeemUrl for branded email retry only."""
+    cleaned = (protected or "").strip()
+    if not cleaned or not cleaned.startswith("v1:"):
+        return None
+    try:
+        blob = base64.urlsafe_b64decode(cleaned[3:].encode("ascii"))
+        if len(blob) <= 32:
+            return None
+        nonce, cipher, tag = blob[:16], blob[16:-16], blob[-16:]
+        key = _redeem_url_secret_key()
+        expected_tag = hmac.new(key, nonce + cipher, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected_tag):
+            return None
+        stream = _keystream(key, nonce, len(cipher))
+        return bytes(a ^ b for a, b in zip(cipher, stream, strict=True)).decode("utf-8")
+    except Exception:
+        return None
+
+
 def _derive_failure_guidance(delivery_status: str, detail: str | None) -> str | None:
-    """Return safe, actionable recovery guidance when Microsoft Graph submission failed."""
+    """Return safe, actionable recovery guidance when Microsoft Graph or email delivery failed."""
     lower = (detail or "").lower()
     if delivery_status == "not_configured":
         if "branded html" in lower or "acs_email_endpoint" in lower:
             return (
-                "Branded HTML invitation delivery is enabled without a configured HTML email "
-                "provider. Configure an Exchange Online sender in EMAIL_FROM_ADDRESS (with "
-                "Graph Mail.Send) or configure ACS_EMAIL_ENDPOINT and EMAIL_FROM_ADDRESS."
+                "Branded HTML invitation delivery is enabled without a configured email provider. "
+                "Configure SMTP (SMTP_HOST + EMAIL_FROM_ADDRESS) or an API provider "
+                "(Resend, Brevo, or SendGrid via EMAIL_BRANDED_PROVIDER + EMAIL_API_KEY)."
             )
         return (
             "Microsoft Graph B2B delivery is not configured (EMAIL_PROVIDER=none). "
@@ -467,6 +543,8 @@ def _derive_failure_guidance(delivery_status: str, detail: str | None) -> str | 
         )
     if delivery_status != "delivery_failed":
         return None
+    if "suspicious" in lower or "blocked for this directory" in lower:
+        return TENANT_INVITATIONS_BLOCKED_MESSAGE
     if (
         "exchange online" in lower
         or "mailbox" in lower
@@ -474,16 +552,15 @@ def _derive_failure_guidance(delivery_status: str, detail: str | None) -> str | 
         or "application access polic" in lower
     ):
         return (
-            "Microsoft Graph sendMail requires an active Exchange Online subscription and a "
-            "licensed, provisioned mailbox for EMAIL_FROM_ADDRESS (with no blocking Exchange "
-            "Application Access Policy). Assign an Exchange Online license to the sender or "
-            "configure an approved transactional email provider, then retry Resend Invitation."
+            "Microsoft Graph sendMail requires an active Exchange Online mailbox. "
+            "Configure a provider-independent SMTP or transactional email API provider "
+            "(Resend, Brevo, or SendGrid) and use Resend Branded Email."
         )
     if "mail.send" in lower or "missing_mail_send" in lower:
         return (
-            "Grant Microsoft Graph Application permission 'Mail.Send' with admin consent to "
-            "the configured Entra app registration and verify the sender has an active "
-            "Exchange Online mailbox."
+            "Microsoft Graph Mail.Send is unavailable (and requires an Exchange Online mailbox). "
+            "Configure a provider-independent SMTP or transactional email API provider "
+            "(Resend, Brevo, or SendGrid) for branded HTML invitations."
         )
     if (
         "redirect url" in lower
@@ -495,14 +572,10 @@ def _derive_failure_guidance(delivery_status: str, detail: str | None) -> str | 
             "Microsoft Graph B2B Invitations requires an https:// redirect URL with a fully "
             "qualified domain name (plain http:// and localhost are rejected). Update "
             "MEDICONNECT_INVITATION_REDIRECT_URL to an approved https:// URL, "
-            "restart the backend, and click Resend Invitation."
+            "restart the backend, and click Resubmit to Entra."
         )
-    if "suspicious" in lower or "blocked" in lower:
-        return (
-            "Microsoft Entra ID flagged or blocked this B2B guest invitation (e.g. suspicious "
-            "activity or tenant external collaboration policy). Review Microsoft Entra ID "
-            "Protection / External Collaboration logs and tenant risk policies before retrying."
-        )
+    if "blocked" in lower:
+        return TENANT_INVITATIONS_BLOCKED_MESSAGE
     if (
         "user.invite.all" in lower
         or "permission" in lower
@@ -526,7 +599,7 @@ def _derive_failure_guidance(delivery_status: str, detail: str | None) -> str | 
         )
     return (
         "Review Microsoft Graph configuration and Entra External Collaboration settings, "
-        "then use Resend Invitation to retry submission."
+        "then retry submission."
     )
 
 
@@ -553,6 +626,97 @@ def _derive_graph_redemption_status(
     if delivery_status in ("invitation_created", "graph_request_accepted"):
         return "PendingAcceptance"
     return None
+
+
+def _derive_separate_invitation_states(
+    inv_status: str,
+    delivery_status: str,
+    invitation: HospitalAdminInvitation | None,
+    *,
+    linked: bool,
+    account_status: str,
+) -> tuple[
+    EntraInvitationStateValue,
+    EmailDeliveryStateValue,
+    RedemptionStateValue,
+    bool,
+    bool,
+    bool,
+]:
+    """Compute independent Entra, Email, Redemption states and safe action eligibility."""
+    has_graph_invite = bool(invitation and invitation.graph_invitation_id)
+    has_protected_url = bool(invitation and invitation.invite_redeem_url_protected)
+    detail_lower = ((invitation.delivery_detail if invitation else None) or "").lower()
+    err_code = (invitation.graph_error_code if invitation else None) or ""
+    tenant_blocked = (
+        err_code == "tenant_invitations_blocked"
+        or "suspicious" in detail_lower
+        or "blocked for this directory" in detail_lower
+        or "temporarily blocked guest invitations" in detail_lower
+    )
+
+    if linked or (invitation and invitation.redeemed_at is not None):
+        entra_state: EntraInvitationStateValue = "Redeemed"
+        redemption_state: RedemptionStateValue = "Redeemed"
+    elif inv_status == "Revoked" or (invitation and invitation.invitation_status == "Revoked"):
+        entra_state = "Revoked"
+        redemption_state = "Revoked" if has_graph_invite else "NotApplicable"
+    elif inv_status == "Expired" or (invitation and invitation.invitation_status == "Expired"):
+        entra_state = "Expired"
+        redemption_state = "Expired" if has_graph_invite else "NotApplicable"
+    elif has_graph_invite:
+        entra_state = "Submitted"
+        redemption_state = "Pending"
+    elif delivery_status == "delivery_failed" or inv_status == "Failed":
+        entra_state = "SubmissionFailed"
+        redemption_state = "NotApplicable"
+    else:
+        entra_state = "NotSubmitted"
+        redemption_state = "NotApplicable"
+
+    stored_email_status = (invitation.email_delivery_status if invitation else None) or ""
+    if stored_email_status in ("sent", "accepted", "delivered"):
+        email_state: EmailDeliveryStateValue = "Sent"
+    elif stored_email_status == "email_failed":
+        email_state = "Failed"
+    elif stored_email_status == "not_configured":
+        email_state = "NotConfigured"
+    elif stored_email_status == "delivery_pending":
+        email_state = "Pending"
+    elif stored_email_status == "graph_native" or (
+        has_graph_invite and delivery_status == "invitation_created"
+    ):
+        email_state = "GraphNative"
+    elif delivery_status == "not_configured":
+        email_state = "NotConfigured"
+    else:
+        email_state = "NotSent"
+
+    is_inactive_account = account_status in (
+        AccountStatus.SUSPENDED.value,
+        AccountStatus.DISABLED.value,
+        AccountStatus.DEPROVISIONED.value,
+    )
+    can_resubmit_entra = (
+        not linked
+        and not is_inactive_account
+        and entra_state in ("NotSubmitted", "SubmissionFailed")
+    )
+    can_resend_branded_email = (
+        not linked
+        and not is_inactive_account
+        and has_graph_invite
+        and has_protected_url
+        and entra_state == "Submitted"
+    )
+    return (
+        entra_state,
+        email_state,
+        redemption_state,
+        tenant_blocked,
+        can_resubmit_entra,
+        can_resend_branded_email,
+    )
 
 
 def _build_admin_membership_item(
@@ -584,6 +748,20 @@ def _build_admin_membership_item(
     )
     raw_oid = (invitation.invited_user_entra_oid if invitation else None) or fallback_oid
     delivery_detail = invitation.delivery_detail if invitation else None
+    (
+        entra_inv_state,
+        email_deliv_state,
+        redemption_state,
+        tenant_blocked,
+        can_resubmit_entra,
+        can_resend_branded_email,
+    ) = _derive_separate_invitation_states(
+        inv_status,
+        delivery_status,
+        invitation,
+        linked=linked,
+        account_status=user.account_status,
+    )
     return PlatformHospitalAdminMembershipItem(
         membership_id=membership.membership_id,
         invitation_id=invitation.invitation_id if invitation else None,
@@ -599,11 +777,23 @@ def _build_admin_membership_item(
         invitation_record_status=inv_record_status,
         membership_status="Active" if membership.is_active else "Inactive",
         entra_identity_status="Verified" if linked else "PendingVerification",
+        entra_invitation_status=entra_inv_state,
+        email_delivery_state=email_deliv_state,
+        redemption_status=redemption_state,
         lifecycle_stage=lifecycle_stage,
         delivery_status=delivery_status,  # type: ignore[arg-type]
         delivery_detail=delivery_detail,
         failure_guidance=_derive_failure_guidance(delivery_status, delivery_detail),
         graph_invitation_id=invitation.graph_invitation_id if invitation else None,
+        graph_request_id=invitation.graph_request_id if invitation else None,
+        graph_correlation_id=invitation.graph_correlation_id if invitation else None,
+        graph_error_code=invitation.graph_error_code if invitation else None,
+        tenant_invitations_blocked=tenant_blocked,
+        email_provider=invitation.email_provider if invitation else None,
+        email_provider_message_id=invitation.email_provider_message_id if invitation else None,
+        email_delivery_detail=invitation.email_delivery_detail if invitation else None,
+        can_resubmit_entra=can_resubmit_entra,
+        can_resend_branded_email=can_resend_branded_email,
         invited_user_entra_oid_masked=_mask_entra_oid(raw_oid),
         graph_redemption_status=_derive_graph_redemption_status(
             inv_status, delivery_status, invitation, linked=linked
@@ -841,7 +1031,9 @@ class PlatformRepository:
         except Exception:
             db_ok = False
         email_configured = (
-            settings.is_graph_invitation_configured or settings.is_acs_email_configured
+            settings.is_graph_invitation_configured
+            or settings.is_branded_email_provider_configured
+            or settings.is_acs_email_configured
         )
         health_snapshot = PlatformHealthSnapshot(
             overall_status="healthy" if db_ok else "unavailable",
@@ -1919,10 +2111,12 @@ class PlatformService:
         repository: PlatformRepository,
         invitation_provider: EntraB2BInvitationProvider | None = None,
         directory_provider: EntraDirectoryUserProvider | None = None,
+        email_service: MediConnectEmailService | None = None,
     ) -> None:
         self.repository = repository
         self._invitation_provider = invitation_provider
         self._directory_provider = directory_provider
+        self._email_service = email_service
 
     @property
     def invitation_provider(self) -> EntraB2BInvitationProvider:
@@ -1935,6 +2129,12 @@ class PlatformService:
         if self._directory_provider is None:
             self._directory_provider = MicrosoftGraphDirectoryProvider(get_settings())
         return self._directory_provider
+
+    @property
+    def email_service(self) -> MediConnectEmailService:
+        if self._email_service is None:
+            self._email_service = MediConnectEmailService(get_settings())
+        return self._email_service
 
     def get_dashboard(
         self, principal: AuthenticatedPrincipal, *, days: int = 30
@@ -3779,6 +3979,15 @@ class PlatformService:
                         "guarantee recipient inbox delivery). Membership will activate after the "
                         "invitee redeems the invitation and completes Entra MFA verification."
                     )
+            elif graph_res.outcome == "email_delivery_failed":
+                inv_db_status = "Pending"
+                deliv_status = "delivery_failed"
+                delivery_note = (
+                    "Invitation created — email delivery failed. Microsoft Entra created the "
+                    "B2B invitation, but the branded HTML email could not be sent. Use Resend "
+                    "Branded Email after configuring your email provider (without creating a "
+                    "duplicate Entra invitation)."
+                )
             elif graph_res.outcome == "not_configured":
                 inv_db_status = "Pending"
                 deliv_status = "not_configured"
@@ -3804,10 +4013,28 @@ class PlatformService:
                 delivery_status=deliv_status,
                 delivery_detail=(graph_res.error_detail or delivery_note)[:500],
                 graph_invitation_id=graph_res.graph_invitation_id,
+                graph_request_id=graph_res.graph_request_id,
+                graph_correlation_id=graph_res.graph_correlation_id,
+                graph_error_code=graph_res.error_code,
+                invite_redeem_url_protected=_protect_redeem_url(graph_res.invite_redeem_url),
+                email_delivery_status=graph_res.email_delivery_status
+                or ("not_configured" if deliv_status == "not_configured" else "not_sent"),
+                email_provider=graph_res.email_provider,
+                email_provider_message_id=graph_res.email_provider_message_id,
+                email_delivery_detail=(
+                    graph_res.email_delivery_detail[:500]
+                    if graph_res.email_delivery_detail
+                    else None
+                ),
+                email_last_attempt_at=(
+                    now
+                    if graph_res.email_delivery_status in ("sent", "accepted", "email_failed")
+                    else None
+                ),
                 invited_user_entra_oid=graph_res.invited_user_oid,
                 redirect_url=redirect_url,
-                send_count=1 if sent_ok else 0,
-                last_sent_at=now if sent_ok else None,
+                send_count=1 if (sent_ok or bool(graph_res.graph_invitation_id)) else 0,
+                last_sent_at=now if (sent_ok or bool(graph_res.graph_invitation_id)) else None,
                 expires_at=expires_at,
                 invited_by_user_id=principal.user_id,
             )
@@ -4033,6 +4260,13 @@ class PlatformService:
                         "email with MediConnect plain-text message; Graph acceptance does not "
                         "guarantee recipient inbox delivery)."
                     )
+            elif graph_res.outcome == "email_delivery_failed":
+                inv_db_status = "Pending"
+                deliv_status = "delivery_failed"
+                delivery_note = (
+                    "Invitation created — email delivery failed. Use Resend Branded Email "
+                    "to retry sending the email without creating another Entra invitation."
+                )
             elif graph_res.outcome == "not_configured":
                 inv_db_status = "Pending"
                 deliv_status = "not_configured"
@@ -4065,10 +4299,27 @@ class PlatformService:
                     delivery_status=deliv_status,
                     delivery_detail=(graph_res.error_detail or delivery_note)[:500],
                     graph_invitation_id=graph_res.graph_invitation_id,
+                    graph_request_id=graph_res.graph_request_id,
+                    graph_correlation_id=graph_res.graph_correlation_id,
+                    graph_error_code=graph_res.error_code,
+                    invite_redeem_url_protected=_protect_redeem_url(graph_res.invite_redeem_url),
+                    email_delivery_status=graph_res.email_delivery_status,
+                    email_provider=graph_res.email_provider,
+                    email_provider_message_id=graph_res.email_provider_message_id,
+                    email_delivery_detail=(
+                        graph_res.email_delivery_detail[:500]
+                        if graph_res.email_delivery_detail
+                        else None
+                    ),
+                    email_last_attempt_at=(
+                        now
+                        if graph_res.email_delivery_status in ("sent", "accepted", "email_failed")
+                        else None
+                    ),
                     invited_user_entra_oid=graph_res.invited_user_oid,
                     redirect_url=redirect_url,
-                    send_count=1 if sent_ok else 0,
-                    last_sent_at=now if sent_ok else None,
+                    send_count=1 if (sent_ok or bool(graph_res.graph_invitation_id)) else 0,
+                    last_sent_at=now if (sent_ok or bool(graph_res.graph_invitation_id)) else None,
                     expires_at=expires_at,
                     invited_by_user_id=principal.user_id,
                 )
@@ -4078,11 +4329,28 @@ class PlatformService:
                 latest_inv.delivery_status = deliv_status
                 latest_inv.delivery_detail = (graph_res.error_detail or delivery_note)[:500]
                 latest_inv.redirect_url = redirect_url
+                latest_inv.graph_request_id = graph_res.graph_request_id
+                latest_inv.graph_correlation_id = graph_res.graph_correlation_id
+                latest_inv.graph_error_code = graph_res.error_code
                 if graph_res.graph_invitation_id:
                     latest_inv.graph_invitation_id = graph_res.graph_invitation_id
+                if graph_res.invite_redeem_url:
+                    latest_inv.invite_redeem_url_protected = _protect_redeem_url(
+                        graph_res.invite_redeem_url
+                    )
+                if graph_res.email_delivery_status:
+                    latest_inv.email_delivery_status = graph_res.email_delivery_status
+                if graph_res.email_provider:
+                    latest_inv.email_provider = graph_res.email_provider
+                if graph_res.email_provider_message_id:
+                    latest_inv.email_provider_message_id = graph_res.email_provider_message_id
+                if graph_res.email_delivery_detail:
+                    latest_inv.email_delivery_detail = graph_res.email_delivery_detail[:500]
+                if graph_res.email_delivery_status in ("sent", "accepted", "email_failed"):
+                    latest_inv.email_last_attempt_at = now
                 if graph_res.invited_user_oid:
                     latest_inv.invited_user_entra_oid = graph_res.invited_user_oid
-                if sent_ok:
+                if sent_ok or bool(graph_res.graph_invitation_id):
                     latest_inv.send_count = int(latest_inv.send_count or 0) + 1
                     latest_inv.last_sent_at = now
                 latest_inv.expires_at = expires_at
@@ -4119,6 +4387,306 @@ class PlatformService:
                 email_delivery_note=delivery_note,
                 graph_http_status=graph_res.http_status,
             )
+
+    def resend_hospital_admin_branded_email(
+        self,
+        principal: AuthenticatedPrincipal,
+        membership_id: int,
+        correlation_id: str | None,
+    ) -> PlatformInvitationEmailResendResponse:
+        """Retry branded HTML email delivery for an existing real Graph invitation ONLY.
+
+        Never calls Microsoft Graph /invitations or creates duplicate Entra invitations.
+        """
+        _require_super_admin(principal)
+        row = self.repository.session.execute(
+            select(HospitalMembership, Hospital, UserAccount, Role)
+            .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+            .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(
+                HospitalMembership.membership_id == membership_id,
+                Role.role_name != RoleName.SUPER_ADMIN.value,
+            )
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
+        membership, hospital, user, _role = row
+        latest_inv = select_current_hospital_admin_invitation(
+            self.repository.session,
+            membership_id=membership_id,
+        )
+        if latest_inv is None or not latest_inv.graph_invitation_id:
+            raise DomainValidationError(
+                "Cannot resend branded email because no Microsoft Entra invitation has been "
+                "created yet. Use Resubmit to Entra first."
+            )
+        latest_status = _derive_invitation_record_status(latest_inv)
+        if latest_status in ("Accepted", "Revoked", "Expired") or latest_inv.redeemed_at:
+            raise DomainValidationError(
+                f"Cannot resend branded email when invitation status is '{latest_status}'."
+            )
+
+        redeem_url = _unprotect_redeem_url(latest_inv.invite_redeem_url_protected)
+        if not redeem_url:
+            raise DomainValidationError(
+                "No stored Microsoft Graph redemption URL is available for this invitation. "
+                "Use Resubmit to Entra to obtain a fresh redemption link."
+            )
+
+        settings = get_settings()
+        now = datetime.now(UTC)
+        idempotency_key = f"mc-invite-email-{latest_inv.invitation_id}-{int(now.timestamp())}"
+        _, send_res = self.email_service.send_template_email(
+            template_key="hospital_admin_invitation",
+            recipient_email=latest_inv.invited_email,
+            recipient_name=latest_inv.display_name,
+            context={
+                "recipient_name": latest_inv.display_name,
+                "recipient_email": latest_inv.invited_email,
+                "hospital_name": hospital.hospital_name,
+                "hospital_code": hospital.hospital_code,
+                "role_name": RoleName.HOSPITAL_ADMIN.value,
+                "inviter_name": principal.display_name or settings.email_from_name,
+                "cta_url": redeem_url,
+                "expires_at": latest_inv.expires_at,
+                "brand_name": settings.email_from_name,
+            },
+            idempotency_key=idempotency_key,
+        )
+
+        latest_inv.email_provider = send_res.provider
+        latest_inv.email_last_attempt_at = now
+        if send_res.accepted:
+            latest_inv.email_delivery_status = "sent"
+            latest_inv.email_provider_message_id = send_res.message_id
+            latest_inv.email_delivery_detail = (
+                f"Branded HTML invitation email submitted via {send_res.provider}."
+            )
+            if latest_inv.delivery_status == "delivery_failed":
+                latest_inv.delivery_status = "invitation_created"
+                latest_inv.delivery_detail = latest_inv.email_delivery_detail
+            audit_event_type = "HospitalAdminBrandedEmailSent"
+            detail_msg = latest_inv.email_delivery_detail
+        elif send_res.status == "not_configured":
+            latest_inv.email_delivery_status = "not_configured"
+            latest_inv.email_delivery_detail = (
+                send_res.error_detail or "Branded email provider is not configured."
+            )[:500]
+            audit_event_type = "HospitalAdminBrandedEmailFailed"
+            detail_msg = latest_inv.email_delivery_detail
+        else:
+            latest_inv.email_delivery_status = "email_failed"
+            latest_inv.email_delivery_detail = (
+                send_res.error_detail or "Branded HTML email delivery failed."
+            )[:500]
+            audit_event_type = "HospitalAdminBrandedEmailFailed"
+            detail_msg = latest_inv.email_delivery_detail
+
+        latest_inv.updated_at = now
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type=audit_event_type,
+            entity_name="HospitalMembership",
+            entity_id=str(membership_id),
+            summary=(
+                f"Branded email retry for invitation #{latest_inv.invitation_id} "
+                f"({latest_inv.invited_email}) at '{hospital.hospital_code}': "
+                f"provider={send_res.provider}, status={send_res.status}."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=hospital.hospital_id,
+        )
+        self.repository.commit()
+        item = _build_admin_membership_item(membership, hospital, user, latest_inv)
+        return PlatformInvitationEmailResendResponse(
+            membership=item,
+            email_sent=send_res.accepted,
+            email_provider=send_res.provider,
+            email_delivery_state=item.email_delivery_state,
+            provider_message_id=send_res.message_id,
+            detail=detail_msg,
+        )
+
+    def check_hospital_admin_redemption_status(
+        self,
+        principal: AuthenticatedPrincipal,
+        membership_id: int,
+        correlation_id: str | None,
+    ) -> PlatformInvitationRedemptionCheckResponse:
+        """Inspect live Entra guest/redemption state without creating duplicate invitations."""
+        _require_super_admin(principal)
+        row = self.repository.session.execute(
+            select(HospitalMembership, Hospital, UserAccount, Role)
+            .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+            .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(
+                HospitalMembership.membership_id == membership_id,
+                Role.role_name != RoleName.SUPER_ADMIN.value,
+            )
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
+        membership, hospital, user, _role = row
+        latest_inv = select_current_hospital_admin_invitation(
+            self.repository.session,
+            membership_id=membership_id,
+        )
+        item = _build_admin_membership_item(membership, hospital, user, latest_inv)
+        if latest_inv is None or (
+            not latest_inv.graph_invitation_id and not latest_inv.invited_user_entra_oid
+        ):
+            return PlatformInvitationRedemptionCheckResponse(
+                membership=item,
+                directory_status="not_submitted",
+                redemption_status=item.redemption_status,
+                entra_oid_masked=item.invited_user_entra_oid_masked,
+                detail="No Microsoft Entra invitation has been created for this membership yet.",
+            )
+
+        target_oid = latest_inv.invited_user_entra_oid or (
+            None
+            if user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+            else user.external_subject_id
+        )
+        if not target_oid:
+            return PlatformInvitationRedemptionCheckResponse(
+                membership=item,
+                directory_status="not_linked",
+                redemption_status=item.redemption_status,
+                entra_oid_masked=None,
+                detail="No Entra guest Object ID is recorded for this invitation.",
+            )
+
+        dir_res = self.directory_provider.get_user_status(target_oid)
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="HospitalAdminRedemptionChecked",
+            entity_name="HospitalMembership",
+            entity_id=str(membership_id),
+            summary=(
+                f"Checked Entra redemption/directory status for membership #{membership_id} "
+                f"at '{hospital.hospital_code}': directory_status={dir_res.status}."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=hospital.hospital_id,
+        )
+        self.repository.commit()
+        return PlatformInvitationRedemptionCheckResponse(
+            membership=item,
+            directory_status=dir_res.status,
+            redemption_status=item.redemption_status,
+            entra_oid_masked=_mask_entra_oid(target_oid),
+            detail=(
+                dir_res.error_detail
+                or (
+                    f"Entra directory status: {dir_res.status}; "
+                    f"redemption status: {item.redemption_status}."
+                )
+            ),
+        )
+
+    def get_email_provider_status(
+        self,
+        principal: AuthenticatedPrincipal,
+    ) -> PlatformEmailProviderStatusResponse:
+        """Return secret-free branded email provider status and template catalog."""
+        _require_super_admin(principal)
+        settings = get_settings()
+        ver = self.email_service.verify_provider()
+        catalog = [
+            PlatformEmailTemplateCatalogItem(
+                template_key=entry["template_key"],  # type: ignore[arg-type]
+                label=entry["label"],
+                eyebrow=entry["eyebrow"],
+            )
+            for entry in self.email_service.list_available_templates()
+        ]
+        return PlatformEmailProviderStatusResponse(
+            provider=ver.provider,
+            configured=ver.configured,
+            branded_html_enabled=settings.email_branded_html_invitations,
+            sender_name=ver.sender_name,
+            sender_address=ver.sender_address,
+            connection_status=ver.connection_status,
+            detail=ver.detail,
+            available_templates=catalog,
+        )
+
+    def preview_email_template(
+        self,
+        principal: AuthenticatedPrincipal,
+        payload: PlatformEmailTemplatePreviewRequest,
+    ) -> PlatformEmailTemplatePreviewResponse:
+        """Render a safe HTML + plain-text preview using sample data only (never sends)."""
+        _require_super_admin(principal)
+        rendered = self.email_service.preview_template(
+            payload.template_key,
+            overrides={
+                "recipient_name": payload.recipient_name,
+                "hospital_name": payload.hospital_name,
+                "hospital_code": payload.hospital_code,
+                "role_name": payload.role_name,
+                "inviter_name": payload.inviter_name,
+            },
+        )
+        return PlatformEmailTemplatePreviewResponse(
+            template_key=rendered.template_key,
+            subject=rendered.subject,
+            html_body=rendered.html_body,
+            plain_body=rendered.plain_body,
+            is_sample_preview=True,
+            rendering_status="rendered",
+        )
+
+    def send_test_email(
+        self,
+        principal: AuthenticatedPrincipal,
+        payload: PlatformEmailTestSendRequest,
+        correlation_id: str | None,
+    ) -> PlatformEmailTestSendResponse:
+        """Send an explicitly confirmed sample test email through the configured provider."""
+        _require_super_admin(principal)
+        ver = self.email_service.verify_provider()
+        test_key = f"mc-test-email-{payload.template_key}-{correlation_id or int(time.time())}"
+        rendered, res = self.email_service.send_test_email(
+            template_key=payload.template_key,
+            recipient_email=payload.recipient_email,
+            confirmed=payload.confirm_send,
+            idempotency_key=test_key,
+        )
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="PlatformTestEmailSubmitted",
+            entity_name="EmailProvider",
+            entity_id=ver.provider,
+            summary=(
+                f"Admin test email template='{payload.template_key}' "
+                f"provider='{res.provider}' status='{res.status}'."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=None,
+        )
+        self.repository.commit()
+        return PlatformEmailTestSendResponse(
+            template_key=payload.template_key,
+            provider=res.provider,
+            provider_configured=ver.configured,
+            sender_address=ver.sender_address,
+            connection_status=ver.connection_status,
+            rendering_status="rendered" if rendered is not None else "not_rendered",
+            submission_status=res.status,
+            provider_message_id=res.message_id,
+            detail=(
+                res.error_detail
+                or (
+                    f"Test email accepted by {res.provider}."
+                    if res.accepted
+                    else "Test email was not sent."
+                )
+            ),
+        )
 
     def create_new_hospital_admin_invitation(
         self,
@@ -4194,6 +4762,13 @@ class PlatformService:
                 "New Microsoft Graph B2B invitation submitted (previous invitation history "
                 "preserved; Graph acceptance does not guarantee recipient inbox delivery)."
             )
+        elif graph_res.outcome == "email_delivery_failed":
+            inv_db_status = "Pending"
+            deliv_status = "delivery_failed"
+            delivery_note = (
+                graph_res.error_detail
+                or "Invitation created — branded email delivery failed. Use Resend Branded Email."
+            )
         elif graph_res.outcome == "not_configured":
             inv_db_status = "Pending"
             deliv_status = "not_configured"
@@ -4218,10 +4793,27 @@ class PlatformService:
             delivery_status=deliv_status,
             delivery_detail=(graph_res.error_detail or delivery_note)[:500],
             graph_invitation_id=graph_res.graph_invitation_id,
+            graph_request_id=graph_res.graph_request_id,
+            graph_correlation_id=graph_res.graph_correlation_id,
+            graph_error_code=graph_res.error_code,
+            invite_redeem_url_protected=_protect_redeem_url(graph_res.invite_redeem_url),
+            email_delivery_status=graph_res.email_delivery_status,
+            email_provider=graph_res.email_provider,
+            email_provider_message_id=graph_res.email_provider_message_id,
+            email_delivery_detail=(
+                graph_res.email_delivery_detail[:500]
+                if graph_res.email_delivery_detail
+                else None
+            ),
+            email_last_attempt_at=(
+                now
+                if graph_res.email_delivery_status in ("sent", "accepted", "email_failed")
+                else None
+            ),
             invited_user_entra_oid=graph_res.invited_user_oid,
             redirect_url=redirect_url,
-            send_count=1 if sent_ok else 0,
-            last_sent_at=now if sent_ok else None,
+            send_count=1 if (sent_ok or bool(graph_res.graph_invitation_id)) else 0,
+            last_sent_at=now if (sent_ok or bool(graph_res.graph_invitation_id)) else None,
             expires_at=expires_at,
             invited_by_user_id=principal.user_id,
         )
@@ -4937,7 +5529,9 @@ class PlatformService:
             )
 
         email_configured = (
-            settings.is_graph_invitation_configured or settings.is_acs_email_configured
+            settings.is_graph_invitation_configured
+            or settings.is_branded_email_provider_configured
+            or settings.is_acs_email_configured
         )
         blob_configured = bool(settings.azure_storage_account_url.strip())
         queue_configured = bool(settings.azure_queue_account_url.strip())

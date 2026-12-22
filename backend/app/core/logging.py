@@ -30,6 +30,9 @@ REDACTED_KEYS = frozenset(
         "phone",
         "cookie",
         "api_key",
+        "email_api_key",
+        "smtp_password",
+        "invite_redeem_url",
         "sas_token",
     }
 )

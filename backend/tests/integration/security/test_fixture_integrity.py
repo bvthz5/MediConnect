@@ -22,19 +22,22 @@ from tests.integration.security.fixtures.identities import (
 
 
 def _settings_for_db(db_name: str) -> Settings:
+    db_url = (
+        f"mssql+pyodbc://mediconnect_app:UnusedInMemoryTest!123"
+        f"@sql-test.database.windows.net:1433/{db_name}"
+        f"?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no"
+        if db_name
+        else ""
+    )
     return Settings(
         _env_file=None,
         environment="local",
         auth_mode="dev_mock",
         dev_auth_allow_insecure_local=True,
         mediconnect_bootstrap_admin_enabled=False,
+        database_url=db_url,
         db_auth_mode="sql_password",
-        db_host="localhost",
-        db_port=1433,
-        db_name=db_name,
-        db_user="mediconnect_app",
-        db_password="UnusedInMemoryTest!123",
-        db_trust_server_certificate=True,
+        db_trust_server_certificate=False,
     )
 
 

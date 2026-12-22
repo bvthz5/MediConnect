@@ -16,10 +16,17 @@ import type {
   PlatformDoctorListResponse,
   PlatformDoctorSummary,
   PlatformDoctorUpdateRequest,
+  PlatformEmailProviderStatusResponse,
+  PlatformEmailTemplatePreviewRequest,
+  PlatformEmailTemplatePreviewResponse,
+  PlatformEmailTestSendRequest,
+  PlatformEmailTestSendResponse,
   PlatformHospitalAdminInviteRequest,
   PlatformHospitalAdminInviteResponse,
   PlatformHospitalAdminListResponse,
   PlatformHospitalAdminMembershipItem,
+  PlatformInvitationEmailResendResponse,
+  PlatformInvitationRedemptionCheckResponse,
   PlatformHospitalCreateRequest,
   PlatformHospitalDetailResponse,
   PlatformHospitalListResponse,
@@ -88,6 +95,7 @@ export const platformKeys = {
   settings: ["platform", "settings"] as const,
   notifications: ["platform", "notifications"] as const,
   systemHealth: ["platform", "system-health"] as const,
+  emailProviderStatus: ["platform", "email-provider-status"] as const,
   // Clinical Directory keys
   clinicalDepartments: (params: Record<string, string>) =>
     ["platform", "clinical", "departments", params] as const,
@@ -279,10 +287,38 @@ export function resendPlatformHospitalAdminInvitation(
   return adminApiClient.resendPlatformHospitalAdminInvitation(membershipId);
 }
 
+export function resendPlatformHospitalAdminBrandedEmail(
+  membershipId: number,
+): Promise<PlatformInvitationEmailResendResponse> {
+  return adminApiClient.resendPlatformHospitalAdminBrandedEmail(membershipId);
+}
+
+export function checkPlatformHospitalAdminRedemption(
+  membershipId: number,
+): Promise<PlatformInvitationRedemptionCheckResponse> {
+  return adminApiClient.checkPlatformHospitalAdminRedemption(membershipId);
+}
+
 export function createNewPlatformHospitalAdminInvitation(
   membershipId: number,
 ): Promise<PlatformHospitalAdminInviteResponse> {
   return adminApiClient.createNewPlatformHospitalAdminInvitation(membershipId);
+}
+
+export function fetchPlatformEmailProviderStatus(): Promise<PlatformEmailProviderStatusResponse> {
+  return adminApiClient.getPlatformEmailProviderStatus();
+}
+
+export function previewPlatformEmailTemplate(
+  payload: PlatformEmailTemplatePreviewRequest,
+): Promise<PlatformEmailTemplatePreviewResponse> {
+  return adminApiClient.previewPlatformEmailTemplate(payload);
+}
+
+export function sendPlatformTestEmail(
+  payload: PlatformEmailTestSendRequest,
+): Promise<PlatformEmailTestSendResponse> {
+  return adminApiClient.sendPlatformTestEmail(payload);
 }
 
 export function setPlatformHospitalAdminActive(

@@ -687,6 +687,38 @@ export type PlatformInvitationLifecycleStage =
   | "Expired"
   | "Revoked";
 
+export type PlatformEntraInvitationState =
+  | "NotSubmitted"
+  | "SubmissionFailed"
+  | "Submitted"
+  | "Redeemed"
+  | "Revoked"
+  | "Expired";
+
+export type PlatformEmailDeliveryState =
+  | "NotSent"
+  | "NotConfigured"
+  | "Pending"
+  | "Sent"
+  | "Failed"
+  | "GraphNative";
+
+export type PlatformRedemptionState =
+  | "NotApplicable"
+  | "Pending"
+  | "Redeemed"
+  | "Expired"
+  | "Revoked";
+
+export type PlatformEmailTemplateKey =
+  | "hospital_admin_invitation"
+  | "doctor_invitation"
+  | "welcome"
+  | "invitation_reminder"
+  | "account_suspended"
+  | "account_activated"
+  | "invitation_revoked";
+
 export interface PlatformHospitalAdminMembershipItem {
   membership_id: number;
   invitation_id?: number | null;
@@ -709,6 +741,18 @@ export interface PlatformHospitalAdminMembershipItem {
   graph_invitation_id?: string | null;
   invited_user_entra_oid_masked?: string | null;
   graph_redemption_status?: string | null;
+  entra_invitation_status?: PlatformEntraInvitationState;
+  email_delivery_state?: PlatformEmailDeliveryState;
+  redemption_status?: PlatformRedemptionState;
+  graph_request_id?: string | null;
+  graph_correlation_id?: string | null;
+  graph_error_code?: string | null;
+  tenant_invitations_blocked?: boolean;
+  email_provider?: string | null;
+  email_provider_message_id?: string | null;
+  email_delivery_detail?: string | null;
+  can_resubmit_entra?: boolean;
+  can_resend_branded_email?: boolean;
   redirect_url?: string | null;
   expires_at?: string | null;
   send_count?: number;
@@ -718,6 +762,76 @@ export interface PlatformHospitalAdminMembershipItem {
   identity_linked: boolean;
   is_active: boolean;
   created_at: string;
+}
+
+export interface PlatformInvitationEmailResendResponse {
+  membership: PlatformHospitalAdminMembershipItem;
+  email_sent: boolean;
+  email_provider: string;
+  email_delivery_state: PlatformEmailDeliveryState;
+  provider_message_id?: string | null;
+  detail: string;
+}
+
+export interface PlatformInvitationRedemptionCheckResponse {
+  membership: PlatformHospitalAdminMembershipItem;
+  directory_status: string;
+  redemption_status: PlatformRedemptionState;
+  entra_oid_masked?: string | null;
+  detail?: string | null;
+}
+
+export interface PlatformEmailTemplateCatalogItem {
+  template_key: PlatformEmailTemplateKey;
+  label: string;
+  eyebrow: string;
+}
+
+export interface PlatformEmailProviderStatusResponse {
+  provider: string;
+  configured: boolean;
+  branded_html_enabled: boolean;
+  sender_name: string;
+  sender_address?: string | null;
+  connection_status: string;
+  detail: string;
+  available_templates: PlatformEmailTemplateCatalogItem[];
+}
+
+export interface PlatformEmailTemplatePreviewRequest {
+  template_key: PlatformEmailTemplateKey;
+  recipient_name?: string | null;
+  hospital_name?: string | null;
+  hospital_code?: string | null;
+  role_name?: string | null;
+  inviter_name?: string | null;
+}
+
+export interface PlatformEmailTemplatePreviewResponse {
+  template_key: PlatformEmailTemplateKey;
+  subject: string;
+  html_body: string;
+  plain_body: string;
+  is_sample_preview: boolean;
+  rendering_status: "rendered";
+}
+
+export interface PlatformEmailTestSendRequest {
+  template_key: PlatformEmailTemplateKey;
+  recipient_email: string;
+  confirm_send: boolean;
+}
+
+export interface PlatformEmailTestSendResponse {
+  template_key: PlatformEmailTemplateKey;
+  provider: string;
+  provider_configured: boolean;
+  sender_address?: string | null;
+  connection_status: string;
+  rendering_status: string;
+  submission_status: string;
+  provider_message_id?: string | null;
+  detail: string;
 }
 
 export interface PlatformHospitalAdminInviteRequest {

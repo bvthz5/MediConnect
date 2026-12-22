@@ -215,6 +215,31 @@ InvitationLifecycleStageValue = Literal[
 ]
 
 
+EntraInvitationStateValue = Literal[
+    "NotSubmitted",
+    "SubmissionFailed",
+    "Submitted",
+    "Redeemed",
+    "Revoked",
+    "Expired",
+]
+EmailDeliveryStateValue = Literal[
+    "NotSent",
+    "NotConfigured",
+    "Pending",
+    "Sent",
+    "Failed",
+    "GraphNative",
+]
+RedemptionStateValue = Literal[
+    "NotApplicable",
+    "Pending",
+    "Redeemed",
+    "Expired",
+    "Revoked",
+]
+
+
 class PlatformHospitalAdminMembershipItem(BaseModel):
     membership_id: int
     invitation_id: int | None = None
@@ -230,11 +255,23 @@ class PlatformHospitalAdminMembershipItem(BaseModel):
     invitation_record_status: InvitationRecordStatusValue | None = None
     membership_status: Literal["Active", "Inactive"] = "Inactive"
     entra_identity_status: Literal["Verified", "PendingVerification"] = "PendingVerification"
+    entra_invitation_status: EntraInvitationStateValue = "NotSubmitted"
+    email_delivery_state: EmailDeliveryStateValue = "NotSent"
+    redemption_status: RedemptionStateValue = "NotApplicable"
     lifecycle_stage: InvitationLifecycleStageValue = "Created"
     delivery_status: InvitationDeliveryStatusValue = "not_configured"
     delivery_detail: str | None = None
     failure_guidance: str | None = None
     graph_invitation_id: str | None = None
+    graph_request_id: str | None = None
+    graph_correlation_id: str | None = None
+    graph_error_code: str | None = None
+    tenant_invitations_blocked: bool = False
+    email_provider: str | None = None
+    email_provider_message_id: str | None = None
+    email_delivery_detail: str | None = None
+    can_resubmit_entra: bool = False
+    can_resend_branded_email: bool = False
     invited_user_entra_oid_masked: str | None = None
     graph_redemption_status: str | None = None
     redirect_url: str | None = None
@@ -797,3 +834,92 @@ class NameChangeDecisionRequest(BaseModel):
         if len(cleaned) < 5:
             raise ValueError("Decision reason must be at least 5 characters.")
         return cleaned
+
+
+# ---------------------------------------------------------------------------
+# Branded Email Delivery, Separate Email Retry & Template Preview (SuperAdmin)
+# ---------------------------------------------------------------------------
+
+EmailTemplateKeyValue = Literal[
+    "hospital_admin_invitation",
+    "doctor_invitation",
+    "welcome",
+    "invitation_reminder",
+    "account_suspended",
+    "account_activated",
+    "invitation_revoked",
+]
+
+
+class PlatformInvitationEmailResendResponse(BaseModel):
+    membership: PlatformHospitalAdminMembershipItem
+    email_sent: bool
+    email_provider: str
+    email_delivery_state: EmailDeliveryStateValue
+    provider_message_id: str | None = None
+    detail: str
+
+
+class PlatformInvitationRedemptionCheckResponse(BaseModel):
+    membership: PlatformHospitalAdminMembershipItem
+    directory_status: str
+    redemption_status: RedemptionStateValue
+    entra_oid_masked: str | None = None
+    detail: str
+
+
+class PlatformEmailTemplateCatalogItem(BaseModel):
+    template_key: EmailTemplateKeyValue
+    label: str
+    eyebrow: str
+
+
+class PlatformEmailProviderStatusResponse(BaseModel):
+    provider: str
+    configured: bool
+    branded_html_enabled: bool
+    sender_name: str
+    sender_address: str | None = None
+    connection_status: Literal["connected", "configured", "not_configured", "error"]
+    detail: str
+    available_templates: list[PlatformEmailTemplateCatalogItem] = Field(default_factory=list)
+
+
+class PlatformEmailTemplatePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template_key: EmailTemplateKeyValue = "hospital_admin_invitation"
+    recipient_name: str | None = Field(default=None, max_length=120)
+    hospital_name: str | None = Field(default=None, max_length=150)
+    hospital_code: str | None = Field(default=None, max_length=40)
+    role_name: str | None = Field(default=None, max_length=40)
+    inviter_name: str | None = Field(default=None, max_length=120)
+
+
+class PlatformEmailTemplatePreviewResponse(BaseModel):
+    template_key: EmailTemplateKeyValue
+    subject: str
+    html_body: str
+    plain_body: str
+    is_sample_preview: bool = True
+    rendering_status: Literal["rendered"] = "rendered"
+
+
+class PlatformEmailTestSendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template_key: EmailTemplateKeyValue = "hospital_admin_invitation"
+    recipient_email: str = Field(min_length=5, max_length=254)
+    confirm_send: bool = False
+
+
+class PlatformEmailTestSendResponse(BaseModel):
+    template_key: EmailTemplateKeyValue
+    provider: str
+    provider_configured: bool
+    sender_address: str | None = None
+    connection_status: str
+    rendering_status: Literal["rendered", "not_rendered"]
+    submission_status: Literal["accepted", "sent", "not_configured", "failed"]
+    provider_message_id: str | None = None
+    detail: str

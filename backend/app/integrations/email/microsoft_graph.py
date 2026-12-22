@@ -30,6 +30,14 @@ from app.integrations.email.templates import (
     render_graph_b2b_custom_message,
     render_hospital_admin_invitation_email,
 )
+from app.modules.notifications.email_service import MediConnectEmailService
+from app.modules.notifications.template_renderer import EmailTemplateKey
+
+TENANT_INVITATIONS_BLOCKED_MESSAGE = (
+    "Microsoft Entra has temporarily blocked guest invitations for this directory. "
+    "Your invitation has not been submitted. Contact your Entra administrator or "
+    "Microsoft Support."
+)
 
 logger = get_logger(__name__)
 
@@ -115,11 +123,13 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
         http_client: httpx.Client | None = None,
         token_provider: Any | None = None,
         transactional_email_provider: TransactionalEmailProvider | None = None,
+        email_service: MediConnectEmailService | None = None,
     ) -> None:
         self._settings = settings
         self._http_client = http_client
         self._token_provider = token_provider
         self._transactional_email_provider = transactional_email_provider
+        self._email_service = email_service
 
     def _acquire_access_token(self) -> str:
         if self._token_provider is not None:
@@ -291,71 +301,187 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                     invited_user = data.get("invitedUser") or {}
                     graph_status = str(data.get("status") or "PendingAcceptance")
                     redeem_url = data.get("inviteRedeemUrl")
+                    graph_req_id = resp.headers.get("request-id")
+                    graph_corr_id = resp.headers.get("client-request-id")
                     outcome: GraphInvitationOutcome = (
                         "already_redeemed"
                         if graph_status.lower() == "completed"
                         else "invitation_created"
                     )
 
+                    email_delivery_status = "graph_native"
+                    email_provider_name: str | None = "graph_native"
+                    email_msg_id: str | None = None
+                    email_detail: str | None = None
+
                     if use_branded_html and outcome != "already_redeemed":
                         if not isinstance(redeem_url, str) or not redeem_url.strip():
                             return GraphInvitationResult(
-                                outcome="delivery_failed",
+                                outcome="email_delivery_failed",
                                 http_status=resp.status_code,
                                 graph_invitation_id=data.get("id"),
                                 invited_user_oid=invited_user.get("id"),
                                 graph_status=graph_status,
+                                graph_request_id=graph_req_id,
+                                graph_correlation_id=graph_corr_id,
+                                delivery_mode="branded_html_email",
+                                email_delivery_status="email_failed",
                                 error_code="missing_redeem_url",
                                 error_detail=(
                                     "Microsoft Graph created the invitation without an "
                                     "inviteRedeemUrl, so the branded HTML email could not be sent."
                                 ),
+                                email_delivery_detail=(
+                                    "Graph invitation created without inviteRedeemUrl."
+                                ),
                             )
-                        rendered = render_hospital_admin_invitation_email(
-                            display_name=request.display_name,
-                            invited_email=request.invited_email,
-                            hospital_name=request.hospital_name,
-                            hospital_code=request.hospital_code,
-                            redeem_url=redeem_url,
-                            expires_at=request.expires_at,
-                            from_name=request.from_name,
-                            role_label=request.role_label,
-                        )
                         transport_kind = self._settings.resolved_branded_html_transport
                         if self._transactional_email_provider is not None:
-                            email_sender = self._transactional_email_provider
+                            rendered = render_hospital_admin_invitation_email(
+                                display_name=request.display_name,
+                                invited_email=request.invited_email,
+                                hospital_name=request.hospital_name,
+                                hospital_code=request.hospital_code,
+                                redeem_url=redeem_url,
+                                expires_at=request.expires_at,
+                                from_name=request.from_name,
+                                role_label=request.role_label,
+                            )
+                            receipt = self._transactional_email_provider.send_email(
+                                TransactionalEmailMessage(
+                                    email_type="onboarding_notification",
+                                    recipient_email=request.invited_email,
+                                    recipient_name=request.display_name,
+                                    subject=rendered.subject,
+                                    plain_body=rendered.plain_body,
+                                    html_body=rendered.html_body,
+                                )
+                            )
+                            email_accepted = receipt.accepted
+                            email_provider_name = receipt.provider
+                            email_msg_id = receipt.provider_message_ref
+                            email_err_code = receipt.error_code
+                            email_detail = receipt.error_detail
+                        elif transport_kind == "branded_provider":
+                            email_svc = self._email_service or MediConnectEmailService(
+                                self._settings
+                            )
+                            tpl_key: EmailTemplateKey = (
+                                "doctor_invitation"
+                                if request.role_label.lower() == "doctor"
+                                else "hospital_admin_invitation"
+                            )
+                            _, send_res = email_svc.send_template_email(
+                                template_key=tpl_key,
+                                recipient_email=request.invited_email,
+                                recipient_name=request.display_name,
+                                context={
+                                    "recipient_name": request.display_name,
+                                    "recipient_email": request.invited_email,
+                                    "hospital_name": request.hospital_name,
+                                    "hospital_code": request.hospital_code,
+                                    "role_name": request.role_label,
+                                    "inviter_name": f"{request.from_name} Administration",
+                                    "cta_url": redeem_url,
+                                    "expires_at": request.expires_at,
+                                    "brand_name": request.from_name,
+                                },
+                                idempotency_key=(
+                                    f"invite-{data.get('id')}" if data.get("id") else None
+                                ),
+                            )
+                            email_accepted = send_res.accepted
+                            email_provider_name = send_res.provider
+                            email_msg_id = send_res.message_id
+                            email_err_code = send_res.error_code
+                            email_detail = send_res.error_detail
                         elif transport_kind == "graph_mail":
-                            email_sender = MicrosoftGraphMailProvider(
+                            rendered = render_hospital_admin_invitation_email(
+                                display_name=request.display_name,
+                                invited_email=request.invited_email,
+                                hospital_name=request.hospital_name,
+                                hospital_code=request.hospital_code,
+                                redeem_url=redeem_url,
+                                expires_at=request.expires_at,
+                                from_name=request.from_name,
+                                role_label=request.role_label,
+                            )
+                            receipt = MicrosoftGraphMailProvider(
                                 self._settings,
                                 http_client=client,
                                 token_provider=lambda: access_token,
+                            ).send_email(
+                                TransactionalEmailMessage(
+                                    email_type="onboarding_notification",
+                                    recipient_email=request.invited_email,
+                                    recipient_name=request.display_name,
+                                    subject=rendered.subject,
+                                    plain_body=rendered.plain_body,
+                                    html_body=rendered.html_body,
+                                )
                             )
+                            email_accepted = receipt.accepted
+                            email_provider_name = receipt.provider
+                            email_msg_id = receipt.provider_message_ref
+                            email_err_code = receipt.error_code
+                            email_detail = receipt.error_detail
                         else:
-                            email_sender = AzureCommunicationServicesEmailProvider(self._settings)
-                        receipt = email_sender.send_email(
-                            TransactionalEmailMessage(
-                                email_type="onboarding_notification",
-                                recipient_email=request.invited_email,
-                                recipient_name=request.display_name,
-                                subject=rendered.subject,
-                                plain_body=rendered.plain_body,
-                                html_body=rendered.html_body,
+                            rendered = render_hospital_admin_invitation_email(
+                                display_name=request.display_name,
+                                invited_email=request.invited_email,
+                                hospital_name=request.hospital_name,
+                                hospital_code=request.hospital_code,
+                                redeem_url=redeem_url,
+                                expires_at=request.expires_at,
+                                from_name=request.from_name,
+                                role_label=request.role_label,
                             )
-                        )
-                        if not receipt.accepted:
+                            receipt = AzureCommunicationServicesEmailProvider(
+                                self._settings
+                            ).send_email(
+                                TransactionalEmailMessage(
+                                    email_type="onboarding_notification",
+                                    recipient_email=request.invited_email,
+                                    recipient_name=request.display_name,
+                                    subject=rendered.subject,
+                                    plain_body=rendered.plain_body,
+                                    html_body=rendered.html_body,
+                                )
+                            )
+                            email_accepted = receipt.accepted
+                            email_provider_name = receipt.provider
+                            email_msg_id = receipt.provider_message_ref
+                            email_err_code = receipt.error_code
+                            email_detail = receipt.error_detail
+
+                        if not email_accepted:
                             return GraphInvitationResult(
-                                outcome="delivery_failed",
+                                outcome="email_delivery_failed",
                                 http_status=resp.status_code,
                                 graph_invitation_id=data.get("id"),
                                 invited_user_oid=invited_user.get("id"),
                                 invite_redeem_url=redeem_url,
                                 graph_status=graph_status,
-                                error_code=receipt.error_code or "branded_email_delivery_failed",
+                                graph_request_id=graph_req_id,
+                                graph_correlation_id=graph_corr_id,
+                                delivery_mode="branded_html_email",
+                                email_delivery_status="email_failed",
+                                email_provider=email_provider_name,
+                                email_provider_message_id=email_msg_id,
+                                email_delivery_detail=(
+                                    email_detail
+                                    or "Invitation created — branded email delivery failed."
+                                )[:480],
+                                error_code=email_err_code or "branded_email_delivery_failed",
                                 error_detail=(
-                                    receipt.error_detail
-                                    or "Branded HTML invitation email failed to submit."
-                                ),
+                                    email_detail
+                                    or "Invitation created — branded HTML email delivery failed."
+                                )[:480],
                             )
+                        email_delivery_status = "sent"
+                        email_detail = (
+                            f"Branded HTML invitation email submitted via {email_provider_name}."
+                        )
 
                     delivery_mode: GraphInvitationDeliveryMode = (
                         "branded_html_email" if use_branded_html else "graph_b2b_invitation"
@@ -367,6 +493,7 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         has_guest_oid=bool(invited_user.get("id")),
                         branded_html=use_branded_html,
                         delivery_mode=delivery_mode,
+                        email_provider=email_provider_name,
                     )
                     return GraphInvitationResult(
                         outcome=outcome,
@@ -375,30 +502,58 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         invited_user_oid=invited_user.get("id"),
                         invite_redeem_url=redeem_url,
                         graph_status=graph_status,
+                        graph_request_id=graph_req_id,
+                        graph_correlation_id=graph_corr_id,
                         delivery_mode=delivery_mode,
+                        email_delivery_status=email_delivery_status,
+                        email_provider=email_provider_name,
+                        email_provider_message_id=email_msg_id,
+                        email_delivery_detail=email_detail,
                     )
 
                 if resp.status_code in (401, 403):
+                    # Never retry HTTP 401/403 (especially tenant-wide anti-abuse blocks)
                     err_code = _extract_graph_error_code(resp) or "graph_permission_denied"
                     raw_msg = _extract_graph_error_message(resp)
+                    graph_req_id = resp.headers.get("request-id")
+                    graph_corr_id = resp.headers.get("client-request-id")
+                    lower_msg = (raw_msg or "").lower()
+                    is_tenant_blocked = (
+                        "suspicious activity" in lower_msg
+                        or "blocked for this directory" in lower_msg
+                    )
                     logger.warning(
                         "graph_invitation_permission_denied",
                         status_code=resp.status_code,
-                        error_code=err_code,
+                        error_code="tenant_invitations_blocked" if is_tenant_blocked else err_code,
+                        tenant_blocked=is_tenant_blocked,
+                        graph_request_id=graph_req_id,
                     )
-                    detail = (
-                        f"Microsoft Graph rejected the invitation ({err_code}): {raw_msg}"
-                        if raw_msg
-                        else (
-                            "Microsoft Graph rejected the invitation request due to missing "
-                            "permissions (requires User.Invite.All with admin consent and "
-                            "tenant external collaboration permissions)."
+                    if is_tenant_blocked:
+                        detail = (
+                            f"{TENANT_INVITATIONS_BLOCKED_MESSAGE} "
+                            f"(Graph 403 {err_code}: {raw_msg})"
                         )
-                    )
+                        normalized_code = "tenant_invitations_blocked"
+                    else:
+                        detail = (
+                            f"Microsoft Graph rejected the invitation ({err_code}): {raw_msg}"
+                            if raw_msg
+                            else (
+                                "Microsoft Graph rejected the invitation request due to missing "
+                                "permissions (requires User.Invite.All with admin consent and "
+                                "tenant external collaboration permissions)."
+                            )
+                        )
+                        normalized_code = err_code
                     return GraphInvitationResult(
                         outcome="permission_denied",
                         http_status=resp.status_code,
-                        error_code=err_code,
+                        graph_request_id=graph_req_id,
+                        graph_correlation_id=graph_corr_id,
+                        tenant_invitations_blocked=is_tenant_blocked,
+                        email_delivery_status="not_sent",
+                        error_code=normalized_code,
                         error_detail=detail[:480],
                     )
 

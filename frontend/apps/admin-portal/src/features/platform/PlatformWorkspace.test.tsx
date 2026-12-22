@@ -695,7 +695,10 @@ describe("Redesigned SuperAdmin Platform Portal", () => {
     expect(screen.getByText("Assigned Access")).toBeInTheDocument();
     expect(screen.getByText(/Audit History/i)).toBeInTheDocument();
     expect(screen.getByText("HospitalAdminInvitationDeliveryFailed")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Resend Invitation/i })).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: /Resubmit to Entra/i }).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("button", { name: /Resend Branded Email/i })).not.toBeInTheDocument();
     // No manual link button, no generic Assign Role button, no SuperAdmin role selector!
     expect(screen.queryByRole("button", { name: /Link Verified Entra ID/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Assign Role/i })).not.toBeInTheDocument();

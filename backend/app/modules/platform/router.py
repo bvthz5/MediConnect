@@ -17,6 +17,7 @@ from app.integrations.email import (
 )
 from app.modules.identity.dependencies import require_super_admin_mfa
 from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.notifications.email_service import MediConnectEmailService
 from app.modules.platform.clinical_router import router as clinical_router
 from app.modules.platform.schemas import (
     AuditLogListResponse,
@@ -24,6 +25,11 @@ from app.modules.platform.schemas import (
     NameChangeDecisionRequest,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
+    PlatformEmailProviderStatusResponse,
+    PlatformEmailTemplatePreviewRequest,
+    PlatformEmailTemplatePreviewResponse,
+    PlatformEmailTestSendRequest,
+    PlatformEmailTestSendResponse,
     PlatformEntraUserStatusResponse,
     PlatformHospitalAdminInviteRequest,
     PlatformHospitalAdminInviteResponse,
@@ -35,6 +41,8 @@ from app.modules.platform.schemas import (
     PlatformHospitalStatusActionRequest,
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
+    PlatformInvitationEmailResendResponse,
+    PlatformInvitationRedemptionCheckResponse,
     PlatformLinkAdminIdentityRequest,
     PlatformNameChangeRequestItem,
     PlatformNameChangeRequestListResponse,
@@ -73,6 +81,10 @@ def get_directory_provider() -> EntraDirectoryUserProvider:
     return MicrosoftGraphDirectoryProvider(get_settings())
 
 
+def get_email_service() -> MediConnectEmailService:
+    return MediConnectEmailService(get_settings())
+
+
 def get_platform_service(
     session: Annotated[Session, Depends(get_db_session)],
     invitation_provider: Annotated[
@@ -81,11 +93,13 @@ def get_platform_service(
     directory_provider: Annotated[
         EntraDirectoryUserProvider, Depends(get_directory_provider)
     ],
+    email_service: Annotated[MediConnectEmailService, Depends(get_email_service)],
 ) -> PlatformService:
     return PlatformService(
         PlatformRepository(session),
         invitation_provider=invitation_provider,
         directory_provider=directory_provider,
+        email_service=email_service,
     )
 
 
@@ -517,6 +531,59 @@ def resend_platform_hospital_admin_invitation(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> PlatformHospitalAdminInviteResponse:
     return service.resend_hospital_admin_invitation(principal, membership_id, correlation_id)
+
+
+@router.post(
+    "/hospital-admins/memberships/{membership_id}/resend-email",
+    response_model=PlatformInvitationEmailResendResponse,
+)
+def resend_platform_hospital_admin_branded_email(
+    membership_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformInvitationEmailResendResponse:
+    return service.resend_hospital_admin_branded_email(principal, membership_id, correlation_id)
+
+
+@router.post(
+    "/hospital-admins/memberships/{membership_id}/check-redemption",
+    response_model=PlatformInvitationRedemptionCheckResponse,
+)
+def check_platform_hospital_admin_redemption(
+    membership_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformInvitationRedemptionCheckResponse:
+    return service.check_hospital_admin_redemption_status(principal, membership_id, correlation_id)
+
+
+@router.get("/email/status", response_model=PlatformEmailProviderStatusResponse)
+def get_platform_email_provider_status(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformEmailProviderStatusResponse:
+    return service.get_email_provider_status(principal)
+
+
+@router.post("/email/preview", response_model=PlatformEmailTemplatePreviewResponse)
+def preview_platform_email_template(
+    payload: PlatformEmailTemplatePreviewRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformEmailTemplatePreviewResponse:
+    return service.preview_email_template(principal, payload)
+
+
+@router.post("/email/test-send", response_model=PlatformEmailTestSendResponse)
+def send_platform_test_email(
+    payload: PlatformEmailTestSendRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformEmailTestSendResponse:
+    return service.send_test_email(principal, payload, correlation_id)
 
 
 @router.post(

@@ -81,10 +81,17 @@ import type {
   PlatformDoctorListResponse,
   PlatformDoctorSummary,
   PlatformDoctorUpdateRequest,
+  PlatformEmailProviderStatusResponse,
+  PlatformEmailTemplatePreviewRequest,
+  PlatformEmailTemplatePreviewResponse,
+  PlatformEmailTestSendRequest,
+  PlatformEmailTestSendResponse,
   PlatformHospitalAdminInviteRequest,
   PlatformHospitalAdminInviteResponse,
   PlatformHospitalAdminListResponse,
   PlatformHospitalAdminMembershipItem,
+  PlatformInvitationEmailResendResponse,
+  PlatformInvitationRedemptionCheckResponse,
   PlatformHospitalCreateRequest,
   PlatformHospitalDetailResponse,
   PlatformHospitalListResponse,
@@ -471,9 +478,22 @@ export interface MediConnectApiClient {
   resendPlatformHospitalAdminInvitation: (
     membershipId: number,
   ) => Promise<PlatformHospitalAdminInviteResponse>;
+  resendPlatformHospitalAdminBrandedEmail: (
+    membershipId: number,
+  ) => Promise<PlatformInvitationEmailResendResponse>;
+  checkPlatformHospitalAdminRedemption: (
+    membershipId: number,
+  ) => Promise<PlatformInvitationRedemptionCheckResponse>;
   createNewPlatformHospitalAdminInvitation: (
     membershipId: number,
   ) => Promise<PlatformHospitalAdminInviteResponse>;
+  getPlatformEmailProviderStatus: () => Promise<PlatformEmailProviderStatusResponse>;
+  previewPlatformEmailTemplate: (
+    payload: PlatformEmailTemplatePreviewRequest,
+  ) => Promise<PlatformEmailTemplatePreviewResponse>;
+  sendPlatformTestEmail: (
+    payload: PlatformEmailTestSendRequest,
+  ) => Promise<PlatformEmailTestSendResponse>;
   activatePlatformHospitalAdminMembership: (
     membershipId: number,
     payload?: PlatformUserActionReasonRequest,
@@ -1535,11 +1555,51 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
+    async resendPlatformHospitalAdminBrandedEmail(
+      membershipId: number,
+    ): Promise<PlatformInvitationEmailResendResponse> {
+      const response = await http.post<PlatformInvitationEmailResendResponse>(
+        `/api/v1/platform/hospital-admins/memberships/${membershipId}/resend-email`,
+      );
+      return response.data;
+    },
+    async checkPlatformHospitalAdminRedemption(
+      membershipId: number,
+    ): Promise<PlatformInvitationRedemptionCheckResponse> {
+      const response = await http.post<PlatformInvitationRedemptionCheckResponse>(
+        `/api/v1/platform/hospital-admins/memberships/${membershipId}/check-redemption`,
+      );
+      return response.data;
+    },
     async createNewPlatformHospitalAdminInvitation(
       membershipId: number,
     ): Promise<PlatformHospitalAdminInviteResponse> {
       const response = await http.post<PlatformHospitalAdminInviteResponse>(
         `/api/v1/platform/hospital-admins/memberships/${membershipId}/new-invitation`,
+      );
+      return response.data;
+    },
+    async getPlatformEmailProviderStatus(): Promise<PlatformEmailProviderStatusResponse> {
+      const response = await http.get<PlatformEmailProviderStatusResponse>(
+        "/api/v1/platform/email/status",
+      );
+      return response.data;
+    },
+    async previewPlatformEmailTemplate(
+      payload: PlatformEmailTemplatePreviewRequest,
+    ): Promise<PlatformEmailTemplatePreviewResponse> {
+      const response = await http.post<PlatformEmailTemplatePreviewResponse>(
+        "/api/v1/platform/email/preview",
+        payload,
+      );
+      return response.data;
+    },
+    async sendPlatformTestEmail(
+      payload: PlatformEmailTestSendRequest,
+    ): Promise<PlatformEmailTestSendResponse> {
+      const response = await http.post<PlatformEmailTestSendResponse>(
+        "/api/v1/platform/email/test-send",
+        payload,
       );
       return response.data;
     },

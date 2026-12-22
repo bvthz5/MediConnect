@@ -1,7 +1,10 @@
 import type {
+  PlatformEmailDeliveryState,
+  PlatformEntraInvitationState,
   PlatformHospitalAdminMembershipItem,
-  PlatformInvitationDeliveryStatus,
   PlatformInvitationLifecycleStage,
+  PlatformInvitationRedemptionCheckResponse,
+  PlatformRedemptionState,
   PlatformUserSummary,
   RoleName,
 } from "@mediconnect/shared-types";
@@ -10,6 +13,7 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAdminAuth } from "../../auth/useAdminAuth";
 import { AdminIcon } from "../../components/AdminIcon";
+import { EmailTemplatesPreviewPanel } from "./components/EmailTemplatesPreviewPanel";
 import {
   ConfirmDialog,
   DetailDrawer,
@@ -28,6 +32,7 @@ import {
 } from "./components/PlatformPrimitives";
 import { useToast } from "./components/ToastProvider";
 import {
+  checkPlatformHospitalAdminRedemption,
   createNewPlatformHospitalAdminInvitation,
   deletePendingPlatformHospitalAdminInvitation,
   deletePendingPlatformUserAccount,
@@ -41,6 +46,7 @@ import {
   invitePlatformHospitalAdmin,
   platformKeys,
   reactivatePlatformUser,
+  resendPlatformHospitalAdminBrandedEmail,
   resendPlatformHospitalAdminInvitation,
   restorePlatformUser,
   revokePlatformHospitalAdmin,
@@ -48,8 +54,11 @@ import {
   suspendPlatformUser,
 } from "./platformApi";
 
-type PeopleTab = "users" | "admins";
+type PeopleTab = "users" | "admins" | "templates";
 type UserLifecycleAction = "reactivate" | "suspend" | "deprovision";
+
+const TENANT_BLOCKED_UI_MESSAGE =
+  "Microsoft Entra has temporarily blocked guest invitations for this directory. Your invitation has not been submitted. Contact your Entra administrator or Microsoft Support.";
 
 const CANONICAL_ROLES: readonly RoleName[] = [
   "SuperAdmin",
@@ -121,44 +130,6 @@ function accountStatusTone(
   }
 }
 
-function deliveryStatusLabel(status?: PlatformInvitationDeliveryStatus): string {
-  switch (status) {
-    case "membership_active":
-      return "Membership Active";
-    case "account_provisioned":
-      return "Identity Verified";
-    case "invitation_redeemed":
-      return "Invitation Redeemed";
-    case "invitation_created":
-      return "Submitted to Microsoft Entra";
-    case "graph_request_accepted":
-      return "Graph Request Accepted";
-    case "delivery_failed":
-      return "Submission Failed";
-    default:
-      return "Not Configured";
-  }
-}
-
-function deliveryStatusTone(
-  status?: PlatformInvitationDeliveryStatus,
-): "success" | "warning" | "danger" | "info" | "indigo" | "neutral" {
-  switch (status) {
-    case "membership_active":
-      return "success";
-    case "delivery_failed":
-      return "danger";
-    case "invitation_redeemed":
-    case "account_provisioned":
-      return "indigo";
-    case "invitation_created":
-    case "graph_request_accepted":
-      return "info";
-    default:
-      return "warning";
-  }
-}
-
 function maskEntraIdForDisplay(subjectId?: string | null): string {
   if (!subjectId) return "Not yet assigned by Microsoft Entra";
   const cleaned = subjectId.trim();
@@ -167,6 +138,137 @@ function maskEntraIdForDisplay(subjectId?: string | null): string {
   }
   if (cleaned.length <= 14) return cleaned;
   return `${cleaned.slice(0, 8)}-****-****-${cleaned.slice(-6)}`;
+}
+
+function isTenantBlockedItem(item: PlatformHospitalAdminMembershipItem): boolean {
+  if (item.tenant_invitations_blocked) return true;
+  const detail = (item.delivery_detail ?? "").toLowerCase();
+  return detail.includes("blocked for this directory") && detail.includes("suspicious activity");
+}
+
+function deriveEntraStatus(item: PlatformHospitalAdminMembershipItem): PlatformEntraInvitationState {
+  if (item.entra_invitation_status) return item.entra_invitation_status;
+  if (item.identity_linked || item.delivery_status === "invitation_redeemed") return "Redeemed";
+  if (item.invitation_record_status === "Revoked" || item.invitation_status === "Revoked") {
+    return "Revoked";
+  }
+  if (item.invitation_record_status === "Expired" || item.invitation_status === "Expired") {
+    return "Expired";
+  }
+  if (item.graph_invitation_id) return "Submitted";
+  if (item.delivery_status === "delivery_failed" || item.invitation_status === "Failed") {
+    return "SubmissionFailed";
+  }
+  return "NotSubmitted";
+}
+
+function entraStatusLabel(state: PlatformEntraInvitationState): string {
+  switch (state) {
+    case "Submitted":
+      return "Submitted to Entra";
+    case "SubmissionFailed":
+      return "Submission Failed";
+    case "Redeemed":
+      return "Redeemed";
+    case "Revoked":
+      return "Revoked";
+    case "Expired":
+      return "Expired";
+    default:
+      return "Not Submitted";
+  }
+}
+
+function entraStatusTone(
+  state: PlatformEntraInvitationState,
+): "success" | "warning" | "danger" | "info" | "indigo" | "neutral" {
+  switch (state) {
+    case "Redeemed":
+      return "indigo";
+    case "Submitted":
+      return "info";
+    case "SubmissionFailed":
+    case "Revoked":
+      return "danger";
+    case "Expired":
+    case "NotSubmitted":
+    default:
+      return "warning";
+  }
+}
+
+function deriveEmailDeliveryState(
+  item: PlatformHospitalAdminMembershipItem,
+): PlatformEmailDeliveryState {
+  if (item.email_delivery_state) return item.email_delivery_state;
+  if (item.delivery_status === "delivery_failed" && !item.graph_invitation_id) return "NotSent";
+  if (item.delivery_status === "not_configured") return "NotConfigured";
+  if (item.delivery_status === "invitation_created") return "GraphNative";
+  if (item.delivery_status === "invitation_redeemed" || item.identity_linked) return "Sent";
+  return "NotSent";
+}
+
+function emailDeliveryStateLabel(state: PlatformEmailDeliveryState): string {
+  switch (state) {
+    case "Sent":
+      return "Branded Email Sent";
+    case "Pending":
+      return "Delivery Pending";
+    case "Failed":
+      return "Email Failed";
+    case "NotConfigured":
+      return "Provider Not Configured";
+    case "GraphNative":
+      return "Graph Native";
+    default:
+      return "Not Sent";
+  }
+}
+
+function emailDeliveryStateTone(
+  state: PlatformEmailDeliveryState,
+): "success" | "warning" | "danger" | "info" | "indigo" | "neutral" {
+  switch (state) {
+    case "Sent":
+      return "success";
+    case "GraphNative":
+    case "Pending":
+      return "info";
+    case "Failed":
+      return "danger";
+    case "NotConfigured":
+      return "warning";
+    default:
+      return "neutral";
+  }
+}
+
+function deriveRedemptionState(item: PlatformHospitalAdminMembershipItem): PlatformRedemptionState {
+  if (item.redemption_status) return item.redemption_status;
+  if (item.identity_linked || item.delivery_status === "invitation_redeemed") return "Redeemed";
+  if (item.invitation_record_status === "Revoked" || item.invitation_status === "Revoked") {
+    return "Revoked";
+  }
+  if (item.invitation_record_status === "Expired" || item.invitation_status === "Expired") {
+    return "Expired";
+  }
+  if (item.graph_invitation_id) return "Pending";
+  return "NotApplicable";
+}
+
+function redemptionStateLabel(state: PlatformRedemptionState): string {
+  switch (state) {
+    case "Redeemed":
+      return "Redeemed";
+    case "Pending":
+      return "Pending Redemption";
+    case "Expired":
+      return "Expired";
+    case "Revoked":
+      return "Revoked";
+    default:
+      return "Not Submitted";
+  }
 }
 
 function getInvitationStatusBanner(item: PlatformHospitalAdminMembershipItem): {
@@ -196,6 +298,30 @@ function getInvitationStatusBanner(item: PlatformHospitalAdminMembershipItem): {
       body: "MediConnect authentication is blocked while preserving role and membership records. Use Reactivate Account after compliance review.",
     };
   }
+  if (isTenantBlockedItem(item)) {
+    return {
+      tone: "danger",
+      title: "Microsoft Entra directory invitation block",
+      body: TENANT_BLOCKED_UI_MESSAGE,
+    };
+  }
+  const emailState = deriveEmailDeliveryState(item);
+  if (
+    item.graph_invitation_id &&
+    !item.identity_linked &&
+    (emailState === "Failed" || emailState === "NotConfigured")
+  ) {
+    return {
+      tone: "warning",
+      title:
+        emailState === "NotConfigured"
+          ? "Invitation created — branded email provider not configured"
+          : "Invitation created — email delivery failed",
+      body:
+        item.email_delivery_detail ||
+        "Microsoft Graph created the B2B invitation, but the branded MediConnect email could not be sent. Use Resend Branded Email to retry delivery without creating a duplicate Graph invitation.",
+    };
+  }
   if (stage === "Delivery Failed") {
     return {
       tone: "danger",
@@ -216,7 +342,7 @@ function getInvitationStatusBanner(item: PlatformHospitalAdminMembershipItem): {
     return {
       tone: "warning",
       title: "Invitation expired",
-      body: "This invitation has passed its expiry window. Use Resend Invitation to submit a new invitation via Microsoft Entra ID.",
+      body: "This invitation has passed its expiry window. Use Create New Invitation to submit a new invitation via Microsoft Entra ID.",
     };
   }
   if (stage === "Identity Verified") {
@@ -237,7 +363,7 @@ function getInvitationStatusBanner(item: PlatformHospitalAdminMembershipItem): {
     return {
       tone: "info",
       title: "Invitation successfully submitted to Microsoft Entra — waiting for recipient redemption",
-      body: "Microsoft Graph accepted the B2B invitation request. Microsoft Entra dispatches the email; Graph submission alone does not guarantee recipient inbox placement (recipient should also check spam/junk folders). Access activates automatically only after Entra redemption and MFA sign-in.",
+      body: "Microsoft Graph accepted the B2B invitation request. Access activates automatically only after Entra redemption and MFA sign-in.",
     };
   }
   return {
@@ -253,7 +379,9 @@ export function PlatformPeopleAccessPage() {
   const { pushToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const initialTab: PeopleTab = searchParams.get("tab") === "admins" ? "admins" : "users";
+  const tabParam = searchParams.get("tab");
+  const initialTab: PeopleTab =
+    tabParam === "admins" ? "admins" : tabParam === "templates" ? "templates" : "users";
   const [activeTab, setActiveTab] = useState<PeopleTab>(initialTab);
 
   // All Users filters
@@ -304,6 +432,9 @@ export function PlatformPeopleAccessPage() {
   const [deletePendingReason, setDeletePendingReason] = useState("");
   const [deletePendingEntra, setDeletePendingEntra] = useState(false);
   const [deprovisionEntra, setDeprovisionEntra] = useState(false);
+  const [redemptionChecks, setRedemptionChecks] = useState<
+    Record<number, PlatformInvitationRedemptionCheckResponse>
+  >({});
 
   const switchTab = (next: PeopleTab) => {
     setActiveTab(next);
@@ -619,6 +750,53 @@ export function PlatformPeopleAccessPage() {
     },
   });
 
+  const resendBrandedEmailMutation = useMutation({
+    mutationFn: (membershipId: number) => resendPlatformHospitalAdminBrandedEmail(membershipId),
+    onSuccess: async (res) => {
+      await invalidatePeople(res.membership.user_id);
+      pushToast({
+        tone: res.email_sent
+          ? "success"
+          : res.email_delivery_state === "NotConfigured"
+            ? "warning"
+            : "error",
+        title: res.email_sent
+          ? "Branded invitation email sent"
+          : res.email_delivery_state === "NotConfigured"
+            ? "Branded email provider not configured"
+            : "Branded email delivery failed",
+        description: res.detail,
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Resend branded email failed",
+        description: extractPlatformError(err, "Unable to resend branded email."),
+      });
+    },
+  });
+
+  const checkRedemptionMutation = useMutation({
+    mutationFn: (membershipId: number) => checkPlatformHospitalAdminRedemption(membershipId),
+    onSuccess: async (res) => {
+      setRedemptionChecks((prev) => ({ ...prev, [res.membership.membership_id]: res }));
+      await invalidatePeople(res.membership.user_id);
+      pushToast({
+        tone: "info",
+        title: "Redemption status checked",
+        description: res.detail ?? `Directory status: ${res.directory_status}`,
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Redemption status check failed",
+        description: extractPlatformError(err, "Unable to check Entra redemption status."),
+      });
+    },
+  });
+
   const adminMembershipMutation = useMutation({
     mutationFn: ({
       membershipId,
@@ -734,6 +912,11 @@ export function PlatformPeopleAccessPage() {
             label: "Hospital Administrators & Onboarding",
             count: adminsQuery.data?.total,
             icon: "userCheck",
+          },
+          {
+            id: "templates",
+            label: "Email Templates & Delivery",
+            icon: "bell",
           },
         ]}
         activeTab={activeTab}
@@ -1207,10 +1390,10 @@ export function PlatformPeopleAccessPage() {
                         />
                       </th>
                       <th className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Lifecycle Stage
+                        Lifecycle &amp; Membership
                       </th>
                       <th className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Graph Delivery
+                        Entra &amp; Email Status
                       </th>
                       <th className="px-4 py-3 text-right text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                         Actions
@@ -1220,6 +1403,10 @@ export function PlatformPeopleAccessPage() {
                   <tbody className="divide-y divide-slate-100">
                     {adminsQuery.data.items.map((m) => {
                       const stage = deriveLifecycleStage(m);
+                      const entraState = deriveEntraStatus(m);
+                      const emailState = deriveEmailDeliveryState(m);
+                      const redemptionState = deriveRedemptionState(m);
+                      const tenantBlocked = isTenantBlockedItem(m);
                       const invRecordStatus = m.invitation_record_status ?? null;
                       const isUnredeemedPending =
                         !m.identity_linked &&
@@ -1233,6 +1420,12 @@ export function PlatformPeopleAccessPage() {
                           invRecordStatus === "Expired" ||
                           m.invitation_status === "Revoked" ||
                           m.invitation_status === "Expired");
+                      const canResubmitEntra =
+                        isUnredeemedPending && (m.can_resubmit_entra ?? !m.graph_invitation_id);
+                      const canResendBrandedEmail =
+                        isUnredeemedPending &&
+                        Boolean(m.graph_invitation_id) &&
+                        Boolean(m.can_resend_branded_email);
                       const canManageMembership =
                         m.identity_linked && m.account_status === "Active";
                       return (
@@ -1266,32 +1459,49 @@ export function PlatformPeopleAccessPage() {
                               <SemanticBadge tone={accountStatusTone(m.account_status)} showDot={false}>
                                 Account: {m.account_status}
                               </SemanticBadge>
+                              <SemanticBadge
+                                tone={m.is_active ? "success" : "neutral"}
+                                showDot={false}
+                              >
+                                Membership: {m.is_active ? "Active" : "Inactive"}
+                              </SemanticBadge>
                             </div>
-                            {m.invited_user_entra_oid_masked && (
-                              <p className="mt-1 font-mono text-[10px] text-slate-500">
-                                Entra OID: {m.invited_user_entra_oid_masked}
-                              </p>
-                            )}
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Redemption: <span className="font-medium text-slate-700">{redemptionStateLabel(redemptionState)}</span>
+                              {m.invited_user_entra_oid_masked
+                                ? ` · OID: ${m.invited_user_entra_oid_masked}`
+                                : ""}
+                            </p>
                           </td>
                           <td className="px-4 py-3">
-                            <SemanticBadge tone={deliveryStatusTone(m.delivery_status)}>
-                              {deliveryStatusLabel(m.delivery_status)}
-                            </SemanticBadge>
-                            {m.delivery_detail && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <SemanticBadge tone={entraStatusTone(entraState)}>
+                                {entraStatusLabel(entraState)}
+                              </SemanticBadge>
+                              <SemanticBadge tone={emailDeliveryStateTone(emailState)} showDot={false}>
+                                Email: {emailDeliveryStateLabel(emailState)}
+                              </SemanticBadge>
+                            </div>
+                            {tenantBlocked ? (
+                              <p className="mt-1 max-w-xs text-[11px] font-medium text-rose-700">
+                                {TENANT_BLOCKED_UI_MESSAGE}
+                              </p>
+                            ) : (m.email_delivery_detail || m.delivery_detail) ? (
                               <p
                                 className={`mt-1 max-w-xs truncate text-[11px] ${
-                                  m.delivery_status === "delivery_failed"
+                                  m.delivery_status === "delivery_failed" ||
+                                  emailState === "Failed"
                                     ? "font-medium text-rose-700"
                                     : "text-slate-500"
                                 }`}
-                                title={m.delivery_detail}
+                                title={m.email_delivery_detail || m.delivery_detail || undefined}
                               >
-                                {m.delivery_detail}
+                                {m.email_delivery_detail || m.delivery_detail}
                               </p>
-                            )}
+                            ) : null}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <div className="inline-flex items-center gap-1">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1">
                               <button
                                 type="button"
                                 onClick={() => setSelectedUserId(m.user_id)}
@@ -1299,29 +1509,42 @@ export function PlatformPeopleAccessPage() {
                               >
                                 Inspect
                               </button>
+                              {canResubmitEntra && (
+                                <button
+                                  type="button"
+                                  disabled={resendMutation.isPending}
+                                  onClick={() => resendMutation.mutate(m.membership_id)}
+                                  className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45"
+                                >
+                                  {resendMutation.isPending &&
+                                  resendMutation.variables === m.membership_id
+                                    ? "Submitting..."
+                                    : "Resubmit to Entra"}
+                                </button>
+                              )}
+                              {canResendBrandedEmail && (
+                                <button
+                                  type="button"
+                                  disabled={resendBrandedEmailMutation.isPending}
+                                  onClick={() => resendBrandedEmailMutation.mutate(m.membership_id)}
+                                  className="rounded-md px-2 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 disabled:opacity-45"
+                                >
+                                  {resendBrandedEmailMutation.isPending &&
+                                  resendBrandedEmailMutation.variables === m.membership_id
+                                    ? "Sending..."
+                                    : "Resend Branded Email"}
+                                </button>
+                              )}
                               {isUnredeemedPending && (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={resendMutation.isPending}
-                                    onClick={() => resendMutation.mutate(m.membership_id)}
-                                    className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45"
-                                  >
-                                    {resendMutation.isPending &&
-                                    resendMutation.variables === m.membership_id
-                                      ? "Submitting..."
-                                      : "Resend"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setAdminConfirm({ membership: m, action: "revoke" })
-                                    }
-                                    className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
-                                  >
-                                    Revoke Invitation
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAdminConfirm({ membership: m, action: "revoke" })
+                                  }
+                                  className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                                >
+                                  Revoke Invitation
+                                </button>
                               )}
                               {isUnredeemedRevokedOrExpired && (
                                 <button
@@ -1383,6 +1606,9 @@ export function PlatformPeopleAccessPage() {
           )}
         </div>
       )}
+
+      {/* TAB 3: EMAIL TEMPLATES & DELIVERY (SuperAdmin Only) */}
+      {activeTab === "templates" && <EmailTemplatesPreviewPanel />}
 
       {/* User & Invitation Details Drawer */}
       <DetailDrawer
@@ -1606,7 +1832,7 @@ export function PlatformPeopleAccessPage() {
               )}
             </section>
 
-            {/* SECTION 2: Delivery (Microsoft Graph B2B Invitations) */}
+            {/* SECTION 2: Delivery (Microsoft Graph B2B Invitations & Branded Email) */}
             {detail.memberships.length > 0 && (
               <section className="rounded-lg border border-slate-200 bg-white p-4">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
@@ -1614,6 +1840,10 @@ export function PlatformPeopleAccessPage() {
                 </h4>
                 <div className="mt-3 space-y-4">
                   {detail.memberships.map((inv) => {
+                    const entraState = deriveEntraStatus(inv);
+                    const emailState = deriveEmailDeliveryState(inv);
+                    const redemptionState = deriveRedemptionState(inv);
+                    const tenantBlocked = isTenantBlockedItem(inv);
                     const invRecordStatus = inv.invitation_record_status ?? null;
                     const isUnredeemedPending =
                       !inv.identity_linked &&
@@ -1627,8 +1857,17 @@ export function PlatformPeopleAccessPage() {
                         invRecordStatus === "Expired" ||
                         inv.invitation_status === "Revoked" ||
                         inv.invitation_status === "Expired");
+                    const canResubmitEntra =
+                      isUnredeemedPending && (inv.can_resubmit_entra ?? !inv.graph_invitation_id);
+                    const canResendBrandedEmail =
+                      isUnredeemedPending &&
+                      Boolean(inv.graph_invitation_id) &&
+                      Boolean(inv.can_resend_branded_email);
+                    const canCheckRedemption =
+                      !inv.identity_linked && Boolean(inv.graph_invitation_id);
                     const canManageMembership =
                       inv.identity_linked && detail.account_status === "Active";
+                    const lastRedemptionCheck = redemptionChecks[inv.membership_id];
                     return (
                       <div
                         key={inv.membership_id}
@@ -1638,28 +1877,40 @@ export function PlatformPeopleAccessPage() {
                           <span className="font-semibold text-slate-900">
                             {inv.hospital_name} ({inv.hospital_code})
                           </span>
-                          <SemanticBadge tone={deliveryStatusTone(inv.delivery_status)}>
-                            {deliveryStatusLabel(inv.delivery_status)}
-                          </SemanticBadge>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <SemanticBadge tone={entraStatusTone(entraState)}>
+                              {entraStatusLabel(entraState)}
+                            </SemanticBadge>
+                            <SemanticBadge tone={emailDeliveryStateTone(emailState)} showDot={false}>
+                              {emailDeliveryStateLabel(emailState)}
+                            </SemanticBadge>
+                          </div>
                         </div>
 
                         <dl className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                           <div>
-                            <dt className="text-slate-500">Invitation Record Status</dt>
+                            <dt className="text-slate-500">Entra Invitation Status</dt>
                             <dd className="mt-0.5 font-medium text-slate-900">
-                              {invRecordStatus ?? "No invitation record"}
+                              {entraStatusLabel(entraState)}
                             </dd>
                           </div>
                           <div>
                             <dt className="text-slate-500">Email Delivery Status</dt>
                             <dd className="mt-0.5 font-medium text-slate-900">
-                              {deliveryStatusLabel(inv.delivery_status)}
+                              {emailDeliveryStateLabel(emailState)}
+                              {inv.email_provider ? ` (${inv.email_provider})` : ""}
                             </dd>
                           </div>
                           <div>
                             <dt className="text-slate-500">Redemption Status</dt>
                             <dd className="mt-0.5 font-medium text-slate-900">
-                              {inv.graph_redemption_status ?? "Not submitted to Graph"}
+                              {redemptionStateLabel(redemptionState)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Hospital Membership Status</dt>
+                            <dd className="mt-0.5 font-medium text-slate-900">
+                              {inv.is_active ? "Active" : "Inactive"}
                             </dd>
                           </div>
                           <div>
@@ -1676,19 +1927,62 @@ export function PlatformPeopleAccessPage() {
                                 : `Not yet submitted (${inv.send_count ?? 0} sent)`}
                             </dd>
                           </div>
-                          <div>
-                            <dt className="text-slate-500">Hospital Membership Status</dt>
-                            <dd className="mt-0.5 font-medium text-slate-900">
-                              {inv.is_active ? "Active" : "Inactive"}
-                            </dd>
-                          </div>
+                          {inv.email_provider_message_id && (
+                            <div className="sm:col-span-2">
+                              <dt className="text-slate-500">Email Provider Message ID</dt>
+                              <dd className="mt-0.5 break-all font-mono text-[11px] text-slate-700">
+                                {inv.email_provider_message_id}
+                              </dd>
+                            </div>
+                          )}
+                          {(inv.graph_request_id || inv.graph_correlation_id) && (
+                            <div className="sm:col-span-2">
+                              <dt className="text-slate-500">Graph Diagnostic IDs</dt>
+                              <dd className="mt-0.5 break-all font-mono text-[11px] text-slate-700">
+                                {inv.graph_request_id ? `request-id: ${inv.graph_request_id}` : ""}
+                                {inv.graph_request_id && inv.graph_correlation_id ? " · " : ""}
+                                {inv.graph_correlation_id
+                                  ? `correlation-id: ${inv.graph_correlation_id}`
+                                  : ""}
+                                {inv.graph_error_code ? ` · code: ${inv.graph_error_code}` : ""}
+                              </dd>
+                            </div>
+                          )}
                         </dl>
 
-                        {inv.delivery_status === "delivery_failed" && (
-                          <div className="mt-3 rounded-md border border-rose-200 bg-rose-50/80 p-3 text-[11px] text-rose-900">
-                            <p className="font-semibold">Failure Reason</p>
+                        {lastRedemptionCheck && (
+                          <div className="mt-3 rounded-md border border-sky-200 bg-sky-50/80 p-2.5 text-[11px] text-sky-950">
+                            <p className="font-semibold">Live Redemption Check</p>
                             <p className="mt-0.5">
-                              {inv.delivery_detail || "Microsoft Graph rejected the invitation."}
+                              Directory status: <strong>{lastRedemptionCheck.directory_status}</strong>
+                              {lastRedemptionCheck.detail ? ` — ${lastRedemptionCheck.detail}` : ""}
+                            </p>
+                          </div>
+                        )}
+
+                        {tenantBlocked && (
+                          <div className="mt-3 rounded-md border border-rose-300 bg-rose-50 p-3 text-[11px] text-rose-950">
+                            <p className="font-semibold">
+                              Directory-Wide Microsoft Entra Security Restriction
+                            </p>
+                            <p className="mt-1 leading-relaxed">{TENANT_BLOCKED_UI_MESSAGE}</p>
+                            {inv.failure_guidance && (
+                              <p className="mt-1.5 text-rose-900">{inv.failure_guidance}</p>
+                            )}
+                          </div>
+                        )}
+
+                        {!tenantBlocked && inv.delivery_status === "delivery_failed" && (
+                          <div className="mt-3 rounded-md border border-rose-200 bg-rose-50/80 p-3 text-[11px] text-rose-900">
+                            <p className="font-semibold">
+                              {inv.graph_invitation_id
+                                ? "Invitation created — email delivery failed"
+                                : "Failure Reason"}
+                            </p>
+                            <p className="mt-0.5">
+                              {inv.email_delivery_detail ||
+                                inv.delivery_detail ||
+                                "Microsoft Graph rejected the invitation."}
                             </p>
                             {inv.failure_guidance && (
                               <>
@@ -1712,29 +2006,56 @@ export function PlatformPeopleAccessPage() {
                           isUnredeemedRevokedOrExpired ||
                           canManageMembership) && (
                           <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-200/70 pt-3">
+                            {canResubmitEntra && (
+                              <button
+                                type="button"
+                                disabled={resendMutation.isPending}
+                                onClick={() => resendMutation.mutate(inv.membership_id)}
+                                className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
+                              >
+                                <AdminIcon name="refresh" className="h-3.5 w-3.5" />
+                                {resendMutation.isPending
+                                  ? "Submitting to Entra..."
+                                  : "Resubmit to Entra"}
+                              </button>
+                            )}
+                            {canResendBrandedEmail && (
+                              <button
+                                type="button"
+                                disabled={resendBrandedEmailMutation.isPending}
+                                onClick={() =>
+                                  resendBrandedEmailMutation.mutate(inv.membership_id)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                              >
+                                <AdminIcon name="refresh" className="h-3.5 w-3.5" />
+                                {resendBrandedEmailMutation.isPending
+                                  ? "Sending Email..."
+                                  : "Resend Branded Email"}
+                              </button>
+                            )}
+                            {canCheckRedemption && (
+                              <button
+                                type="button"
+                                disabled={checkRedemptionMutation.isPending}
+                                onClick={() => checkRedemptionMutation.mutate(inv.membership_id)}
+                                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                {checkRedemptionMutation.isPending
+                                  ? "Checking..."
+                                  : "Check Redemption Status"}
+                              </button>
+                            )}
                             {isUnredeemedPending && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={resendMutation.isPending}
-                                  onClick={() => resendMutation.mutate(inv.membership_id)}
-                                  className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
-                                >
-                                  <AdminIcon name="refresh" className="h-3.5 w-3.5" />
-                                  {resendMutation.isPending
-                                    ? "Submitting to Entra..."
-                                    : "Resend Invitation"}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setAdminConfirm({ membership: inv, action: "revoke" })
-                                  }
-                                  className="rounded-md border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                                >
-                                  Revoke Invitation
-                                </button>
-                              </>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAdminConfirm({ membership: inv, action: "revoke" })
+                                }
+                                className="rounded-md border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                Revoke Invitation
+                              </button>
                             )}
                             {isUnredeemedRevokedOrExpired && (
                               <button
@@ -1747,7 +2068,7 @@ export function PlatformPeopleAccessPage() {
                                 Create New Invitation
                               </button>
                             )}
-                            {!inv.identity_linked && (
+                            {!inv.identity_linked && !detail.roles.includes("SuperAdmin") && (
                               <button
                                 type="button"
                                 onClick={() => {

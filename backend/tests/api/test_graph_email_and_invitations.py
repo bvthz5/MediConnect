@@ -886,7 +886,7 @@ def test_professional_email_templates_xss_safety_and_branded_html_dispatch() -> 
             redirect_url="https://myapplications.microsoft.com",
         )
     )
-    assert f_res.outcome == "delivery_failed"
+    assert f_res.outcome == "email_delivery_failed"
     assert f_res.invited_user_oid == "entra-guest-oid-branded-1"
     assert f_res.error_code == "acs_send_failed"
 

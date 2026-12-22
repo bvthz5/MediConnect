@@ -67,7 +67,9 @@ def test_invitation_selector_handles_multiple_historical_and_duplicate_active_ro
     assert recreated.status_code == 201
     assert recreated.json()["invitation_status"] == "Failed"
     assert recreated.json()["graph_http_status"] == 403
-    assert "suspicious" in (recreated.json()["membership"]["failure_guidance"] or "").lower()
+    guidance = (recreated.json()["membership"]["failure_guidance"] or "").lower()
+    assert "temporarily blocked guest invitations" in guidance
+    assert "microsoft support" in guidance
 
     # Now DB has 2 rows for m_id: #1 Revoked, #2 Failed. Resend must NOT raise MultipleResultsFound!
     resend_ok = client.post(

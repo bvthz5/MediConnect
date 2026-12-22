@@ -8,6 +8,7 @@ from typing import Literal, Protocol
 
 GraphInvitationOutcome = Literal[
     "invitation_created",
+    "email_delivery_failed",
     "already_redeemed",
     "not_configured",
     "permission_denied",
@@ -55,7 +56,14 @@ class GraphInvitationResult:
     invited_user_oid: str | None = None
     invite_redeem_url: str | None = None
     graph_status: str | None = None
+    graph_request_id: str | None = None
+    graph_correlation_id: str | None = None
+    tenant_invitations_blocked: bool = False
     delivery_mode: GraphInvitationDeliveryMode | None = None
+    email_delivery_status: str | None = None
+    email_provider: str | None = None
+    email_provider_message_id: str | None = None
+    email_delivery_detail: str | None = None
     error_code: str | None = None
     error_detail: str | None = None
     retry_after_seconds: int | None = None
