@@ -173,41 +173,60 @@ def test_resend_handles_graph_403_401_429_500_concurrency_and_auth_failures(
         inv.last_sent_at = datetime.now(UTC) - timedelta(seconds=120)
         db.commit()
 
-    # 1. Graph 403 (suspicious activity)
+    # 1. Graph 403 (suspicious activity / tenant_invitations_blocked)
     fake_graph.next_result = GraphInvitationResult(
         outcome="permission_denied",
         http_status=403,
-        error_code="Authorization_RequestDenied",
+        graph_request_id="req-403-block",
+        graph_correlation_id="corr-403-block",
+        tenant_invitations_blocked=True,
+        error_code="tenant_invitations_blocked",
+        graph_error_code="Authorization_RequestDenied",
         error_detail="Invitations blocked due to suspicious activity.",
     )
     r403 = client.post(
         f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
         headers=sa_headers,
     )
-    assert r403.status_code == 200
-    assert r403.json()["email_delivery_status"] == "delivery_failed"
-    assert r403.json()["graph_http_status"] == 403
-    assert r403.json()["membership"]["send_count"] == 1  # Not incremented on failure
+    assert r403.status_code == 502
+    r403_body = r403.json()
+    assert r403_body["error"] == "tenant_invitations_blocked"
+    assert r403_body["graph_error_code"] == "Authorization_RequestDenied"
+    assert r403_body["graph_http_status"] == 403
+    assert r403_body["graph_request_id"] == "req-403-block"
+    assert r403_body["graph_correlation_id"] == "corr-403-block"
+    assert r403_body["retryable"] is False
+    assert r403_body["submitted"] is False
+    assert r403_body["invitation_id"] is not None
+    with session_factory() as db:
+        inv_after_403 = select_current_hospital_admin_invitation(db, membership_id=m_id)
+        assert inv_after_403 is not None
+        assert inv_after_403.send_count == 1  # Not incremented on failure
+        assert inv_after_403.graph_error_code == "Authorization_RequestDenied"
+        assert inv_after_403.delivery_status == "delivery_failed"
 
     # 2. Graph 401
     fake_graph.next_result = GraphInvitationResult(
         outcome="permission_denied",
         http_status=401,
         error_code="InvalidAuthenticationToken",
+        graph_error_code="InvalidAuthenticationToken",
         error_detail="Access token validation failed.",
     )
     r401 = client.post(
         f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
         headers=sa_headers,
     )
-    assert r401.status_code == 200
+    assert r401.status_code == 502
     assert r401.json()["graph_http_status"] == 401
+    assert r401.json()["retryable"] is False
 
     # 3. Graph 429 throttled
     fake_graph.next_result = GraphInvitationResult(
         outcome="throttled",
         http_status=429,
         error_code="graph_http_429",
+        graph_error_code="TooManyRequests",
         error_detail="Microsoft Graph throttled the request.",
         retry_after_seconds=30,
     )
@@ -215,22 +234,39 @@ def test_resend_handles_graph_403_401_429_500_concurrency_and_auth_failures(
         f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
         headers=sa_headers,
     )
-    assert r429.status_code == 200
+    assert r429.status_code == 502
     assert r429.json()["graph_http_status"] == 429
+    assert r429.json()["retryable"] is True
 
     # 4. Graph 503
     fake_graph.next_result = GraphInvitationResult(
         outcome="delivery_failed",
         http_status=503,
         error_code="graph_http_503",
+        graph_error_code="ServiceUnavailable",
         error_detail="Microsoft Graph temporarily unavailable.",
     )
     r503 = client.post(
         f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
         headers=sa_headers,
     )
-    assert r503.status_code == 200
+    assert r503.status_code == 502
     assert r503.json()["graph_http_status"] == 503
+    assert r503.json()["retryable"] is True
+
+    # 4b. Ambiguous timeout after submission -> 502, retryable=False
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="delivery_failed",
+        error_code="graph_timeout_ambiguous",
+        error_detail="Microsoft Graph request timed out (ReadTimeout).",
+    )
+    r_timeout = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert r_timeout.status_code == 502
+    assert r_timeout.json()["error"] == "graph_timeout_ambiguous"
+    assert r_timeout.json()["retryable"] is False
 
     # 5. Concurrent in-flight resend rejected with 409 Conflict
     with acquire_invitation_resend_slot(m_id):

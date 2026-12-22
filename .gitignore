@@ -75,8 +75,11 @@ frontend/**/.vite/
 frontend/**/*.tsbuildinfo
 **/.turbo/
 playwright-report/
+**/playwright-report/
 test-results/
+**/test-results/
 blob-report/
+**/blob-report/
 playwright/.cache/
 npm-debug.log*
 pnpm-debug.log*
@@ -95,18 +98,29 @@ __azurite_db_*.json
 *.mdf
 *.ndf
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+*.sqlite*-journal
 
 # Azure / Bicep compiled outputs
 infrastructure/bicep/**/*.json
 !infrastructure/bicep/bicepconfig.json
 .azure/
 
-# Logs & Temp Files
+# Logs, Reports & Temp Files
 *.log
 logs/
+**/logs/
 *.tmp
 *.temp
 *.orig
 *.rej
+*.sarif
+junit.xml
+support-report*.md
+*-support-report.md

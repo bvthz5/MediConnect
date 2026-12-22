@@ -91,10 +91,14 @@ def _build_alembic_config() -> AlembicConfig:
 def get_alembic_head_revision() -> str:
     """Resolve the current Alembic HEAD revision from the repository's migrations directory."""
     script = ScriptDirectory.from_config(_build_alembic_config())
-    head = script.get_current_head()
-    if not head:
+    heads = script.get_heads()
+    if not heads:
         raise DatabaseInitializationError("Unable to determine Alembic HEAD revision.")
-    return str(head)
+    if len(heads) > 1:
+        raise DatabaseInitializationError(
+            f"Multiple Alembic heads detected ({', '.join(heads)}); merge heads before startup."
+        )
+    return str(heads[0])
 
 
 def _is_permission_error(exc: Exception) -> bool:

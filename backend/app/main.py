@@ -91,6 +91,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if init_status.status != "ready":
                     from app.database.bootstrap import DatabaseInitializationError
 
+                    if (
+                        init_status.database_exists
+                        and init_status.database_online
+                        and init_status.head_revision is not None
+                        and init_status.current_revision != init_status.head_revision
+                    ):
+                        logger.error(
+                            "mediconnect_startup_schema_mismatch",
+                            db_host=cfg.db_host,
+                            db_name=cfg.db_name,
+                            current_revision=init_status.current_revision,
+                            expected_revision=init_status.head_revision,
+                            action="Run 'uv run alembic upgrade head' with migration privileges.",
+                        )
+                        raise DatabaseInitializationError(
+                            "Azure SQL startup readiness verification failed: "
+                            f"schema migration pending (current={init_status.current_revision}, "
+                            f"expected={init_status.head_revision}). Run "
+                            "'uv run alembic upgrade head' with a migration-privileged identity."
+                        )
+
+                    logger.error(
+                        "mediconnect_startup_database_unreachable",
+                        db_host=cfg.db_host,
+                        db_name=cfg.db_name,
+                        detail=init_status.detail,
+                    )
                     raise DatabaseInitializationError(
                         f"Azure SQL startup readiness verification failed: {init_status.detail}"
                     )
@@ -188,7 +215,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ReadinessResponse}},
     )
     async def health_ready() -> JSONResponse:
-        db_health = check_database_health()
+        db_health = check_database_health(cfg if settings is not None else None)
         is_ready = db_health.status == "healthy" and db_health.schema_ready is not False
         payload = ReadinessResponse(
             status="ready" if is_ready else "degraded",

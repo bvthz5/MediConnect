@@ -163,6 +163,7 @@ export function PlatformHospitalDetailPage() {
   });
 
   const adminToggleMutation = useMutation({
+    retry: false,
     mutationFn: async ({
       membershipId,
       mode,

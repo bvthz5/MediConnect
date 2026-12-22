@@ -113,20 +113,29 @@ export function HospitalStaffAccessPage() {
 
   const resendMutation = useMutation({
     mutationFn: resendHospitalStaffInvitation,
+    retry: false,
     onSuccess: async (res) => {
       await invalidate();
+      const failed = res.email_delivery_status === "delivery_failed";
+      const notConfigured = res.email_delivery_status === "not_configured";
       pushToast({
-        tone: res.email_delivery_status === "delivery_failed" ? "warning" : "success",
-        title: "Invitation resent",
+        tone: failed ? "error" : notConfigured ? "warning" : "success",
+        title: failed
+          ? "Invitation submission failed"
+          : notConfigured
+            ? "Microsoft Graph not configured"
+            : "Invitation resubmitted to Microsoft Entra",
         description: res.email_delivery_note,
       });
     },
-    onError: (err) =>
+    onError: async (err) => {
+      await invalidate();
       pushToast({
         tone: "error",
-        title: "Resend failed",
+        title: "Invitation submission failed",
         description: errMsg(err, "Unable to resend invitation."),
-      }),
+      });
+    },
   });
 
   const actionMutation = useMutation({

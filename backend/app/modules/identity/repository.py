@@ -346,18 +346,19 @@ class SqlIdentityRepository:
         email_reminders_consent: bool,
         correlation_id: str | None = None,
     ) -> ProvisionPatientResult:
-        self._session.rollback()
-        if email and email.strip():
-            acquire_identity_write_lock(
-                self._session,
-                identity_provider=identity_provider,
-                email=email,
-            )
-        else:
-            acquire_db_invitation_write_lock(
-                self._session,
-                f"identity:{identity_provider.strip().lower()}:sub:{external_subject_id}",
-            )
+        bind = self._session.get_bind()
+        if bind is not None and bind.dialect.name in ("mssql", "sqlite"):
+            if email and email.strip():
+                acquire_identity_write_lock(
+                    self._session,
+                    identity_provider=identity_provider,
+                    email=email,
+                )
+            else:
+                acquire_db_invitation_write_lock(
+                    self._session,
+                    f"identity:{identity_provider.strip().lower()}:sub:{external_subject_id}",
+                )
 
         existing = self.get_user_by_external_identity(
             identity_provider=identity_provider,

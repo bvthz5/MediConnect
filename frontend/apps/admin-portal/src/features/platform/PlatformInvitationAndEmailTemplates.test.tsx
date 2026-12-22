@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ApiRequestError } from "@mediconnect/api-client";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -141,13 +142,23 @@ describe("People & Access Entra B2B Diagnostics and Branded Email Templates", ()
       all_memberships: [],
       audit_history: [],
     });
-    mocks.resendPlatformHospitalAdminInvitation.mockResolvedValue({
-      membership: blockedItem,
-      invitation_status: "Failed",
-      email_delivery_status: "delivery_failed",
-      email_delivery_note: "Microsoft Entra has temporarily blocked guest invitations.",
-      graph_http_status: 403,
-    });
+    mocks.resendPlatformHospitalAdminInvitation.mockRejectedValue(
+      new ApiRequestError({
+        message:
+          "Microsoft Entra has temporarily blocked guest invitations for this directory. Your invitation has not been submitted. Contact your Entra administrator or Microsoft Support.",
+        statusCode: 502,
+        errorCode: "tenant_invitations_blocked",
+        correlationId: "corr-502-api",
+        graphErrorCode: "Forbidden",
+        graphHttpStatus: 403,
+        graphRequestId: "req-403-live",
+        graphCorrelationId: "corr-403-live",
+        retryable: false,
+        submitted: false,
+        invitationId: 5,
+        graphInvitationId: null,
+      }),
+    );
 
     renderPage("/platform/people?tab=admins");
 
@@ -161,8 +172,13 @@ describe("People & Access Entra B2B Diagnostics and Branded Email Templates", ()
 
     fireEvent.click(screen.getByRole("button", { name: "Resubmit to Entra" }));
     await waitFor(() => {
+      expect(mocks.resendPlatformHospitalAdminInvitation).toHaveBeenCalledTimes(1);
       expect(mocks.resendPlatformHospitalAdminInvitation).toHaveBeenCalledWith(5);
     });
+    expect(
+      await screen.findByText(/Invitation blocked by Microsoft Entra \(Graph HTTP 403\)/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Invitation sent/i)).not.toBeInTheDocument();
 
     // Open drawer and confirm Graph diagnostic IDs appear and Resend Branded Email stays hidden
     fireEvent.click(screen.getByRole("button", { name: "Inspect" }));

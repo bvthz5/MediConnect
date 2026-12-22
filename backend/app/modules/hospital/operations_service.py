@@ -39,6 +39,7 @@ from app.modules.hospital.invitation_selector import (
     acquire_db_invitation_write_lock,
     acquire_identity_write_lock,
     acquire_invitation_resend_slot,
+    build_graph_gateway_error,
     claim_invitation_dispatch_slot,
     derive_invitation_record_status,
     format_public_delivery_detail,
@@ -2152,7 +2153,7 @@ class HospitalOperationsService:
                     graph_invitation_id=graph_res.graph_invitation_id,
                     graph_request_id=graph_res.graph_request_id,
                     graph_correlation_id=graph_res.graph_correlation_id,
-                    graph_error_code=graph_res.error_code,
+                    graph_error_code=graph_res.graph_error_code or graph_res.error_code,
                     invite_redeem_url_protected=protect_redeem_url(
                         graph_res.invite_redeem_url
                     ),
@@ -2186,7 +2187,7 @@ class HospitalOperationsService:
                 latest_inv.redirect_url = redirect_url
                 latest_inv.graph_request_id = graph_res.graph_request_id
                 latest_inv.graph_correlation_id = graph_res.graph_correlation_id
-                latest_inv.graph_error_code = graph_res.error_code
+                latest_inv.graph_error_code = graph_res.graph_error_code or graph_res.error_code
                 if graph_res.graph_invitation_id:
                     latest_inv.graph_invitation_id = graph_res.graph_invitation_id
                 if graph_res.invite_redeem_url:
@@ -2224,6 +2225,17 @@ class HospitalOperationsService:
                 correlation_id=correlation_id,
             )
             self._session.commit()
+            if graph_res.outcome not in (
+                "invitation_created",
+                "already_redeemed",
+                "not_configured",
+            ):
+                raise build_graph_gateway_error(
+                    graph_res,
+                    delivery_note=delivery_note,
+                    invitation_id=latest_inv.invitation_id,
+                    graph_invitation_id=latest_inv.graph_invitation_id,
+                )
             item = self._build_staff_item(membership, user, role, latest_inv)
             return HospitalStaffInviteResponse(
                 member=item,

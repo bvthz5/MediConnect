@@ -34,6 +34,14 @@ class ErrorEnvelope(BaseModel):
     status_code: int
     correlation_id: str | None = None
     details: list[ErrorDetail] = []
+    graph_error_code: str | None = None
+    graph_http_status: int | None = None
+    graph_request_id: str | None = None
+    graph_correlation_id: str | None = None
+    retryable: bool | None = None
+    submitted: bool | None = None
+    invitation_id: int | None = None
+    graph_invitation_id: str | None = None
 
 
 class MediConnectError(Exception):
@@ -91,6 +99,44 @@ class ServiceUnavailableError(MediConnectError):
     error_code = "service_unavailable"
 
 
+class ExternalGatewayError(MediConnectError):
+    """Used when an upstream external API (e.g. Microsoft Graph) rejects or fails a request."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    error_code = "external_gateway_error"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str | None = None,
+        status_code: int | None = None,
+        details: list[ErrorDetail] | None = None,
+        graph_error_code: str | None = None,
+        graph_http_status: int | None = None,
+        graph_request_id: str | None = None,
+        graph_correlation_id: str | None = None,
+        retryable: bool = False,
+        submitted: bool = False,
+        invitation_id: int | None = None,
+        graph_invitation_id: str | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            error_code=error_code,
+            status_code=status_code,
+            details=details,
+        )
+        self.graph_error_code = graph_error_code
+        self.graph_http_status = graph_http_status
+        self.graph_request_id = graph_request_id
+        self.graph_correlation_id = graph_correlation_id
+        self.retryable = retryable
+        self.submitted = submitted
+        self.invitation_id = invitation_id
+        self.graph_invitation_id = graph_invitation_id
+
+
 def _get_correlation_id(request: Request) -> str | None:
     cid = getattr(request.state, "correlation_id", None)
     if isinstance(cid, str):
@@ -127,19 +173,49 @@ def register_exception_handlers(app: FastAPI) -> None:
             path=request.url.path,
             correlation_id=correlation_id,
         )
-        payload = ErrorEnvelope(
-            error=exc.error_code,
-            message=exc.message,
-            status_code=exc.status_code,
-            correlation_id=correlation_id,
-            details=exc.details,
-        )
+        if isinstance(exc, ExternalGatewayError):
+            payload = ErrorEnvelope(
+                error=exc.error_code,
+                message=exc.message,
+                status_code=exc.status_code,
+                correlation_id=correlation_id,
+                details=exc.details,
+                graph_error_code=exc.graph_error_code,
+                graph_http_status=exc.graph_http_status,
+                graph_request_id=exc.graph_request_id,
+                graph_correlation_id=exc.graph_correlation_id,
+                retryable=exc.retryable,
+                submitted=exc.submitted,
+                invitation_id=exc.invitation_id,
+                graph_invitation_id=exc.graph_invitation_id,
+            )
+            content = payload.model_dump()
+        else:
+            payload = ErrorEnvelope(
+                error=exc.error_code,
+                message=exc.message,
+                status_code=exc.status_code,
+                correlation_id=correlation_id,
+                details=exc.details,
+            )
+            content = payload.model_dump(
+                exclude={
+                    "graph_error_code",
+                    "graph_http_status",
+                    "graph_request_id",
+                    "graph_correlation_id",
+                    "retryable",
+                    "submitted",
+                    "invitation_id",
+                    "graph_invitation_id",
+                }
+            )
         headers: dict[str, Any] = {}
         if exc.status_code == status.HTTP_401_UNAUTHORIZED:
             headers["WWW-Authenticate"] = "Bearer"
         return JSONResponse(
             status_code=exc.status_code,
-            content=payload.model_dump(),
+            content=content,
             headers=headers,
         )
 

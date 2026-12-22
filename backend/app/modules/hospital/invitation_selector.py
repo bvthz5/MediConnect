@@ -25,8 +25,9 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.exceptions import ConflictError, ServiceUnavailableError
+from app.core.exceptions import ConflictError, ExternalGatewayError, ServiceUnavailableError
 from app.core.logging import get_logger
+from app.integrations.email.contracts import GraphInvitationResult
 from app.modules.hospital.models import HospitalAdminInvitation
 
 logger = get_logger(__name__)
@@ -97,9 +98,8 @@ def acquire_db_invitation_write_lock(session: Session, resource_key: str) -> Non
     dialect = bind.dialect.name if bind is not None else ""
     normalized_resource = _normalize_lock_resource(resource_key)
     if dialect == "mssql":
-        if session.in_transaction():
-            session.rollback()
-        session.begin()
+        if not session.in_transaction():
+            session.begin()
         try:
             rc: Any = session.execute(
                 text(
@@ -363,3 +363,35 @@ def unprotect_redeem_url(protected: str | None) -> str | None:
         return bytes(a ^ b for a, b in zip(cipher, stream, strict=True)).decode("utf-8")
     except Exception:
         return None
+
+
+def build_graph_gateway_error(
+    graph_res: GraphInvitationResult,
+    *,
+    delivery_note: str,
+    invitation_id: int | None,
+    graph_invitation_id: str | None,
+) -> ExternalGatewayError:
+    """Build a structured 502 ExternalGatewayError from a failed Graph invitation result."""
+    is_non_retryable = (
+        graph_res.tenant_invitations_blocked
+        or graph_res.outcome == "permission_denied"
+        or graph_res.error_code == "graph_timeout_ambiguous"
+        or (
+            graph_res.http_status is not None
+            and 400 <= graph_res.http_status < 500
+            and graph_res.http_status != 429
+        )
+    )
+    return ExternalGatewayError(
+        delivery_note,
+        error_code=graph_res.error_code or "graph_delivery_failed",
+        graph_error_code=graph_res.graph_error_code or graph_res.error_code,
+        graph_http_status=graph_res.http_status,
+        graph_request_id=graph_res.graph_request_id,
+        graph_correlation_id=graph_res.graph_correlation_id,
+        retryable=not is_non_retryable,
+        submitted=bool(graph_res.graph_invitation_id),
+        invitation_id=invitation_id,
+        graph_invitation_id=graph_invitation_id,
+    )

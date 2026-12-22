@@ -56,6 +56,28 @@ def test_health_ready_returns_503_when_database_unreachable(client: TestClient) 
     assert body["database_status"] == "unhealthy"
 
 
+def test_health_ready_distinguishes_connected_db_from_schema_mismatch(client: TestClient) -> None:
+    with patch(
+        "app.main.check_database_health",
+        return_value=DatabaseHealthResult(
+            status="connected",
+            latency_ms=8.5,
+            alembic_revision="c4d5e6f7a8b9",
+            alembic_head="d5e6f7a8b9c0",
+            schema_ready=False,
+            detail="Azure SQL connected, but schema revision mismatch.",
+        ),
+    ):
+        response = client.get("/health/ready")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "degraded"
+    assert body["database_status"] == "connected"
+    assert body["schema_ready"] is False
+    assert body["alembic_revision"] == "c4d5e6f7a8b9"
+    assert body["alembic_head"] == "d5e6f7a8b9c0"
+
+
 def test_api_v1_health_exposes_all_13_modules_and_27_tables(client: TestClient) -> None:
     response = client.get("/api/v1/health")
     assert response.status_code == 200

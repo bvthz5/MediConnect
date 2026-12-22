@@ -39,6 +39,14 @@ export interface ErrorEnvelope {
   status_code: number;
   correlation_id: string | null;
   details: ErrorDetail[];
+  graph_error_code?: string | null;
+  graph_http_status?: number | null;
+  graph_request_id?: string | null;
+  graph_correlation_id?: string | null;
+  retryable?: boolean | null;
+  submitted?: boolean | null;
+  invitation_id?: number | null;
+  graph_invitation_id?: string | null;
 }
 
 export interface PaginationMeta {

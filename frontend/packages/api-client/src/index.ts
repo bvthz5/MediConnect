@@ -193,6 +193,14 @@ export class ApiRequestError extends Error {
   readonly errorCode: string;
   readonly correlationId: string | null;
   readonly details: ErrorDetail[];
+  readonly graphErrorCode: string | null;
+  readonly graphHttpStatus: number | null;
+  readonly graphRequestId: string | null;
+  readonly graphCorrelationId: string | null;
+  readonly retryable: boolean | null;
+  readonly submitted: boolean | null;
+  readonly invitationId: number | null;
+  readonly graphInvitationId: string | null;
 
   constructor(params: {
     message: string;
@@ -200,6 +208,14 @@ export class ApiRequestError extends Error {
     errorCode: string;
     correlationId: string | null;
     details?: ErrorDetail[];
+    graphErrorCode?: string | null;
+    graphHttpStatus?: number | null;
+    graphRequestId?: string | null;
+    graphCorrelationId?: string | null;
+    retryable?: boolean | null;
+    submitted?: boolean | null;
+    invitationId?: number | null;
+    graphInvitationId?: string | null;
   }) {
     super(params.message);
     this.name = "ApiRequestError";
@@ -207,6 +223,14 @@ export class ApiRequestError extends Error {
     this.errorCode = params.errorCode;
     this.correlationId = params.correlationId;
     this.details = params.details ?? [];
+    this.graphErrorCode = params.graphErrorCode ?? null;
+    this.graphHttpStatus = params.graphHttpStatus ?? null;
+    this.graphRequestId = params.graphRequestId ?? null;
+    this.graphCorrelationId = params.graphCorrelationId ?? null;
+    this.retryable = params.retryable ?? null;
+    this.submitted = params.submitted ?? null;
+    this.invitationId = params.invitationId ?? null;
+    this.graphInvitationId = params.graphInvitationId ?? null;
   }
 }
 
@@ -224,6 +248,14 @@ export function normalizeAxiosError(error: unknown): ApiRequestError {
       errorCode: data?.error ?? (statusCode === 0 ? "network_error" : "api_error"),
       correlationId: data?.correlation_id ?? null,
       details: Array.isArray(data?.details) ? data.details : [],
+      graphErrorCode: data?.graph_error_code ?? null,
+      graphHttpStatus: data?.graph_http_status ?? null,
+      graphRequestId: data?.graph_request_id ?? null,
+      graphCorrelationId: data?.graph_correlation_id ?? null,
+      retryable: data?.retryable ?? null,
+      submitted: data?.submitted ?? null,
+      invitationId: data?.invitation_id ?? null,
+      graphInvitationId: data?.graph_invitation_id ?? null,
     });
   }
   return new ApiRequestError({

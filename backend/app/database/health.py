@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.config import Settings
 from app.core.logging import get_logger
 from app.database.bootstrap import DatabaseInitializationError, get_alembic_head_revision
 from app.database.connection import (
     classify_azure_sql_error,
     connect_with_serverless_retry,
+    create_database_engine,
     get_engine,
 )
 
@@ -29,7 +31,7 @@ class DatabaseHealthResult:
     detail: str | None = None
 
 
-def check_database_health() -> DatabaseHealthResult:
+def check_database_health(settings: Settings | None = None) -> DatabaseHealthResult:
     """Verify Azure SQL connectivity, `SELECT 1`, and Alembic HEAD schema readiness."""
     start = time.perf_counter()
     head_rev: str | None = None
@@ -38,8 +40,13 @@ def check_database_health() -> DatabaseHealthResult:
     except DatabaseInitializationError:
         head_rev = None
 
+    dispose_temp_engine = False
     try:
-        engine = get_engine()
+        if settings is not None:
+            engine = create_database_engine(settings)
+            dispose_temp_engine = True
+        else:
+            engine = get_engine()
         connection, _attempts = connect_with_serverless_retry(
             engine,
             max_attempts=2,
@@ -59,14 +66,15 @@ def check_database_health() -> DatabaseHealthResult:
         schema_ready = head_rev is not None and current_rev == head_rev
         if not schema_ready:
             return DatabaseHealthResult(
-                status="unhealthy",
+                status="connected",
                 latency_ms=latency_ms,
                 alembic_revision=current_rev,
                 alembic_head=head_rev,
                 schema_ready=False,
                 detail=(
-                    f"Azure SQL schema revision mismatch "
-                    f"(current={current_rev}, expected={head_rev})."
+                    f"Azure SQL connected, but schema revision mismatch "
+                    f"(current={current_rev}, expected={head_rev}). "
+                    "Run 'uv run alembic upgrade head' with migration privileges."
                 ),
             )
         return DatabaseHealthResult(
@@ -96,3 +104,6 @@ def check_database_health() -> DatabaseHealthResult:
             schema_ready=False,
             detail=classify_azure_sql_error(exc),
         )
+    finally:
+        if dispose_temp_engine:
+            engine.dispose()

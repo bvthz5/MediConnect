@@ -1,3 +1,4 @@
+import { ApiRequestError } from "@mediconnect/api-client";
 import type {
   PlatformEmailDeliveryState,
   PlatformEntraInvitationState,
@@ -725,6 +726,7 @@ export function PlatformPeopleAccessPage() {
 
   const resendMutation = useMutation({
     mutationFn: (membershipId: number) => resendPlatformHospitalAdminInvitation(membershipId),
+    retry: false,
     onSuccess: async (res) => {
       await invalidatePeople(res.membership.user_id);
       const failed = res.email_delivery_status === "delivery_failed";
@@ -741,10 +743,16 @@ export function PlatformPeopleAccessPage() {
         description: `${res.membership.email}: ${res.email_delivery_note}`,
       });
     },
-    onError: (err) => {
+    onError: async (err) => {
+      await invalidatePeople(selectedUserId ?? undefined);
+      const apiErr = err instanceof ApiRequestError ? err : null;
+      const isTenantBlocked = apiErr?.errorCode === "tenant_invitations_blocked";
+      const httpTag = apiErr?.graphHttpStatus ? ` (Graph HTTP ${apiErr.graphHttpStatus})` : "";
       pushToast({
         tone: "error",
-        title: "Resend rejected",
+        title: isTenantBlocked
+          ? `Invitation blocked by Microsoft Entra${httpTag}`
+          : `Invitation submission failed${httpTag}`,
         description: extractPlatformError(err, "Unable to resend invitation."),
       });
     },
@@ -1966,9 +1974,10 @@ export function PlatformPeopleAccessPage() {
                               Directory-Wide Microsoft Entra Security Restriction
                             </p>
                             <p className="mt-1 leading-relaxed">{TENANT_BLOCKED_UI_MESSAGE}</p>
-                            {inv.failure_guidance && (
-                              <p className="mt-1.5 text-rose-900">{inv.failure_guidance}</p>
-                            )}
+                            {inv.failure_guidance &&
+                              inv.failure_guidance.trim() !== TENANT_BLOCKED_UI_MESSAGE && (
+                                <p className="mt-1.5 text-rose-900">{inv.failure_guidance}</p>
+                              )}
                           </div>
                         )}
 

@@ -248,13 +248,6 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                 or self._transactional_email_provider is not None
             )
         )
-        custom_message = render_graph_b2b_custom_message(
-            display_name=request.display_name,
-            hospital_name=request.hospital_name,
-            hospital_code=request.hospital_code,
-            from_name=request.from_name,
-            role_label=request.role_label,
-        )
         body: dict[str, Any] = {
             "invitedUserEmailAddress": request.invited_email,
             "invitedUserDisplayName": request.display_name,
@@ -265,6 +258,13 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
         if request.reset_redemption:
             body["resetRedemption"] = True
         if not use_branded_html:
+            custom_message = render_graph_b2b_custom_message(
+                display_name=request.display_name,
+                hospital_name=request.hospital_name,
+                hospital_code=request.hospital_code,
+                from_name=request.from_name,
+                role_label=request.role_label,
+            )
             body["invitedUserMessageInfo"] = {
                 "customizedMessageBody": custom_message,
             }
@@ -550,19 +550,21 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
 
                 if resp.status_code in (401, 403):
                     # Never retry HTTP 401/403 (especially tenant-wide anti-abuse blocks)
-                    err_code = _extract_graph_error_code(resp) or "graph_permission_denied"
+                    raw_err_code = _extract_graph_error_code(resp)
+                    err_code = raw_err_code or "graph_permission_denied"
                     raw_msg = _extract_graph_error_message(resp)
-                    graph_req_id = resp.headers.get("request-id")
-                    graph_corr_id = resp.headers.get("client-request-id")
+                    graph_req_id, graph_corr_id = _extract_graph_diagnostic_ids(resp)
                     lower_msg = (raw_msg or "").lower()
                     is_tenant_blocked = (
-                        "suspicious activity" in lower_msg
+                        raw_err_code == "tenant_invitations_blocked"
+                        or "suspicious activity" in lower_msg
                         or "blocked for this directory" in lower_msg
                     )
                     logger.warning(
                         "graph_invitation_permission_denied",
                         status_code=resp.status_code,
                         error_code="tenant_invitations_blocked" if is_tenant_blocked else err_code,
+                        graph_error_code=raw_err_code,
                         tenant_blocked=is_tenant_blocked,
                         graph_request_id=graph_req_id,
                         graph_correlation_id=graph_corr_id,
@@ -592,14 +594,15 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         tenant_invitations_blocked=is_tenant_blocked,
                         email_delivery_status="not_sent",
                         error_code=normalized_code,
+                        graph_error_code=raw_err_code or err_code,
                         error_detail=detail[:480],
                     )
 
                 if resp.status_code == 429 or resp.status_code >= 500:
                     retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-                    graph_req_id = resp.headers.get("request-id")
-                    graph_corr_id = resp.headers.get("client-request-id")
-                    err_code = _extract_graph_error_code(resp) or f"graph_http_{resp.status_code}"
+                    graph_req_id, graph_corr_id = _extract_graph_diagnostic_ids(resp)
+                    raw_err_code = _extract_graph_error_code(resp)
+                    err_code = raw_err_code or f"graph_http_{resp.status_code}"
                     logger.warning(
                         "graph_invitation_throttled_or_unavailable",
                         status_code=resp.status_code,
@@ -621,16 +624,17 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         graph_correlation_id=graph_corr_id,
                         email_delivery_status="not_sent",
                         error_code=err_code,
+                        graph_error_code=raw_err_code,
                         error_detail=(
                             "Microsoft Graph throttled or temporarily rejected the request."
                         ),
                         retry_after_seconds=retry_after,
                     )
 
-                err_code = _extract_graph_error_code(resp) or f"graph_http_{resp.status_code}"
+                raw_err_code = _extract_graph_error_code(resp)
+                err_code = raw_err_code or f"graph_http_{resp.status_code}"
                 err_msg = _extract_graph_error_message(resp) or "Microsoft Graph rejected request."
-                graph_req_id = resp.headers.get("request-id")
-                graph_corr_id = resp.headers.get("client-request-id")
+                graph_req_id, graph_corr_id = _extract_graph_diagnostic_ids(resp)
                 logger.warning(
                     "graph_invitation_rejected",
                     status_code=resp.status_code,
@@ -645,6 +649,7 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                     graph_correlation_id=graph_corr_id,
                     email_delivery_status="not_sent",
                     error_code=err_code,
+                    graph_error_code=raw_err_code,
                     error_detail=err_msg[:480],
                 )
         finally:
@@ -656,6 +661,24 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
             error_code="graph_unknown_failure",
             error_detail="Microsoft Graph invitation request did not complete.",
         )
+
+
+def _extract_graph_diagnostic_ids(resp: httpx.Response) -> tuple[str | None, str | None]:
+    """Extract request-id and client-request-id from Graph headers or error.innerError."""
+    req_id = resp.headers.get("request-id")
+    corr_id = resp.headers.get("client-request-id")
+    if req_id and corr_id:
+        return req_id, corr_id
+    try:
+        payload = resp.json()
+        inner = (payload.get("error") or {}).get("innerError") or {}
+        if not req_id and inner.get("request-id"):
+            req_id = str(inner["request-id"])
+        if not corr_id and inner.get("client-request-id"):
+            corr_id = str(inner["client-request-id"])
+    except Exception:
+        return req_id, corr_id or req_id
+    return req_id, corr_id or req_id
 
 
 def _extract_graph_error_code(resp: httpx.Response) -> str | None:

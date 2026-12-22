@@ -1404,9 +1404,17 @@ def test_bound_invitation_me_guidance_resend_preservation_and_redemption(
         f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
         headers=sa_headers,
     )
-    assert resend_fail.status_code == 200
-    assert resend_fail.json()["email_delivery_status"] == "delivery_failed"
-    assert resend_fail.json()["invitation_status"] == "PendingInvitation"
+    assert resend_fail.status_code == 502
+    assert resend_fail.json()["error"] == "graph_mail_http_401"
+    assert resend_fail.json()["submitted"] is True
+    with session_factory() as db:
+        row_after = db.execute(
+            select(HospitalAdminInvitation).where(
+                HospitalAdminInvitation.membership_id == m_id
+            )
+        ).scalar_one()
+        assert row_after.invitation_status == "Pending"
+        assert row_after.delivery_status == "delivery_failed"
 
     # 3. Even if an existing legacy DB row already had InvitationStatus='Failed' with a bound
     #    GraphInvitationID + InvitedUserEntraOID, /identity/me detects it and /invitations/accept
@@ -1499,7 +1507,7 @@ def test_graph_provider_reliability_403_429_500_and_ambiguous_timeout() -> None:
             },
             json={
                 "error": {
-                    "code": "tenant_invitations_blocked",
+                    "code": "Forbidden",
                     "message": (
                         "Invitations are blocked for this directory due to suspicious activity."
                     ),
@@ -1517,6 +1525,8 @@ def test_graph_provider_reliability_403_429_500_and_ambiguous_timeout() -> None:
     assert res_403.http_status == 403
     assert res_403.tenant_invitations_blocked is True
     assert res_403.error_code == "tenant_invitations_blocked"
+    assert res_403.graph_error_code == "Forbidden"
+    assert res_403.graph_invitation_id is None
     assert res_403.graph_request_id == "req-403-001"
     assert res_403.graph_correlation_id == "corr-403-001"
     assert res_403.email_delivery_status == "not_sent"

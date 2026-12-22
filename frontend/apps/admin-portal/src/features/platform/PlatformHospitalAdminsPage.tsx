@@ -67,13 +67,16 @@ export function PlatformHospitalAdminsPage() {
 
   const resendMutation = useMutation({
     mutationFn: (membershipId: number) => resendPlatformHospitalAdminInvitation(membershipId),
-    onSuccess: (res) => {
+    retry: false,
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalAdminsAll });
       setBanner({
         kind: res.email_delivery_status === "delivery_failed" ? "error" : "success",
         message: `${res.membership.email}: ${res.email_delivery_note}`,
       });
     },
-    onError: (err) => {
+    onError: async (err) => {
+      await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalAdminsAll });
       setBanner({
         kind: "error",
         message: extractPlatformError(err, "Unable to resend invitation."),

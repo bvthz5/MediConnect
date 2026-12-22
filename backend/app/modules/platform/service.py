@@ -50,6 +50,7 @@ from app.modules.hospital.invitation_selector import (
     acquire_db_invitation_write_lock,
     acquire_identity_write_lock,
     acquire_invitation_resend_slot,
+    build_graph_gateway_error,
     claim_invitation_dispatch_slot,
     derive_invitation_record_status,
     format_public_delivery_detail,
@@ -4026,7 +4027,7 @@ class PlatformService:
             inv_record.graph_invitation_id = graph_res.graph_invitation_id
             inv_record.graph_request_id = graph_res.graph_request_id
             inv_record.graph_correlation_id = graph_res.graph_correlation_id
-            inv_record.graph_error_code = graph_res.error_code
+            inv_record.graph_error_code = graph_res.graph_error_code or graph_res.error_code
             inv_record.invite_redeem_url_protected = _protect_redeem_url(
                 graph_res.invite_redeem_url
             )
@@ -4367,7 +4368,7 @@ class PlatformService:
                     graph_invitation_id=graph_res.graph_invitation_id,
                     graph_request_id=graph_res.graph_request_id,
                     graph_correlation_id=graph_res.graph_correlation_id,
-                    graph_error_code=graph_res.error_code,
+                    graph_error_code=graph_res.graph_error_code or graph_res.error_code,
                     invite_redeem_url_protected=_protect_redeem_url(graph_res.invite_redeem_url),
                     email_delivery_status=graph_res.email_delivery_status,
                     email_provider=graph_res.email_provider,
@@ -4397,7 +4398,7 @@ class PlatformService:
                 latest_inv.redirect_url = redirect_url
                 latest_inv.graph_request_id = graph_res.graph_request_id
                 latest_inv.graph_correlation_id = graph_res.graph_correlation_id
-                latest_inv.graph_error_code = graph_res.error_code
+                latest_inv.graph_error_code = graph_res.graph_error_code or graph_res.error_code
                 if graph_res.graph_invitation_id:
                     latest_inv.graph_invitation_id = graph_res.graph_invitation_id
                 if graph_res.invite_redeem_url:
@@ -4444,6 +4445,17 @@ class PlatformService:
                 hospital_id=hospital_id,
             )
             self.repository.commit()
+            if graph_res.outcome not in (
+                "invitation_created",
+                "already_redeemed",
+                "not_configured",
+            ):
+                raise build_graph_gateway_error(
+                    graph_res,
+                    delivery_note=delivery_note,
+                    invitation_id=latest_inv.invitation_id,
+                    graph_invitation_id=latest_inv.graph_invitation_id,
+                )
             item = _build_admin_membership_item(membership, hospital, user, latest_inv)
             return PlatformHospitalAdminInviteResponse(
                 membership=item,
@@ -4928,7 +4940,7 @@ class PlatformService:
             new_inv.graph_invitation_id = graph_res.graph_invitation_id
             new_inv.graph_request_id = graph_res.graph_request_id
             new_inv.graph_correlation_id = graph_res.graph_correlation_id
-            new_inv.graph_error_code = graph_res.error_code
+            new_inv.graph_error_code = graph_res.graph_error_code or graph_res.error_code
             new_inv.invite_redeem_url_protected = _protect_redeem_url(
                 graph_res.invite_redeem_url
             )
