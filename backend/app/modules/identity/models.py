@@ -11,6 +11,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Identity,
+    Index,
     Integer,
     UniqueConstraint,
     text,
@@ -41,6 +42,14 @@ class UserAccount(Base):
         CheckConstraint(
             "AccountStatus IN (N'Active', N'Disabled', N'Pending', N'Suspended', N'Deprovisioned')",
             name="AccountStatus",
+        ),
+        Index(
+            "UX_UserAccount_IdentityProvider_Email",
+            "IdentityProvider",
+            "Email",
+            unique=True,
+            mssql_where=text("Email IS NOT NULL"),
+            sqlite_where=text("Email IS NOT NULL"),
         ),
     )
 

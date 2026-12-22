@@ -176,16 +176,19 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
     lower.includes("failed to fetch") ||
     lower.includes("networkerror") ||
     lower.includes("network_error") ||
+    lower.includes("network error") ||
     lower.includes("timed out") ||
     lower.includes("timeout") ||
-    lower.includes("econnrefused")
+    lower.includes("econnrefused") ||
+    lower.includes("err_connection_refused")
   ) {
     return {
       code: "network_error",
-      title: "Connection Problem",
+      title: "Backend API Unreachable",
       explanation:
-        "Unable to reach Microsoft Entra ID or the MediConnect API due to a network issue or timeout.",
-      suggestedAction: "Check your network connection and backend availability, then try again.",
+        "Unable to reach the MediConnect API backend. Your Microsoft Entra sign-in was not rejected by MFA; the API server is currently unreachable or not running.",
+      suggestedAction:
+        "Confirm the FastAPI backend is running and reachable, verify Azure SQL connectivity, then click Retry Verification.",
       isPermanentConfigError: false,
       allowRetry: true,
       allowSwitchAccount: false,

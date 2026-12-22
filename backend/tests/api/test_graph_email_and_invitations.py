@@ -1460,4 +1460,1167 @@ def test_bound_invitation_me_guidance_resend_preservation_and_redemption(
     assert _token_email_matches_invited_email(ext_guest_user, "other.user@gmail.com") is False
 
 
+def test_graph_provider_reliability_403_429_500_and_ambiguous_timeout() -> None:
+    """Verify retry policy, Retry-After, diagnostic IDs, and no-retry on 403/ReadTimeout."""
+    cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        environment="local",
+        auth_mode="entra",
+        email_provider="microsoft_graph",
+        graph_tenant_id="11111111-1111-1111-1111-111111111111",
+        graph_client_id="22222222-2222-2222-2222-222222222222",
+        graph_auth_mode="managed_identity",
+        mediconnect_invitation_redirect_url="https://admin.mediconnect.example/onboarding/invitation",
+    )
+    token_with_role = jwt.encode(
+        {"aud": "https://graph.microsoft.com", "roles": ["User.Invite.All"]},
+        "test-signing-key-at-least-32-bytes-long!!",
+        algorithm="HS256",
+    )
+    req = GraphInvitationRequest(
+        invited_email="doctor.audit@hospital.org",
+        display_name="Dr Audit",
+        hospital_name="Alpha Medical",
+        hospital_code="MC_ALPHA",
+        redirect_url="https://admin.mediconnect.example/onboarding/invitation",
+    )
+
+    # 1. HTTP 403 tenant_invitations_blocked: never retried, preserves request & correlation IDs
+    calls_403 = 0
+
+    def _handler_403(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls_403
+        calls_403 += 1
+        return httpx.Response(
+            403,
+            headers={
+                "request-id": "req-403-001",
+                "client-request-id": "corr-403-001",
+            },
+            json={
+                "error": {
+                    "code": "tenant_invitations_blocked",
+                    "message": (
+                        "Invitations are blocked for this directory due to suspicious activity."
+                    ),
+                }
+            },
+        )
+
+    res_403 = MicrosoftGraphInvitationProvider(
+        cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler_403)),
+        token_provider=lambda: token_with_role,
+    ).send_invitation(req)
+    assert calls_403 == 1
+    assert res_403.outcome == "permission_denied"
+    assert res_403.http_status == 403
+    assert res_403.tenant_invitations_blocked is True
+    assert res_403.error_code == "tenant_invitations_blocked"
+    assert res_403.graph_request_id == "req-403-001"
+    assert res_403.graph_correlation_id == "corr-403-001"
+    assert res_403.email_delivery_status == "not_sent"
+
+    # 2. HTTP 429 with large Retry-After (>2s): does not sleep/retry, surfaces retry_after_seconds
+    calls_429_long = 0
+
+    def _handler_429_long(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls_429_long
+        calls_429_long += 1
+        return httpx.Response(
+            429,
+            headers={
+                "Retry-After": "30",
+                "request-id": "req-429-001",
+                "client-request-id": "corr-429-001",
+            },
+            json={"error": {"code": "TooManyRequests", "message": "Throttled"}},
+        )
+
+    res_429_long = MicrosoftGraphInvitationProvider(
+        cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler_429_long)),
+        token_provider=lambda: token_with_role,
+    ).send_invitation(req)
+    assert calls_429_long == 1
+    assert res_429_long.outcome == "throttled"
+    assert res_429_long.http_status == 429
+    assert res_429_long.retry_after_seconds == 30
+    assert res_429_long.graph_request_id == "req-429-001"
+    assert res_429_long.graph_correlation_id == "corr-429-001"
+
+    # 3. HTTP 429 with Retry-After=0: bounded retry succeeds on 2nd attempt
+    calls_429_short = 0
+
+    def _handler_429_short(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls_429_short
+        calls_429_short += 1
+        if calls_429_short == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(
+            201,
+            headers={"request-id": "req-201-after-429", "client-request-id": "corr-201"},
+            json={
+                "id": "graph-inv-after-429",
+                "status": "PendingAcceptance",
+                "invitedUser": {"id": "oid-after-429"},
+            },
+        )
+
+    res_429_short = MicrosoftGraphInvitationProvider(
+        cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler_429_short)),
+        token_provider=lambda: token_with_role,
+    ).send_invitation(req)
+    assert calls_429_short == 2
+    assert res_429_short.outcome == "invitation_created"
+    assert res_429_short.graph_invitation_id == "graph-inv-after-429"
+
+    # 4. HTTP 500 transient error: bounded to max 2 attempts, preserves request/correlation IDs
+    calls_500 = 0
+
+    def _handler_500(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls_500
+        calls_500 += 1
+        return httpx.Response(
+            500,
+            headers={"request-id": f"req-500-{calls_500}", "client-request-id": "corr-500"},
+            json={"error": {"code": "InternalServerError", "message": "Transient error"}},
+        )
+
+    res_500 = MicrosoftGraphInvitationProvider(
+        cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler_500)),
+        token_provider=lambda: token_with_role,
+    ).send_invitation(req)
+    assert calls_500 == 2
+    assert res_500.outcome == "delivery_failed"
+    assert res_500.http_status == 500
+    assert res_500.graph_request_id == "req-500-2"
+    assert res_500.graph_correlation_id == "corr-500"
+    assert res_500.error_code == "InternalServerError"
+
+    # 5. Network ReadTimeout after submission: NEVER auto-retries (at most 1 attempt)
+    calls_timeout = 0
+
+    def _handler_read_timeout(request: httpx.Request) -> httpx.Response:
+        nonlocal calls_timeout
+        calls_timeout += 1
+        raise httpx.ReadTimeout("Timed out waiting for Graph response", request=request)
+
+    res_timeout = MicrosoftGraphInvitationProvider(
+        cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler_read_timeout)),
+        token_provider=lambda: token_with_role,
+    ).send_invitation(req)
+    assert calls_timeout == 1
+    assert res_timeout.outcome == "delivery_failed"
+    assert res_timeout.error_code == "graph_timeout_ambiguous"
+    assert res_timeout.email_delivery_status == "not_sent"
+
+
+def test_invitation_duplicate_prevention_403_resubmission_and_staff_safeguards(
+    graph_world: tuple[TestClient, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    """Verify duplicate prevention, 403 block -> authorized resubmit, and staff safeguards."""
+    client, session_factory, fake_graph = graph_world
+    sa_headers = {"Authorization": "Bearer dev:superadmin:sup-001:mfa"}
+
+    # 1. Initial invite blocked by Graph 403 tenant_invitations_blocked
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="permission_denied",
+        http_status=403,
+        graph_request_id="req-blocked-1",
+        graph_correlation_id="corr-blocked-1",
+        tenant_invitations_blocked=True,
+        email_delivery_status="not_sent",
+        error_code="tenant_invitations_blocked",
+        error_detail="Invitations are blocked for this directory due to suspicious activity.",
+    )
+    invite_resp = client.post(
+        "/api/v1/platform/hospital-admins/invitations",
+        headers=sa_headers,
+        json={
+            "hospital_id": 1,
+            "full_name": "Blocked Admin",
+            "email": "oid-unblocked-001@mediconnect.local",
+        },
+    )
+    assert invite_resp.status_code == 201
+    body = invite_resp.json()
+    m_id = body["membership"]["membership_id"]
+    assert body["invitation_status"] == "Failed"
+    assert body["email_delivery_status"] == "delivery_failed"
+    assert body["membership"]["tenant_invitations_blocked"] is True
+    assert body["membership"]["can_resubmit_entra"] is True
+    assert len(fake_graph.calls) == 1
+
+    # Duplicate invitation POST for same pending email/hospital is rejected (409)
+    dup_resp = client.post(
+        "/api/v1/platform/hospital-admins/invitations",
+        headers=sa_headers,
+        json={
+            "hospital_id": 1,
+            "full_name": "Blocked Admin",
+            "email": "oid-unblocked-001@mediconnect.local",
+        },
+    )
+    assert dup_resp.status_code == 409
+    assert len(fake_graph.calls) == 1
+
+    # 2. Explicitly authorized retry after restriction is lifted succeeds, redemption still pending
+    fake_graph.oid_by_email["oid-unblocked-001@mediconnect.local"] = "oid-unblocked-001"
+    resubmit_resp = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert resubmit_resp.status_code == 200
+    resubmit_body = resubmit_resp.json()
+    assert resubmit_body["invitation_status"] == "PendingInvitation"
+    assert resubmit_body["email_delivery_status"] == "invitation_created"
+    assert resubmit_body["membership"]["redemption_status"] == "Pending"
+    assert resubmit_body["membership"]["is_active"] is False
+    assert len(fake_graph.calls) == 2
+
+    # Immediate repeat resend is blocked by cooldown (no duplicate Graph call)
+    cooldown_resp = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert cooldown_resp.status_code in (400, 422)
+    assert len(fake_graph.calls) == 2
+
+    # 3. Activate the unblocked HospitalAdmin via MFA redemption, then test staff invite
+    accept_resp = client.post(
+        "/api/v1/identity/invitations/accept",
+        headers={"Authorization": "Bearer dev:hospitaladmin:oid-unblocked-001:mfa"},
+    )
+    assert accept_resp.status_code == 200
+    assert accept_resp.json()["invitation_status"] == "Accepted"
+
+    ha_headers = {
+        "Authorization": "Bearer dev:hospitaladmin:oid-unblocked-001:mfa",
+        "X-Hospital-ID": "1",
+    }
+    fake_graph.next_result = GraphInvitationResult(
+        outcome="invitation_created",
+        http_status=201,
+        graph_invitation_id="graph-staff-inv-1",
+        invited_user_oid="oid-staff-001",
+        invite_redeem_url="https://login.microsoftonline.com/redeem?id=staff1",
+        graph_status="PendingAcceptance",
+        graph_request_id="req-staff-1",
+        graph_correlation_id="corr-staff-1",
+        delivery_mode="graph_b2b_invitation",
+        email_delivery_status="graph_native",
+    )
+    staff_inv = client.post(
+        "/api/v1/hospital/staff/invitations",
+        headers=ha_headers,
+        json={
+            "full_name": "Dr Staff Audit",
+            "email": "dr.staff.audit@hospital.org",
+            "role_name": "Doctor",
+        },
+    )
+    assert staff_inv.status_code == 201
+    staff_m_id = staff_inv.json()["member"]["membership_id"]
+    with session_factory() as db:
+        row = db.execute(
+            select(HospitalAdminInvitation).where(
+                HospitalAdminInvitation.membership_id == staff_m_id
+            )
+        ).scalar_one()
+        assert row.graph_request_id == "req-staff-1"
+        assert row.graph_correlation_id == "corr-staff-1"
+        assert row.invite_redeem_url_protected is not None
+        assert "redeem?id=staff1" not in row.invite_redeem_url_protected
+
+    staff_cooldown = client.post(
+        f"/api/v1/hospital/staff/{staff_m_id}/resend-invitation",
+        headers=ha_headers,
+    )
+    assert staff_cooldown.status_code in (400, 422)
+    assert len(fake_graph.calls) == 3
+
+
+def test_multi_worker_db_backed_invitation_concurrency_and_lease_recovery(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Simulate two independent Uvicorn workers sharing a DB with in-process locks bypassed."""
+    import threading
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from sqlalchemy import create_engine, func, text
+
+    from app.core.exceptions import ConflictError
+    from app.modules.hospital import invitation_selector
+    from app.modules.hospital.context import HospitalContext
+    from app.modules.hospital.operations_schemas import HospitalStaffInviteRequest
+    from app.modules.hospital.operations_service import HospitalOperationsService
+    from app.modules.identity.schemas import AuthenticatedPrincipal
+    from app.modules.platform import service as platform_service_mod
+    from app.modules.platform.schemas import PlatformHospitalAdminInviteRequest
+    from app.modules.platform.service import PlatformRepository, PlatformService
+    from app.shared.constants.statuses import AccountStatus, IdentityProvider
+
+    db_file = Path(tmp_path) / "shared_workers.db"
+    db_url = f"sqlite:///{db_file}"
+    # Two independent SQLAlchemy engines/pools to simulate separate worker processes
+    engine_w1 = create_engine(
+        db_url, connect_args={"check_same_thread": False, "timeout": 30}, future=True
+    )
+    engine_w2 = create_engine(
+        db_url, connect_args={"check_same_thread": False, "timeout": 30}, future=True
+    )
+
+    with engine_w1.begin() as conn:
+        for ddl in (
+            """
+            CREATE TABLE Role (
+                RoleID INTEGER PRIMARY KEY AUTOINCREMENT,
+                RoleName TEXT NOT NULL UNIQUE,
+                Description TEXT NULL
+            )
+            """,
+            """
+            CREATE TABLE UserAccount (
+                UserID INTEGER PRIMARY KEY AUTOINCREMENT,
+                ExternalSubjectID TEXT NOT NULL,
+                IdentityProvider TEXT NOT NULL DEFAULT 'EntraID',
+                Email TEXT NULL,
+                DisplayName TEXT NOT NULL,
+                AccountStatus TEXT NOT NULL DEFAULT 'Active',
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (IdentityProvider, ExternalSubjectID)
+            )
+            """,
+            """
+            CREATE TABLE UserRole (
+                UserRoleID INTEGER PRIMARY KEY AUTOINCREMENT,
+                UserID INTEGER NOT NULL,
+                RoleID INTEGER NOT NULL,
+                AssignedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (UserID, RoleID)
+            )
+            """,
+            """
+            CREATE TABLE Hospital (
+                HospitalID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalCode TEXT NOT NULL UNIQUE,
+                HospitalName TEXT NOT NULL,
+                RegistrationNumber TEXT NOT NULL UNIQUE,
+                HospitalStatus TEXT NOT NULL DEFAULT 'Active',
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE HospitalMembership (
+                MembershipID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                UserID INTEGER NOT NULL,
+                RoleID INTEGER NOT NULL,
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (HospitalID, UserID, RoleID)
+            )
+            """,
+            """
+            CREATE TABLE HospitalAdminInvitation (
+                InvitationID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                MembershipID INTEGER NOT NULL,
+                UserID INTEGER NOT NULL,
+                InvitedEmail TEXT NOT NULL,
+                DisplayName TEXT NOT NULL,
+                InvitationStatus TEXT NOT NULL DEFAULT 'Pending',
+                DeliveryStatus TEXT NOT NULL DEFAULT 'not_configured',
+                DeliveryDetail TEXT NULL,
+                GraphInvitationID TEXT NULL,
+                GraphRequestID TEXT NULL,
+                GraphCorrelationID TEXT NULL,
+                GraphErrorCode TEXT NULL,
+                InviteRedeemUrlProtected TEXT NULL,
+                EmailDeliveryStatus TEXT NULL,
+                EmailProvider TEXT NULL,
+                EmailProviderMessageID TEXT NULL,
+                EmailDeliveryDetail TEXT NULL,
+                EmailLastAttemptAt TEXT NULL,
+                InvitedUserEntraOID TEXT NULL,
+                RedirectURL TEXT NOT NULL,
+                SendCount INTEGER NOT NULL DEFAULT 1,
+                LastSentAt TEXT NULL,
+                ExpiresAt TEXT NOT NULL,
+                RedeemedAt TEXT NULL,
+                RevokedAt TEXT NULL,
+                InvitedByUserID INTEGER NULL,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE AuditEvent (
+                AuditEventID INTEGER PRIMARY KEY AUTOINCREMENT,
+                ActorUserID INTEGER NULL,
+                EventType TEXT NOT NULL,
+                EntityName TEXT NOT NULL,
+                EntityID TEXT NULL,
+                EventSummary TEXT NOT NULL,
+                CorrelationID TEXT NULL,
+                OccurredAt TEXT NOT NULL DEFAULT (datetime('now')),
+                HospitalID INTEGER NULL
+            )
+            """,
+        ):
+            conn.execute(text(ddl))
+
+        conn.execute(
+            text(
+                "INSERT INTO Role (RoleID, RoleName) VALUES "
+                "(1, 'SuperAdmin'), (2, 'HospitalAdmin'), (3, 'Doctor')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO Hospital (HospitalID, HospitalCode, HospitalName, RegistrationNumber) "
+                "VALUES (1, 'MC_ALPHA', 'Alpha Medical', 'REG-ALPHA-1')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO UserAccount "
+                "(UserID, ExternalSubjectID, IdentityProvider, Email, DisplayName, AccountStatus) "
+                "VALUES (1, 'sup-001', 'EntraID', 'super@mediconnect.local', 'Super Admin', "
+                "'Active')"
+            )
+        )
+
+    # Bypass all in-process locks so ONLY DB-backed atomic reservation protects workers
+    monkeypatch.setattr(platform_service_mod, "_get_invite_email_lock", lambda _e: nullcontext())
+    monkeypatch.setattr(
+        platform_service_mod, "acquire_invitation_resend_slot", lambda _m: nullcontext()
+    )
+    from app.modules.hospital import operations_service as ops_service_mod
+
+    monkeypatch.setattr(ops_service_mod, "_get_staff_invite_email_lock", lambda _e: nullcontext())
+    monkeypatch.setattr(
+        ops_service_mod, "acquire_invitation_resend_slot", lambda _m: nullcontext()
+    )
+
+    sa_principal = AuthenticatedPrincipal(
+        user_id=1,
+        subject_id="sup-001",
+        identity_provider=IdentityProvider.ENTRA_ID,
+        roles=frozenset({RoleName.SUPER_ADMIN.value}),
+        account_status=AccountStatus.ACTIVE.value,
+        email="super@mediconnect.local",
+        display_name="Super Admin",
+        mfa_verified=True,
+    )
+    ha_context = HospitalContext(
+        hospital_id=1,
+        hospital_code="MC_ALPHA",
+        user_id=1,
+        effective_role=RoleName.HOSPITAL_ADMIN,
+        hospital_name="Alpha Medical",
+    )
+
+    # 1. Two independent workers race on initial invite_hospital_admin for a brand-new email
+    class _SlowGraphProvider(EntraB2BInvitationProvider):
+        def __init__(self) -> None:
+            self.calls: list[GraphInvitationRequest] = []
+            self.lock = threading.Lock()
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.hold_first = False
+
+        def send_invitation(self, request: GraphInvitationRequest) -> GraphInvitationResult:
+            with self.lock:
+                self.calls.append(request)
+                idx = len(self.calls)
+            if self.hold_first and idx == 1:
+                self.entered.set()
+                self.release.wait(timeout=5)
+            return GraphInvitationResult(
+                outcome="invitation_created",
+                http_status=201,
+                graph_invitation_id=f"graph-mw-{idx}",
+                invited_user_oid=f"oid-mw-{idx}",
+                invite_redeem_url="https://login.microsoftonline.com/redeem?id=mw",
+                graph_status="PendingAcceptance",
+                delivery_mode="graph_b2b_invitation",
+                email_delivery_status="graph_native",
+            )
+
+    shared_graph = _SlowGraphProvider()
+    barrier_1 = threading.Barrier(2)
+    results_1: list[str] = []
+
+    def _run_admin_invite(eng: Any) -> None:
+        with Session(eng, future=True) as s:
+            svc = PlatformService(PlatformRepository(s), invitation_provider=shared_graph)
+            barrier_1.wait(timeout=5)
+            try:
+                svc.invite_hospital_admin(
+                    sa_principal,
+                    PlatformHospitalAdminInviteRequest(
+                        hospital_id=1,
+                        full_name="Concurrent Admin",
+                        email="concurrent.admin@hospital.org",
+                    ),
+                    correlation_id="corr-mw-1",
+                )
+                results_1.append("ok")
+            except ConflictError:
+                results_1.append("conflict")
+
+    t1 = threading.Thread(target=_run_admin_invite, args=(engine_w1,))
+    t2 = threading.Thread(target=_run_admin_invite, args=(engine_w2,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    assert sorted(results_1) == ["conflict", "ok"]
+    assert len(shared_graph.calls) == 1
+
+    with Session(engine_w1, future=True) as s:
+        user_cnt = s.execute(
+            select(func.count(UserAccount.user_id)).where(
+                UserAccount.email == "concurrent.admin@hospital.org"
+            )
+        ).scalar_one()
+        assert user_cnt == 1
+        m_id = s.execute(
+            select(HospitalMembership.membership_id)
+            .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+            .where(UserAccount.email == "concurrent.admin@hospital.org")
+        ).scalar_one()
+
+    # 2. Two independent workers race on initial invite_staff for a brand-new email
+    shared_graph_staff = _SlowGraphProvider()
+    barrier_2 = threading.Barrier(2)
+    results_2: list[str] = []
+
+    def _run_staff_invite(eng: Any) -> None:
+        with Session(eng, future=True) as s:
+            svc = HospitalOperationsService(s, invitation_provider=shared_graph_staff)
+            barrier_2.wait(timeout=5)
+            try:
+                svc.invite_staff(
+                    ha_context,
+                    HospitalStaffInviteRequest(
+                        full_name="Concurrent Doctor",
+                        email="concurrent.doctor@hospital.org",
+                        role_name="Doctor",
+                    ),
+                    correlation_id="corr-mw-staff",
+                )
+                results_2.append("ok")
+            except ConflictError:
+                results_2.append("conflict")
+
+    t3 = threading.Thread(target=_run_staff_invite, args=(engine_w1,))
+    t4 = threading.Thread(target=_run_staff_invite, args=(engine_w2,))
+    t3.start()
+    t4.start()
+    t3.join(timeout=10)
+    t4.join(timeout=10)
+    assert sorted(results_2) == ["conflict", "ok"]
+    assert len(shared_graph_staff.calls) == 1
+
+    # 3. Two independent workers race on resend_hospital_admin_invitation while W1 is in-flight
+    with Session(engine_w1, future=True) as s:
+        inv_row = s.execute(
+            select(HospitalAdminInvitation).where(
+                HospitalAdminInvitation.membership_id == m_id
+            )
+        ).scalar_one()
+        inv_row.last_sent_at = datetime.now(UTC) - timedelta(seconds=120)
+        s.commit()
+
+    resend_graph = _SlowGraphProvider()
+    resend_graph.hold_first = True
+    results_3: list[str] = []
+
+    def _run_resend_w1() -> None:
+        with Session(engine_w1, future=True) as s:
+            svc = PlatformService(PlatformRepository(s), invitation_provider=resend_graph)
+            svc.resend_hospital_admin_invitation(sa_principal, m_id, "corr-resend-w1")
+            results_3.append("w1_ok")
+
+    def _run_resend_w2() -> None:
+        assert resend_graph.entered.wait(timeout=5)
+        with Session(engine_w2, future=True) as s:
+            svc = PlatformService(PlatformRepository(s), invitation_provider=resend_graph)
+            try:
+                svc.resend_hospital_admin_invitation(sa_principal, m_id, "corr-resend-w2")
+                results_3.append("w2_ok")
+            except ConflictError:
+                results_3.append("w2_conflict")
+            finally:
+                resend_graph.release.set()
+
+    tw1 = threading.Thread(target=_run_resend_w1)
+    tw2 = threading.Thread(target=_run_resend_w2)
+    tw1.start()
+    tw2.start()
+    tw1.join(timeout=10)
+    tw2.join(timeout=10)
+    assert sorted(results_3) == ["w1_ok", "w2_conflict"]
+    assert len(resend_graph.calls) == 1
+
+    # 4. Reservation expiry / crash recovery: stale DB lease is reclaimed, fresh lease is rejected
+    with Session(engine_w1, future=True) as s:
+        inv_row = s.execute(
+            select(HospitalAdminInvitation).where(
+                HospitalAdminInvitation.membership_id == m_id
+            )
+        ).scalar_one()
+        inv_row.last_sent_at = datetime.now(UTC) - timedelta(seconds=120)
+        inv_row.delivery_detail = invitation_selector.make_dispatch_lock_detail("crashed-worker")
+        inv_row.updated_at = datetime.now(UTC) - timedelta(seconds=10)
+        s.commit()
+
+    with Session(engine_w2, future=True) as s:
+        svc = PlatformService(PlatformRepository(s), invitation_provider=resend_graph)
+        with pytest.raises(ConflictError):
+            svc.resend_hospital_admin_invitation(sa_principal, m_id, "corr-fresh-lease")
+
+    with Session(engine_w1, future=True) as s:
+        inv_row = s.execute(
+            select(HospitalAdminInvitation).where(
+                HospitalAdminInvitation.membership_id == m_id
+            )
+        ).scalar_one()
+        inv_row.updated_at = datetime.now(UTC) - timedelta(
+            seconds=invitation_selector.DISPATCH_LEASE_TTL_SECONDS + 30
+        )
+        s.commit()
+
+    with Session(engine_w2, future=True) as s:
+        svc = PlatformService(PlatformRepository(s), invitation_provider=resend_graph)
+        reclaimed = svc.resend_hospital_admin_invitation(sa_principal, m_id, "corr-expired-lease")
+        assert reclaimed.email_delivery_status == "invitation_created"
+        assert len(resend_graph.calls) == 2
+
+    engine_w1.dispose()
+    engine_w2.dispose()
+
+
+def test_cross_workflow_identity_and_membership_concurrency(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify global identity lock + membership uniqueness across concurrent workflows."""
+    import threading
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from sqlalchemy import create_engine, func, text
+
+    from app.core.exceptions import ConflictError
+    from app.modules.hospital import operations_service as ops_service_mod
+    from app.modules.hospital.context import HospitalContext
+    from app.modules.hospital.operations_schemas import (
+        HospitalDoctorCreateRequest,
+        HospitalStaffInviteRequest,
+    )
+    from app.modules.hospital.operations_service import HospitalOperationsService
+    from app.modules.identity.schemas import AuthenticatedPrincipal
+    from app.modules.platform import service as platform_service_mod
+    from app.modules.platform.schemas import PlatformHospitalAdminInviteRequest
+    from app.modules.platform.service import PlatformRepository, PlatformService
+    from app.shared.constants.statuses import AccountStatus, IdentityProvider
+
+    db_file = Path(tmp_path) / "cross_workflow_workers.db"
+    db_url = f"sqlite:///{db_file}"
+    engine_w1 = create_engine(
+        db_url, connect_args={"check_same_thread": False, "timeout": 30}, future=True
+    )
+    engine_w2 = create_engine(
+        db_url, connect_args={"check_same_thread": False, "timeout": 30}, future=True
+    )
+
+    with engine_w1.begin() as conn:
+        for ddl in (
+            """
+            CREATE TABLE Role (
+                RoleID INTEGER PRIMARY KEY AUTOINCREMENT,
+                RoleName TEXT NOT NULL UNIQUE,
+                Description TEXT NULL
+            )
+            """,
+            """
+            CREATE TABLE UserAccount (
+                UserID INTEGER PRIMARY KEY AUTOINCREMENT,
+                ExternalSubjectID TEXT NOT NULL,
+                IdentityProvider TEXT NOT NULL DEFAULT 'EntraID',
+                Email TEXT NULL,
+                DisplayName TEXT NOT NULL,
+                AccountStatus TEXT NOT NULL DEFAULT 'Active',
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (IdentityProvider, ExternalSubjectID)
+            )
+            """,
+            """
+            CREATE TABLE UserRole (
+                UserRoleID INTEGER PRIMARY KEY AUTOINCREMENT,
+                UserID INTEGER NOT NULL,
+                RoleID INTEGER NOT NULL,
+                AssignedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (UserID, RoleID)
+            )
+            """,
+            """
+            CREATE TABLE Hospital (
+                HospitalID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalCode TEXT NOT NULL UNIQUE,
+                HospitalName TEXT NOT NULL,
+                RegistrationNumber TEXT NOT NULL UNIQUE,
+                HospitalStatus TEXT NOT NULL DEFAULT 'Active',
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE HospitalMembership (
+                MembershipID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                UserID INTEGER NOT NULL,
+                RoleID INTEGER NOT NULL,
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (HospitalID, UserID, RoleID)
+            )
+            """,
+            """
+            CREATE TABLE Doctor (
+                DoctorID INTEGER PRIMARY KEY AUTOINCREMENT,
+                UserID INTEGER NOT NULL UNIQUE,
+                FirstName TEXT NOT NULL,
+                LastName TEXT NOT NULL,
+                ProfessionalRegistrationNo TEXT NOT NULL UNIQUE,
+                ProfileSummary TEXT NULL,
+                IsOnlineEnabled INTEGER NOT NULL DEFAULT 1,
+                DoctorStatus TEXT NOT NULL DEFAULT 'Active',
+                ActivatedAt TEXT NULL,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE HospitalDoctor (
+                HospitalDoctorID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                DoctorID INTEGER NOT NULL,
+                DoctorStatus TEXT NOT NULL DEFAULT 'Active',
+                IsOnlineEnabled INTEGER NOT NULL DEFAULT 1,
+                JoinedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (HospitalID, DoctorID)
+            )
+            """,
+            """
+            CREATE TABLE Department (
+                DepartmentID INTEGER PRIMARY KEY AUTOINCREMENT,
+                DepartmentName TEXT NOT NULL,
+                Description TEXT NULL,
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                HospitalID INTEGER NOT NULL,
+                UNIQUE (HospitalID, DepartmentName)
+            )
+            """,
+            """
+            CREATE TABLE Specialization (
+                SpecializationID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NULL,
+                SpecializationName TEXT NOT NULL,
+                NormalizedName TEXT NOT NULL,
+                Description TEXT NULL,
+                SourceType TEXT NOT NULL DEFAULT 'Global',
+                IsActive INTEGER NOT NULL DEFAULT 1,
+                CreatedByUserID INTEGER NULL,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE DoctorDepartment (
+                DoctorDepartmentID INTEGER PRIMARY KEY AUTOINCREMENT,
+                DoctorID INTEGER NOT NULL,
+                DepartmentID INTEGER NOT NULL,
+                HospitalID INTEGER NOT NULL,
+                UNIQUE (DoctorID, DepartmentID)
+            )
+            """,
+            """
+            CREATE TABLE DoctorSpecialization (
+                DoctorSpecializationID INTEGER PRIMARY KEY AUTOINCREMENT,
+                DoctorID INTEGER NOT NULL,
+                SpecializationID INTEGER NOT NULL,
+                UNIQUE (DoctorID, SpecializationID)
+            )
+            """,
+            """
+            CREATE TABLE DoctorWorkingHour (
+                WorkingHourID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                DoctorID INTEGER NOT NULL,
+                IsActive INTEGER NOT NULL DEFAULT 1
+            )
+            """,
+            """
+            CREATE TABLE AppointmentSlot (
+                SlotID INTEGER PRIMARY KEY AUTOINCREMENT,
+                StartAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE Appointment (
+                AppointmentID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                DoctorID INTEGER NOT NULL,
+                SlotID INTEGER NOT NULL DEFAULT 1,
+                AppointmentStatus TEXT NOT NULL DEFAULT 'Scheduled'
+            )
+            """,
+            """
+            CREATE TABLE HospitalAdminInvitation (
+                InvitationID INTEGER PRIMARY KEY AUTOINCREMENT,
+                HospitalID INTEGER NOT NULL,
+                MembershipID INTEGER NOT NULL,
+                UserID INTEGER NOT NULL,
+                InvitedEmail TEXT NOT NULL,
+                DisplayName TEXT NOT NULL,
+                InvitationStatus TEXT NOT NULL DEFAULT 'Pending',
+                DeliveryStatus TEXT NOT NULL DEFAULT 'not_configured',
+                DeliveryDetail TEXT NULL,
+                GraphInvitationID TEXT NULL,
+                GraphRequestID TEXT NULL,
+                GraphCorrelationID TEXT NULL,
+                GraphErrorCode TEXT NULL,
+                InviteRedeemUrlProtected TEXT NULL,
+                EmailDeliveryStatus TEXT NULL,
+                EmailProvider TEXT NULL,
+                EmailProviderMessageID TEXT NULL,
+                EmailDeliveryDetail TEXT NULL,
+                EmailLastAttemptAt TEXT NULL,
+                InvitedUserEntraOID TEXT NULL,
+                RedirectURL TEXT NOT NULL,
+                SendCount INTEGER NOT NULL DEFAULT 1,
+                LastSentAt TEXT NULL,
+                ExpiresAt TEXT NOT NULL,
+                RedeemedAt TEXT NULL,
+                RevokedAt TEXT NULL,
+                InvitedByUserID INTEGER NULL,
+                CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """,
+            """
+            CREATE TABLE AuditEvent (
+                AuditEventID INTEGER PRIMARY KEY AUTOINCREMENT,
+                ActorUserID INTEGER NULL,
+                EventType TEXT NOT NULL,
+                EntityName TEXT NOT NULL,
+                EntityID TEXT NULL,
+                EventSummary TEXT NOT NULL,
+                CorrelationID TEXT NULL,
+                OccurredAt TEXT NOT NULL DEFAULT (datetime('now')),
+                HospitalID INTEGER NULL
+            )
+            """,
+        ):
+            conn.execute(text(ddl))
+
+        conn.execute(
+            text(
+                "INSERT INTO Role (RoleID, RoleName) VALUES "
+                "(1, 'SuperAdmin'), (2, 'HospitalAdmin'), (3, 'Doctor')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO Hospital (HospitalID, HospitalCode, HospitalName, RegistrationNumber) "
+                "VALUES "
+                "(1, 'MC_ALPHA', 'Alpha Medical', 'REG-ALPHA-1'), "
+                "(2, 'MC_BETA', 'Beta Medical', 'REG-BETA-2')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO UserAccount "
+                "(UserID, ExternalSubjectID, IdentityProvider, Email, DisplayName, AccountStatus) "
+                "VALUES "
+                "(1, 'sup-001', 'EntraID', 'super@mediconnect.local', 'Super Admin', 'Active'), "
+                "(2, 'oid-linked-multi-1', 'EntraID', 'linked.admin@hospital.org', "
+                "'Linked Admin', 'Active')"
+            )
+        )
+
+    monkeypatch.setattr(platform_service_mod, "_get_invite_email_lock", lambda _e: nullcontext())
+    monkeypatch.setattr(
+        platform_service_mod, "acquire_invitation_resend_slot", lambda _m: nullcontext()
+    )
+    monkeypatch.setattr(ops_service_mod, "_get_staff_invite_email_lock", lambda _e: nullcontext())
+    monkeypatch.setattr(
+        ops_service_mod, "acquire_invitation_resend_slot", lambda _m: nullcontext()
+    )
+
+    sa_principal = AuthenticatedPrincipal(
+        user_id=1,
+        subject_id="sup-001",
+        identity_provider=IdentityProvider.ENTRA_ID,
+        roles=frozenset({RoleName.SUPER_ADMIN.value}),
+        account_status=AccountStatus.ACTIVE.value,
+        email="super@mediconnect.local",
+        display_name="Super Admin",
+        mfa_verified=True,
+    )
+    ha_ctx_1 = HospitalContext(
+        hospital_id=1,
+        hospital_code="MC_ALPHA",
+        user_id=1,
+        effective_role=RoleName.HOSPITAL_ADMIN,
+        hospital_name="Alpha Medical",
+    )
+
+    class _CountingGraph(EntraB2BInvitationProvider):
+        def __init__(self) -> None:
+            self.calls: list[GraphInvitationRequest] = []
+            self.lock = threading.Lock()
+
+        def send_invitation(self, request: GraphInvitationRequest) -> GraphInvitationResult:
+            with self.lock:
+                self.calls.append(request)
+                idx = len(self.calls)
+            return GraphInvitationResult(
+                outcome="invitation_created",
+                http_status=201,
+                graph_invitation_id=f"graph-cw-{idx}",
+                invited_user_oid=f"oid-cw-{idx}",
+                invite_redeem_url="https://login.microsoftonline.com/redeem?id=cw",
+                graph_status="PendingAcceptance",
+                delivery_mode="graph_b2b_invitation",
+                email_delivery_status="graph_native",
+            )
+
+    graph = _CountingGraph()
+
+    # 1. Doctor (send_invitation=True) and HospitalAdmin concurrently using the same email
+    b1 = threading.Barrier(2)
+    r1: list[str] = []
+
+    def _cw_doctor() -> None:
+        with Session(engine_w1, future=True) as s:
+            svc = HospitalOperationsService(s, invitation_provider=graph)
+            b1.wait(timeout=5)
+            svc.create_doctor(
+                ha_ctx_1,
+                HospitalDoctorCreateRequest(
+                    first_name="Maya",
+                    last_name="Rao",
+                    email="maya.rao@hospital.org",
+                    professional_registration_no="REG-CW-101",
+                    send_invitation=True,
+                ),
+                correlation_id="cw-doc-1",
+            )
+            r1.append("doctor_ok")
+
+    def _cw_admin() -> None:
+        with Session(engine_w2, future=True) as s:
+            svc = PlatformService(PlatformRepository(s), invitation_provider=graph)
+            b1.wait(timeout=5)
+            svc.invite_hospital_admin(
+                sa_principal,
+                PlatformHospitalAdminInviteRequest(
+                    hospital_id=1,
+                    full_name="Maya Rao",
+                    email="maya.rao@hospital.org",
+                ),
+                correlation_id="cw-adm-1",
+            )
+            r1.append("admin_ok")
+
+    t1 = threading.Thread(target=_cw_doctor)
+    t2 = threading.Thread(target=_cw_admin)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    assert sorted(r1) == ["admin_ok", "doctor_ok"]
+    with Session(engine_w1, future=True) as s:
+        assert (
+            s.execute(
+                select(func.count(UserAccount.user_id)).where(
+                    UserAccount.email == "maya.rao@hospital.org"
+                )
+            ).scalar_one()
+            == 1
+        )
+        assert (
+            s.execute(
+                select(func.count(HospitalMembership.membership_id))
+                .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+                .where(UserAccount.email == "maya.rao@hospital.org")
+            ).scalar_one()
+            == 2
+        )
+
+    # 2. Doctor (send_invitation=False) and Hospital Staff concurrently using the same email
+    b2 = threading.Barrier(2)
+    r2: list[str] = []
+
+    def _cw_doc_no_inv() -> None:
+        with Session(engine_w1, future=True) as s:
+            svc = HospitalOperationsService(s, invitation_provider=graph)
+            b2.wait(timeout=5)
+            try:
+                svc.create_doctor(
+                    ha_ctx_1,
+                    HospitalDoctorCreateRequest(
+                        first_name="Arun",
+                        last_name="Nair",
+                        email="arun.nair@hospital.org",
+                        professional_registration_no="REG-CW-102",
+                        send_invitation=False,
+                    ),
+                    correlation_id="cw-doc-2",
+                )
+                r2.append("doc_ok")
+            except ConflictError:
+                r2.append("doc_conflict")
+
+    def _cw_staff() -> None:
+        with Session(engine_w2, future=True) as s:
+            svc = HospitalOperationsService(s, invitation_provider=graph)
+            b2.wait(timeout=5)
+            try:
+                svc.invite_staff(
+                    ha_ctx_1,
+                    HospitalStaffInviteRequest(
+                        full_name="Arun Nair",
+                        email="arun.nair@hospital.org",
+                        role_name="Doctor",
+                    ),
+                    correlation_id="cw-staff-2",
+                )
+                r2.append("staff_ok")
+            except ConflictError:
+                r2.append("staff_conflict")
+
+    t3 = threading.Thread(target=_cw_doc_no_inv)
+    t4 = threading.Thread(target=_cw_staff)
+    t3.start()
+    t4.start()
+    t3.join(timeout=10)
+    t4.join(timeout=10)
+    # Either invite_staff runs first (create_doctor attaches Doctor profile) or create_doctor
+    # runs first (invite_staff raises ConflictError); in all cases: 1 UserAccount, 1 membership.
+    assert sorted(r2) in (
+        ["doc_ok", "staff_conflict"],
+        ["doc_ok", "staff_ok"],
+    )
+    with Session(engine_w1, future=True) as s:
+        assert (
+            s.execute(
+                select(func.count(UserAccount.user_id)).where(
+                    UserAccount.email == "arun.nair@hospital.org"
+                )
+            ).scalar_one()
+            == 1
+        )
+        assert (
+            s.execute(
+                select(func.count(HospitalMembership.membership_id))
+                .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+                .where(UserAccount.email == "arun.nair@hospital.org")
+            ).scalar_one()
+            == 1
+        )
+
+    # 3. Same email invited to two different hospitals concurrently -> 1 UserAccount, 2 memberships
+    b3 = threading.Barrier(2)
+    r3: list[str] = []
+
+    def _cw_diff_hosp(hid: int) -> None:
+        with Session(engine_w1 if hid == 1 else engine_w2, future=True) as s:
+            svc = PlatformService(PlatformRepository(s), invitation_provider=graph)
+            b3.wait(timeout=5)
+            svc.invite_hospital_admin(
+                sa_principal,
+                PlatformHospitalAdminInviteRequest(
+                    hospital_id=hid,
+                    full_name="Multi Hosp Admin",
+                    email="multi.hosp@hospital.org",
+                ),
+                correlation_id=f"cw-mh-{hid}",
+            )
+            r3.append(f"h{hid}_ok")
+
+    t5 = threading.Thread(target=_cw_diff_hosp, args=(1,))
+    t6 = threading.Thread(target=_cw_diff_hosp, args=(2,))
+    t5.start()
+    t6.start()
+    t5.join(timeout=10)
+    t6.join(timeout=10)
+    assert sorted(r3) == ["h1_ok", "h2_ok"]
+    with Session(engine_w1, future=True) as s:
+        assert (
+            s.execute(
+                select(func.count(UserAccount.user_id)).where(
+                    UserAccount.email == "multi.hosp@hospital.org"
+                )
+            ).scalar_one()
+            == 1
+        )
+        assert (
+            s.execute(
+                select(func.count(HospitalMembership.membership_id))
+                .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+                .where(UserAccount.email == "multi.hosp@hospital.org")
+            ).scalar_one()
+            == 2
+        )
+
+    # 4. Existing verified identity linked to Hospital 1 & Hospital 2 concurrently (no Graph calls)
+    b4 = threading.Barrier(2)
+    r4: list[str] = []
+    calls_before_linked = len(graph.calls)
+
+    def _cw_linked(hid: int) -> None:
+        with Session(engine_w1 if hid == 1 else engine_w2, future=True) as s:
+            svc = PlatformService(PlatformRepository(s), invitation_provider=graph)
+            b4.wait(timeout=5)
+            svc.invite_hospital_admin(
+                sa_principal,
+                PlatformHospitalAdminInviteRequest(
+                    hospital_id=hid,
+                    full_name="Linked Admin",
+                    email="linked.admin@hospital.org",
+                ),
+                correlation_id=f"cw-linked-{hid}",
+            )
+            r4.append(f"linked_h{hid}_ok")
+
+    t7 = threading.Thread(target=_cw_linked, args=(1,))
+    t8 = threading.Thread(target=_cw_linked, args=(2,))
+    t7.start()
+    t8.start()
+    t7.join(timeout=10)
+    t8.join(timeout=10)
+    assert sorted(r4) == ["linked_h1_ok", "linked_h2_ok"]
+    assert len(graph.calls) == calls_before_linked
+
+    engine_w1.dispose()
+    engine_w2.dispose()
+
+
+
+
+
 

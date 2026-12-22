@@ -21,7 +21,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import Settings, get_settings
 from app.database.bootstrap import DatabaseInitializationError, get_alembic_head_revision
-from app.database.connection import connect_with_serverless_retry, create_database_engine
+from app.database.connection import (
+    classify_azure_sql_error,
+    connect_with_serverless_retry,
+    create_database_engine,
+)
 
 
 @dataclass(slots=True)
@@ -194,7 +198,7 @@ def run_database_diagnostics(
         return report
     except (SQLAlchemyError, OSError, RuntimeError, ValueError) as exc:
         report.latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
-        report.detail = f"Azure SQL diagnostic failure ({type(exc).__name__})"
+        report.detail = classify_azure_sql_error(exc)
         return report
     finally:
         engine.dispose()

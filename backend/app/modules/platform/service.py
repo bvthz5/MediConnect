@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import math
-import secrets
 import threading
 import time
 import uuid
@@ -51,10 +47,18 @@ from app.modules.appointment.models import Appointment, WaitingListEntry
 from app.modules.audit.models import AuditEvent, PatientRecordAccessLog
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
 from app.modules.hospital.invitation_selector import (
+    acquire_db_invitation_write_lock,
+    acquire_identity_write_lock,
     acquire_invitation_resend_slot,
+    claim_invitation_dispatch_slot,
     derive_invitation_record_status,
+    format_public_delivery_detail,
+    make_dispatch_lock_detail,
+    release_invitation_dispatch_slot_if_unfinalized,
     select_current_hospital_admin_invitation,
 )
+from app.modules.hospital.invitation_selector import protect_redeem_url as _protect_redeem_url
+from app.modules.hospital.invitation_selector import unprotect_redeem_url as _unprotect_redeem_url
 from app.modules.hospital.models import (
     Department,
     Hospital,
@@ -467,65 +471,6 @@ def _derive_lifecycle_stage(
     return "Created"
 
 
-def _redeem_url_secret_key() -> bytes:
-    """Derive a deterministic server-side sealing key for stored Graph redemption URLs."""
-    cfg = get_settings()
-    seed = "|".join(
-        [
-            "mediconnect-redeem-url-seal-v1",
-            cfg.resolved_graph_tenant_id or cfg.entra_staff_tenant_id or "local",
-            cfg.graph_client_id or cfg.entra_staff_client_id or "mediconnect",
-        ]
-    ).encode("utf-8")
-    return hashlib.sha256(seed).digest()
-
-
-def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
-    out = bytearray()
-    counter = 0
-    while len(out) < length:
-        block = hmac.new(
-            key, nonce + counter.to_bytes(4, "big"), hashlib.sha256
-        ).digest()
-        out.extend(block)
-        counter += 1
-    return bytes(out[:length])
-
-
-def _protect_redeem_url(url: str | None) -> str | None:
-    """Seal an actual Graph inviteRedeemUrl before DB persistence (never stored plaintext)."""
-    cleaned = (url or "").strip()
-    if not cleaned:
-        return None
-    raw = cleaned.encode("utf-8")
-    key = _redeem_url_secret_key()
-    nonce = secrets.token_bytes(16)
-    stream = _keystream(key, nonce, len(raw))
-    cipher = bytes(a ^ b for a, b in zip(raw, stream, strict=True))
-    tag = hmac.new(key, nonce + cipher, hashlib.sha256).digest()[:16]
-    return "v1:" + base64.urlsafe_b64encode(nonce + cipher + tag).decode("ascii")
-
-
-def _unprotect_redeem_url(protected: str | None) -> str | None:
-    """Unseal a server-protected Graph inviteRedeemUrl for branded email retry only."""
-    cleaned = (protected or "").strip()
-    if not cleaned or not cleaned.startswith("v1:"):
-        return None
-    try:
-        blob = base64.urlsafe_b64decode(cleaned[3:].encode("ascii"))
-        if len(blob) <= 32:
-            return None
-        nonce, cipher, tag = blob[:16], blob[16:-16], blob[-16:]
-        key = _redeem_url_secret_key()
-        expected_tag = hmac.new(key, nonce + cipher, hashlib.sha256).digest()[:16]
-        if not hmac.compare_digest(tag, expected_tag):
-            return None
-        stream = _keystream(key, nonce, len(cipher))
-        return bytes(a ^ b for a, b in zip(cipher, stream, strict=True)).decode("utf-8")
-    except Exception:
-        return None
-
-
 def _derive_failure_guidance(delivery_status: str, detail: str | None) -> str | None:
     """Return safe, actionable recovery guidance when Microsoft Graph or email delivery failed."""
     lower = (detail or "").lower()
@@ -747,7 +692,9 @@ def _build_admin_membership_item(
         else user.external_subject_id
     )
     raw_oid = (invitation.invited_user_entra_oid if invitation else None) or fallback_oid
-    delivery_detail = invitation.delivery_detail if invitation else None
+    delivery_detail = format_public_delivery_detail(
+        invitation.delivery_detail if invitation else None
+    )
     (
         entra_inv_state,
         email_deliv_state,
@@ -3448,6 +3395,16 @@ class PlatformService:
                 "The invitee must redeem their Microsoft Entra B2B invitation and verify via "
                 "Entra ID sign-in."
             )
+        if user.email:
+            email_val = user.email
+            provider_val = user.identity_provider
+            self.repository.session.rollback()
+            acquire_identity_write_lock(
+                self.repository.session,
+                identity_provider=provider_val,
+                email=email_val,
+            )
+            user, roles = self.repository.get_user_with_roles(user_id)
         dup = self.repository.session.execute(
             select(UserAccount.user_id).where(
                 UserAccount.identity_provider == user.identity_provider,
@@ -3804,6 +3761,15 @@ class PlatformService:
         payload: PlatformHospitalAdminInviteRequest,
         correlation_id: str | None,
     ) -> PlatformHospitalAdminInviteResponse:
+        # Release any prior read transaction and acquire a cross-worker DB lock before
+        # reading/creating UserAccount, HospitalMembership, or HospitalAdminInvitation.
+        self.repository.session.rollback()
+        acquire_identity_write_lock(
+            self.repository.session,
+            identity_provider=IdentityProvider.ENTRA_ID.value,
+            email=payload.work_email,
+        )
+
         hospital = self.repository.get_hospital(payload.hospital_id)
         role = self.repository.session.execute(
             select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
@@ -3941,18 +3907,54 @@ class PlatformService:
                 "Existing verified Microsoft Entra ID account linked and HospitalAdmin "
                 "membership activated."
             )
+            self.repository.session.add(inv_record)
+            self.repository.session.flush()
         else:
-            graph_res: GraphInvitationResult = self.invitation_provider.send_invitation(
-                GraphInvitationRequest(
-                    invited_email=payload.work_email,
-                    display_name=payload.full_name,
-                    hospital_name=hospital.hospital_name,
-                    hospital_code=hospital.hospital_code,
-                    redirect_url=redirect_url,
-                    from_name=settings.email_from_name,
-                    expires_at=expires_at,
-                )
+            # Commit atomic DB reservation BEFORE calling Microsoft Graph so concurrent workers
+            # see the pending membership/invitation and never issue duplicate Graph calls.
+            lease_token = uuid.uuid4().hex
+            hospital_id = hospital.hospital_id
+            hospital_name = hospital.hospital_name
+            hospital_code = hospital.hospital_code
+            membership_id = membership.membership_id
+            inv_record = HospitalAdminInvitation(
+                hospital_id=hospital_id,
+                membership_id=membership_id,
+                user_id=user.user_id,
+                invited_email=payload.work_email,
+                display_name=payload.full_name,
+                invitation_status="Pending",
+                delivery_status="not_configured",
+                delivery_detail=make_dispatch_lock_detail(lease_token),
+                redirect_url=redirect_url,
+                send_count=0,
+                expires_at=expires_at,
+                invited_by_user_id=principal.user_id,
             )
+            self.repository.session.add(inv_record)
+            self.repository.commit()
+            reserved_inv_id = inv_record.invitation_id
+
+            try:
+                graph_res: GraphInvitationResult = self.invitation_provider.send_invitation(
+                    GraphInvitationRequest(
+                        invited_email=payload.work_email,
+                        display_name=payload.full_name,
+                        hospital_name=hospital_name,
+                        hospital_code=hospital_code,
+                        redirect_url=redirect_url,
+                        from_name=settings.email_from_name,
+                        expires_at=expires_at,
+                    )
+                )
+            except Exception:
+                release_invitation_dispatch_slot_if_unfinalized(
+                    self.repository.session,
+                    invitation_id=reserved_inv_id,
+                    lease_token=lease_token,
+                )
+                raise
+
             graph_http_status = graph_res.http_status
             if graph_res.outcome == "already_redeemed":
                 inv_db_status = "Pending"
@@ -4003,44 +4005,53 @@ class PlatformService:
                 )
 
             sent_ok = deliv_status in ("invitation_created", "invitation_redeemed")
-            inv_record = HospitalAdminInvitation(
-                hospital_id=hospital.hospital_id,
-                membership_id=membership.membership_id,
-                user_id=user.user_id,
-                invited_email=payload.work_email,
-                display_name=payload.full_name,
-                invitation_status=inv_db_status,
-                delivery_status=deliv_status,
-                delivery_detail=(graph_res.error_detail or delivery_note)[:500],
-                graph_invitation_id=graph_res.graph_invitation_id,
-                graph_request_id=graph_res.graph_request_id,
-                graph_correlation_id=graph_res.graph_correlation_id,
-                graph_error_code=graph_res.error_code,
-                invite_redeem_url_protected=_protect_redeem_url(graph_res.invite_redeem_url),
-                email_delivery_status=graph_res.email_delivery_status
-                or ("not_configured" if deliv_status == "not_configured" else "not_sent"),
-                email_provider=graph_res.email_provider,
-                email_provider_message_id=graph_res.email_provider_message_id,
-                email_delivery_detail=(
-                    graph_res.email_delivery_detail[:500]
-                    if graph_res.email_delivery_detail
-                    else None
-                ),
-                email_last_attempt_at=(
-                    now
-                    if graph_res.email_delivery_status in ("sent", "accepted", "email_failed")
-                    else None
-                ),
-                invited_user_entra_oid=graph_res.invited_user_oid,
-                redirect_url=redirect_url,
-                send_count=1 if (sent_ok or bool(graph_res.graph_invitation_id)) else 0,
-                last_sent_at=now if (sent_ok or bool(graph_res.graph_invitation_id)) else None,
-                expires_at=expires_at,
-                invited_by_user_id=principal.user_id,
-            )
+            inv_record = self.repository.session.execute(
+                select(HospitalAdminInvitation).where(
+                    HospitalAdminInvitation.invitation_id == reserved_inv_id
+                )
+            ).scalar_one()
+            membership = self.repository.session.execute(
+                select(HospitalMembership).where(
+                    HospitalMembership.membership_id == membership_id
+                )
+            ).scalar_one()
+            hospital = self.repository.get_hospital(hospital_id)
+            user = self.repository.session.execute(
+                select(UserAccount).where(UserAccount.user_id == inv_record.user_id)
+            ).scalar_one()
 
-        self.repository.session.add(inv_record)
-        self.repository.session.flush()
+            inv_record.invitation_status = inv_db_status
+            inv_record.delivery_status = deliv_status
+            inv_record.delivery_detail = (graph_res.error_detail or delivery_note)[:500]
+            inv_record.graph_invitation_id = graph_res.graph_invitation_id
+            inv_record.graph_request_id = graph_res.graph_request_id
+            inv_record.graph_correlation_id = graph_res.graph_correlation_id
+            inv_record.graph_error_code = graph_res.error_code
+            inv_record.invite_redeem_url_protected = _protect_redeem_url(
+                graph_res.invite_redeem_url
+            )
+            inv_record.email_delivery_status = graph_res.email_delivery_status or (
+                "not_configured" if deliv_status == "not_configured" else "not_sent"
+            )
+            inv_record.email_provider = graph_res.email_provider
+            inv_record.email_provider_message_id = graph_res.email_provider_message_id
+            inv_record.email_delivery_detail = (
+                graph_res.email_delivery_detail[:500]
+                if graph_res.email_delivery_detail
+                else None
+            )
+            inv_record.email_last_attempt_at = (
+                now
+                if graph_res.email_delivery_status in ("sent", "accepted", "email_failed")
+                else None
+            )
+            inv_record.invited_user_entra_oid = graph_res.invited_user_oid
+            inv_record.send_count = 1 if (sent_ok or bool(graph_res.graph_invitation_id)) else 0
+            inv_record.last_sent_at = (
+                now if (sent_ok or bool(graph_res.graph_invitation_id)) else None
+            )
+            inv_record.updated_at = now
+            self.repository.session.flush()
 
         item = _build_admin_membership_item(membership, hospital, user, inv_record)
         http_suffix = f", graph_http={graph_http_status}" if graph_http_status is not None else ""
@@ -4154,8 +4165,11 @@ class PlatformService:
                 "This invitation has expired. Use Create New Invitation to issue a fresh "
                 "invitation while preserving history."
             )
-        if not user.external_subject_id.startswith(PENDING_INVITE_PREFIX) and membership.is_active:
-            raise ConflictError("This HospitalAdmin membership is already active.")
+        if not user.external_subject_id.startswith(PENDING_INVITE_PREFIX):
+            raise ConflictError(
+                "This user already has a verified Microsoft Entra identity. Use Activate / "
+                "Restore Membership instead of resending an invitation."
+            )
         if user.account_status in (
             AccountStatus.SUSPENDED.value,
             AccountStatus.DISABLED.value,
@@ -4202,21 +4216,73 @@ class PlatformService:
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
 
-        # Release any read transaction before calling external Microsoft Graph API
+        # Release any read transaction before claiming the DB-backed dispatch slot
         self.repository.session.rollback()
 
         with acquire_invitation_resend_slot(membership_id):
-            graph_res = self.invitation_provider.send_invitation(
-                GraphInvitationRequest(
-                    invited_email=invited_email,
-                    display_name=display_name,
-                    hospital_name=hospital_name,
-                    hospital_code=hospital_code,
-                    redirect_url=redirect_url,
-                    from_name=settings.email_from_name,
-                    expires_at=expires_at,
+            reserved_inv_id: int | None = None
+            lease_token: str | None = None
+            if latest_inv is not None:
+                reserved_inv_id = latest_inv.invitation_id
+                lease_token = claim_invitation_dispatch_slot(
+                    self.repository.session,
+                    invitation_id=reserved_inv_id,
                 )
-            )
+            else:
+                acquire_db_invitation_write_lock(
+                    self.repository.session,
+                    f"membership:{membership_id}",
+                )
+                recheck_inv = select_current_hospital_admin_invitation(
+                    self.repository.session,
+                    membership_id=membership_id,
+                )
+                if recheck_inv is not None:
+                    reserved_inv_id = recheck_inv.invitation_id
+                    lease_token = claim_invitation_dispatch_slot(
+                        self.repository.session,
+                        invitation_id=reserved_inv_id,
+                    )
+                else:
+                    lease_token = uuid.uuid4().hex
+                    placeholder = HospitalAdminInvitation(
+                        hospital_id=hospital_id,
+                        membership_id=membership_id,
+                        user_id=user_id,
+                        invited_email=invited_email,
+                        display_name=display_name,
+                        invitation_status="Pending",
+                        delivery_status="not_configured",
+                        delivery_detail=make_dispatch_lock_detail(lease_token),
+                        redirect_url=redirect_url,
+                        send_count=0,
+                        expires_at=expires_at,
+                        invited_by_user_id=principal.user_id,
+                    )
+                    self.repository.session.add(placeholder)
+                    self.repository.commit()
+                    reserved_inv_id = placeholder.invitation_id
+
+            try:
+                graph_res = self.invitation_provider.send_invitation(
+                    GraphInvitationRequest(
+                        invited_email=invited_email,
+                        display_name=display_name,
+                        hospital_name=hospital_name,
+                        hospital_code=hospital_code,
+                        redirect_url=redirect_url,
+                        from_name=settings.email_from_name,
+                        expires_at=expires_at,
+                    )
+                )
+            except Exception:
+                if reserved_inv_id is not None and lease_token is not None:
+                    release_invitation_dispatch_slot_if_unfinalized(
+                        self.repository.session,
+                        invitation_id=reserved_inv_id,
+                        lease_token=lease_token,
+                    )
+                raise
             # Re-fetch locked state in a short write transaction
             row = self.repository.session.execute(
                 select(HospitalMembership, Hospital, UserAccount, Role)
@@ -4460,28 +4526,26 @@ class PlatformService:
         if send_res.accepted:
             latest_inv.email_delivery_status = "sent"
             latest_inv.email_provider_message_id = send_res.message_id
-            latest_inv.email_delivery_detail = (
-                f"Branded HTML invitation email submitted via {send_res.provider}."
-            )
+            detail_msg = f"Branded HTML invitation email submitted via {send_res.provider}."
+            latest_inv.email_delivery_detail = detail_msg
             if latest_inv.delivery_status == "delivery_failed":
                 latest_inv.delivery_status = "invitation_created"
-                latest_inv.delivery_detail = latest_inv.email_delivery_detail
+                latest_inv.delivery_detail = detail_msg
             audit_event_type = "HospitalAdminBrandedEmailSent"
-            detail_msg = latest_inv.email_delivery_detail
         elif send_res.status == "not_configured":
             latest_inv.email_delivery_status = "not_configured"
-            latest_inv.email_delivery_detail = (
+            detail_msg = (
                 send_res.error_detail or "Branded email provider is not configured."
             )[:500]
+            latest_inv.email_delivery_detail = detail_msg
             audit_event_type = "HospitalAdminBrandedEmailFailed"
-            detail_msg = latest_inv.email_delivery_detail
         else:
             latest_inv.email_delivery_status = "email_failed"
-            latest_inv.email_delivery_detail = (
+            detail_msg = (
                 send_res.error_detail or "Branded HTML email delivery failed."
             )[:500]
+            latest_inv.email_delivery_detail = detail_msg
             audit_event_type = "HospitalAdminBrandedEmailFailed"
-            detail_msg = latest_inv.email_delivery_detail
 
         latest_inv.updated_at = now
         self.repository.add_audit(
@@ -4733,115 +4797,186 @@ class PlatformService:
                 "Revoked or Expired. Use Resend Invitation for active pending invitations."
             )
 
+        hospital_id = hospital.hospital_id
+        hospital_name = hospital.hospital_name
+        hospital_code = hospital.hospital_code
+        invited_email = user.email or ""
+        display_name = user.display_name
+        user_id = user.user_id
+
         settings = get_settings()
         now = datetime.now(UTC)
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
-        graph_res = self.invitation_provider.send_invitation(
-            GraphInvitationRequest(
-                invited_email=user.email or "",
-                display_name=user.display_name,
-                hospital_name=hospital.hospital_name,
-                hospital_code=hospital.hospital_code,
-                redirect_url=redirect_url,
-                from_name=settings.email_from_name,
-                expires_at=expires_at,
-            )
-        )
-        if graph_res.outcome == "already_redeemed":
-            inv_db_status = "Pending"
-            deliv_status = "invitation_redeemed"
-            delivery_note = (
-                "Microsoft Entra guest invitation already redeemed. Waiting for the invitee to "
-                "sign in to MediConnect with MFA to verify their immutable Entra OID."
-            )
-        elif graph_res.outcome == "invitation_created":
-            inv_db_status = "Pending"
-            deliv_status = "invitation_created"
-            delivery_note = (
-                "New Microsoft Graph B2B invitation submitted (previous invitation history "
-                "preserved; Graph acceptance does not guarantee recipient inbox delivery)."
-            )
-        elif graph_res.outcome == "email_delivery_failed":
-            inv_db_status = "Pending"
-            deliv_status = "delivery_failed"
-            delivery_note = (
-                graph_res.error_detail
-                or "Invitation created — branded email delivery failed. Use Resend Branded Email."
-            )
-        elif graph_res.outcome == "not_configured":
-            inv_db_status = "Pending"
-            deliv_status = "not_configured"
-            delivery_note = (
-                "New invitation recorded locally only. Microsoft Graph delivery is not configured."
-            )
-        else:
-            inv_db_status = "Failed"
-            deliv_status = "delivery_failed"
-            delivery_note = (
-                graph_res.error_detail or "Microsoft Graph invitation submission failed."
-            )
 
-        sent_ok = deliv_status in ("invitation_created", "invitation_redeemed")
-        new_inv = HospitalAdminInvitation(
-            hospital_id=hospital.hospital_id,
-            membership_id=membership.membership_id,
-            user_id=user.user_id,
-            invited_email=user.email or "",
-            display_name=user.display_name,
-            invitation_status=inv_db_status,
-            delivery_status=deliv_status,
-            delivery_detail=(graph_res.error_detail or delivery_note)[:500],
-            graph_invitation_id=graph_res.graph_invitation_id,
-            graph_request_id=graph_res.graph_request_id,
-            graph_correlation_id=graph_res.graph_correlation_id,
-            graph_error_code=graph_res.error_code,
-            invite_redeem_url_protected=_protect_redeem_url(graph_res.invite_redeem_url),
-            email_delivery_status=graph_res.email_delivery_status,
-            email_provider=graph_res.email_provider,
-            email_provider_message_id=graph_res.email_provider_message_id,
-            email_delivery_detail=(
+        # Release any read transaction and reserve a new invitation row in DB BEFORE Graph call
+        self.repository.session.rollback()
+
+        with acquire_invitation_resend_slot(membership_id):
+            acquire_db_invitation_write_lock(
+                self.repository.session,
+                f"membership:{membership_id}",
+            )
+            recheck_inv = select_current_hospital_admin_invitation(
+                self.repository.session,
+                membership_id=membership_id,
+            )
+            if _derive_invitation_record_status(recheck_inv) not in ("Revoked", "Expired"):
+                raise ConflictError(
+                    "An active or pending invitation already exists for this membership. "
+                    "Use Resend Invitation instead."
+                )
+
+            lease_token = uuid.uuid4().hex
+            new_inv = HospitalAdminInvitation(
+                hospital_id=hospital_id,
+                membership_id=membership_id,
+                user_id=user_id,
+                invited_email=invited_email,
+                display_name=display_name,
+                invitation_status="Pending",
+                delivery_status="not_configured",
+                delivery_detail=make_dispatch_lock_detail(lease_token),
+                redirect_url=redirect_url,
+                send_count=0,
+                expires_at=expires_at,
+                invited_by_user_id=principal.user_id,
+            )
+            self.repository.session.add(new_inv)
+            self.repository.commit()
+            reserved_inv_id = new_inv.invitation_id
+
+            try:
+                graph_res = self.invitation_provider.send_invitation(
+                    GraphInvitationRequest(
+                        invited_email=invited_email,
+                        display_name=display_name,
+                        hospital_name=hospital_name,
+                        hospital_code=hospital_code,
+                        redirect_url=redirect_url,
+                        from_name=settings.email_from_name,
+                        expires_at=expires_at,
+                    )
+                )
+            except Exception:
+                release_invitation_dispatch_slot_if_unfinalized(
+                    self.repository.session,
+                    invitation_id=reserved_inv_id,
+                    lease_token=lease_token,
+                )
+                raise
+
+            row = self.repository.session.execute(
+                select(HospitalMembership, Hospital, UserAccount, Role)
+                .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+                .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+                .join(Role, Role.role_id == HospitalMembership.role_id)
+                .where(
+                    HospitalMembership.membership_id == membership_id,
+                    Role.role_name != RoleName.SUPER_ADMIN.value,
+                )
+            ).one_or_none()
+            if row is None:
+                raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
+            membership, hospital, user, _role = row
+            new_inv = self.repository.session.execute(
+                select(HospitalAdminInvitation).where(
+                    HospitalAdminInvitation.invitation_id == reserved_inv_id
+                )
+            ).scalar_one()
+
+            if graph_res.outcome == "already_redeemed":
+                inv_db_status = "Pending"
+                deliv_status = "invitation_redeemed"
+                delivery_note = (
+                    "Microsoft Entra guest invitation already redeemed. Waiting for the invitee to "
+                    "sign in to MediConnect with MFA to verify their immutable Entra OID."
+                )
+            elif graph_res.outcome == "invitation_created":
+                inv_db_status = "Pending"
+                deliv_status = "invitation_created"
+                delivery_note = (
+                    "New Microsoft Graph B2B invitation submitted (previous invitation history "
+                    "preserved; Graph acceptance does not guarantee recipient inbox delivery)."
+                )
+            elif graph_res.outcome == "email_delivery_failed":
+                inv_db_status = "Pending"
+                deliv_status = "delivery_failed"
+                delivery_note = (
+                    graph_res.error_detail
+                    or "Invitation created — branded email delivery failed. "
+                    "Use Resend Branded Email."
+                )
+            elif graph_res.outcome == "not_configured":
+                inv_db_status = "Pending"
+                deliv_status = "not_configured"
+                delivery_note = (
+                    "New invitation recorded locally only. "
+                    "Microsoft Graph delivery is not configured."
+                )
+            else:
+                inv_db_status = "Failed"
+                deliv_status = "delivery_failed"
+                delivery_note = (
+                    graph_res.error_detail or "Microsoft Graph invitation submission failed."
+                )
+
+            sent_ok = deliv_status in ("invitation_created", "invitation_redeemed")
+            new_inv.invitation_status = inv_db_status
+            new_inv.delivery_status = deliv_status
+            new_inv.delivery_detail = (graph_res.error_detail or delivery_note)[:500]
+            new_inv.graph_invitation_id = graph_res.graph_invitation_id
+            new_inv.graph_request_id = graph_res.graph_request_id
+            new_inv.graph_correlation_id = graph_res.graph_correlation_id
+            new_inv.graph_error_code = graph_res.error_code
+            new_inv.invite_redeem_url_protected = _protect_redeem_url(
+                graph_res.invite_redeem_url
+            )
+            new_inv.email_delivery_status = graph_res.email_delivery_status or (
+                "not_configured" if deliv_status == "not_configured" else "not_sent"
+            )
+            new_inv.email_provider = graph_res.email_provider
+            new_inv.email_provider_message_id = graph_res.email_provider_message_id
+            new_inv.email_delivery_detail = (
                 graph_res.email_delivery_detail[:500]
                 if graph_res.email_delivery_detail
                 else None
-            ),
-            email_last_attempt_at=(
+            )
+            new_inv.email_last_attempt_at = (
                 now
                 if graph_res.email_delivery_status in ("sent", "accepted", "email_failed")
                 else None
-            ),
-            invited_user_entra_oid=graph_res.invited_user_oid,
-            redirect_url=redirect_url,
-            send_count=1 if (sent_ok or bool(graph_res.graph_invitation_id)) else 0,
-            last_sent_at=now if (sent_ok or bool(graph_res.graph_invitation_id)) else None,
-            expires_at=expires_at,
-            invited_by_user_id=principal.user_id,
-        )
-        self.repository.session.add(new_inv)
-        self.repository.session.flush()
-        self.repository.add_audit(
-            actor_user_id=principal.user_id,
-            event_type="HospitalAdminInvitationRecreated",
-            entity_name="HospitalMembership",
-            entity_id=str(membership_id),
-            summary=(
-                f"Created new invitation #{new_inv.invitation_id} for '{user.email}' at "
-                f"'{hospital.hospital_code}' (previous invitation preserved; "
-                f"delivery={deliv_status})."
-            ),
-            correlation_id=correlation_id,
-            hospital_id=hospital.hospital_id,
-        )
-        self.repository.commit()
-        item = _build_admin_membership_item(membership, hospital, user, new_inv)
-        return PlatformHospitalAdminInviteResponse(
-            membership=item,
-            invitation_status=item.invitation_status,
-            lifecycle_stage=item.lifecycle_stage,
-            email_delivery_status=item.delivery_status,
-            email_delivery_note=delivery_note,
-            graph_http_status=graph_res.http_status,
-        )
+            )
+            new_inv.invited_user_entra_oid = graph_res.invited_user_oid
+            new_inv.send_count = 1 if (sent_ok or bool(graph_res.graph_invitation_id)) else 0
+            new_inv.last_sent_at = (
+                now if (sent_ok or bool(graph_res.graph_invitation_id)) else None
+            )
+            new_inv.updated_at = now
+            self.repository.session.flush()
+            self.repository.add_audit(
+                actor_user_id=principal.user_id,
+                event_type="HospitalAdminInvitationRecreated",
+                entity_name="HospitalMembership",
+                entity_id=str(membership_id),
+                summary=(
+                    f"Created new invitation #{new_inv.invitation_id} for '{invited_email}' at "
+                    f"'{hospital_code}' (previous invitation preserved; "
+                    f"delivery={deliv_status})."
+                ),
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
+            )
+            self.repository.commit()
+            item = _build_admin_membership_item(membership, hospital, user, new_inv)
+            return PlatformHospitalAdminInviteResponse(
+                membership=item,
+                invitation_status=item.invitation_status,
+                lifecycle_stage=item.lifecycle_stage,
+                email_delivery_status=item.delivery_status,
+                email_delivery_note=delivery_note,
+                graph_http_status=graph_res.http_status,
+            )
 
     def set_hospital_admin_membership_active(
         self,

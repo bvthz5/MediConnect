@@ -450,6 +450,17 @@ class HospitalAdminInvitation(Base):
         Index("IX_HospitalAdminInvitation_MembershipID", "MembershipID"),
         Index("IX_HospitalAdminInvitation_InvitedEmail", "InvitedEmail"),
         Index("IX_HospitalAdminInvitation_InvitedUserEntraOID", "InvitedUserEntraOID"),
+        Index(
+            "UX_HospitalAdminInvitation_ActivePerMembership",
+            "MembershipID",
+            unique=True,
+            mssql_where=text(
+                "InvitationStatus IN (N'Pending', N'Failed') AND RedeemedAt IS NULL"
+            ),
+            sqlite_where=text(
+                "InvitationStatus IN ('Pending', 'Failed') AND RedeemedAt IS NULL"
+            ),
+        ),
     )
 
     invitation_id: Mapped[int] = mapped_column(

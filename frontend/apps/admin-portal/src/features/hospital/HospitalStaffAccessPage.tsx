@@ -159,6 +159,7 @@ export function HospitalStaffAccessPage() {
 
   const handleInviteSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (inviteMutation.isPending) return;
     setFormError(null);
     if (!fullName.trim() || !email.trim()) {
       setFormError("Full name and email address are required.");

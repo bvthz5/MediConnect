@@ -116,6 +116,7 @@ export function AdminLoginPage() {
     switchAccount,
     clearAuthError,
     signOut,
+    retryVerification,
   } = useAdminAuth();
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const authPanelRef = useRef<HTMLElement | null>(null);
@@ -445,11 +446,21 @@ export function AdminLoginPage() {
                       disabled={isBusy}
                       onClick={() => {
                         setDismissedError(null);
-                        void signIn();
+                        if (
+                          authError.code === "backend_unavailable" ||
+                          authError.code === "service_unavailable"
+                        ) {
+                          retryVerification();
+                        } else {
+                          void signIn();
+                        }
                       }}
                       className="rounded-lg bg-rose-700 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-rose-800 disabled:opacity-50"
                     >
-                      Retry Sign-In
+                      {authError.code === "backend_unavailable" ||
+                      authError.code === "service_unavailable"
+                        ? "Retry Verification"
+                        : "Retry Sign-In"}
                     </button>
                   )}
                   {authError.allowSwitchAccount && (

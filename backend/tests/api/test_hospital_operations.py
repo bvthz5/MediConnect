@@ -807,7 +807,7 @@ def test_patient_phi_is_strictly_redacted_and_mrn_update_audited(
 def test_staff_invitations_prevent_superadmin_escalation_and_self_suspension(
     hospital_ops_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
 ) -> None:
-    world, _sf, graph = hospital_ops_world
+    world, sf, graph = hospital_ops_world
 
     # Cannot invite SuperAdmin role
     esc = world.client.post(
@@ -834,7 +834,30 @@ def test_staff_invitations_prevent_superadmin_escalation_and_self_suspension(
     assert len(graph.requests) == 1
     membership_id = inv_data["member"]["membership_id"]
 
-    # Resend invitation
+    # Immediate resend is blocked by cooldown to prevent duplicate Graph invitations
+    resend_blocked = world.client.post(
+        f"/api/v1/hospital/staff/{membership_id}/resend-invitation",
+        headers=headers("admin_a", HOSPITAL_A),
+    )
+    assert resend_blocked.status_code == 422
+    assert len(graph.requests) == 1
+
+    # After cooldown elapses, resend succeeds
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from app.modules.hospital.models import HospitalAdminInvitation
+
+    with sf() as db:
+        inv_row = db.execute(
+            select(HospitalAdminInvitation).where(
+                HospitalAdminInvitation.membership_id == membership_id
+            )
+        ).scalar_one()
+        inv_row.last_sent_at = datetime.now(UTC) - timedelta(seconds=120)
+        db.commit()
+
     resend = world.client.post(
         f"/api/v1/hospital/staff/{membership_id}/resend-invitation",
         headers=headers("admin_a", HOSPITAL_A),

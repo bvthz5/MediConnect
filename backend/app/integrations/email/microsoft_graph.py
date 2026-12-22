@@ -281,17 +281,52 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
             for attempt in range(1, max_attempts + 1):
                 try:
                     resp = client.post(endpoint, headers=headers, json=body)
+                except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as exc:
+                    # Only pre-submission connection failures are guaranteed not to have
+                    # created an invitation in Microsoft Graph.
+                    logger.warning(
+                        "graph_invitation_connect_error",
+                        attempt=attempt,
+                        exc_type=type(exc).__name__,
+                        retryable=attempt < max_attempts,
+                    )
+                    if attempt < max_attempts:
+                        time.sleep(0.5 * attempt)
+                        continue
+                    return GraphInvitationResult(
+                        outcome="delivery_failed",
+                        email_delivery_status="not_sent",
+                        error_code="graph_network_error",
+                        error_detail=f"Microsoft Graph connection failed ({type(exc).__name__}).",
+                    )
+                except httpx.TimeoutException as exc:
+                    # Ambiguous post-submission timeout: Graph may have already created the
+                    # invitation. Never automatically retry and risk a duplicate invitation.
+                    logger.warning(
+                        "graph_invitation_timeout_ambiguous",
+                        attempt=attempt,
+                        exc_type=type(exc).__name__,
+                        retryable=False,
+                    )
+                    return GraphInvitationResult(
+                        outcome="delivery_failed",
+                        email_delivery_status="not_sent",
+                        error_code="graph_timeout_ambiguous",
+                        error_detail=(
+                            f"Microsoft Graph request timed out ({type(exc).__name__}); "
+                            "check existing invitation state before retrying."
+                        ),
+                    )
                 except httpx.HTTPError as exc:
                     logger.warning(
                         "graph_invitation_http_error",
                         attempt=attempt,
                         exc_type=type(exc).__name__,
+                        retryable=False,
                     )
-                    if attempt < max_attempts:
-                        time.sleep(0.25)
-                        continue
                     return GraphInvitationResult(
                         outcome="delivery_failed",
+                        email_delivery_status="not_sent",
                         error_code="graph_network_error",
                         error_detail=f"Microsoft Graph request failed ({type(exc).__name__}).",
                     )
@@ -494,6 +529,8 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         branded_html=use_branded_html,
                         delivery_mode=delivery_mode,
                         email_provider=email_provider_name,
+                        graph_request_id=graph_req_id,
+                        graph_correlation_id=graph_corr_id,
                     )
                     return GraphInvitationResult(
                         outcome=outcome,
@@ -528,6 +565,7 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         error_code="tenant_invitations_blocked" if is_tenant_blocked else err_code,
                         tenant_blocked=is_tenant_blocked,
                         graph_request_id=graph_req_id,
+                        graph_correlation_id=graph_corr_id,
                     )
                     if is_tenant_blocked:
                         detail = (
@@ -559,19 +597,30 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
 
                 if resp.status_code == 429 or resp.status_code >= 500:
                     retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+                    graph_req_id = resp.headers.get("request-id")
+                    graph_corr_id = resp.headers.get("client-request-id")
+                    err_code = _extract_graph_error_code(resp) or f"graph_http_{resp.status_code}"
                     logger.warning(
                         "graph_invitation_throttled_or_unavailable",
                         status_code=resp.status_code,
+                        error_code=err_code,
                         attempt=attempt,
                         retry_after=retry_after,
+                        graph_request_id=graph_req_id,
+                        graph_correlation_id=graph_corr_id,
                     )
                     if attempt < max_attempts and (retry_after is None or retry_after <= 2):
-                        time.sleep(retry_after or 0.25)
+                        delay = float(retry_after) if retry_after is not None else 0.5 * attempt
+                        if delay > 0:
+                            time.sleep(delay)
                         continue
                     return GraphInvitationResult(
                         outcome="throttled" if resp.status_code == 429 else "delivery_failed",
                         http_status=resp.status_code,
-                        error_code=f"graph_http_{resp.status_code}",
+                        graph_request_id=graph_req_id,
+                        graph_correlation_id=graph_corr_id,
+                        email_delivery_status="not_sent",
+                        error_code=err_code,
                         error_detail=(
                             "Microsoft Graph throttled or temporarily rejected the request."
                         ),
@@ -580,14 +629,21 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
 
                 err_code = _extract_graph_error_code(resp) or f"graph_http_{resp.status_code}"
                 err_msg = _extract_graph_error_message(resp) or "Microsoft Graph rejected request."
+                graph_req_id = resp.headers.get("request-id")
+                graph_corr_id = resp.headers.get("client-request-id")
                 logger.warning(
                     "graph_invitation_rejected",
                     status_code=resp.status_code,
                     error_code=err_code,
+                    graph_request_id=graph_req_id,
+                    graph_correlation_id=graph_corr_id,
                 )
                 return GraphInvitationResult(
                     outcome="delivery_failed",
                     http_status=resp.status_code,
+                    graph_request_id=graph_req_id,
+                    graph_correlation_id=graph_corr_id,
+                    email_delivery_status="not_sent",
                     error_code=err_code,
                     error_detail=err_msg[:480],
                 )

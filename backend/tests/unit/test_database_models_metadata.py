@@ -362,6 +362,8 @@ EXPECTED_INDEXES = {
     "IX_HospitalAdminInvitation_MembershipID",
     "IX_HospitalAdminInvitation_InvitedEmail",
     "IX_HospitalAdminInvitation_InvitedUserEntraOID",
+    "UX_HospitalAdminInvitation_ActivePerMembership",
+    "UX_UserAccount_IdentityProvider_Email",
     "IX_HospitalNameChangeRequest_HospitalID",
     "IX_HospitalNameChangeRequest_RequestStatus",
     "UX_HospitalNameChangeRequest_ActivePerHospital",

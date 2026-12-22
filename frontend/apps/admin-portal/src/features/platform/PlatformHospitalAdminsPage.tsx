@@ -252,10 +252,16 @@ export function PlatformHospitalAdminsPage() {
                         {!m.identity_linked && m.invitation_status !== "Revoked" && (
                           <button
                             type="button"
-                            onClick={() => resendMutation.mutate(m.membership_id)}
-                            className="rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                            disabled={resendMutation.isPending}
+                            onClick={() => {
+                              if (resendMutation.isPending) return;
+                              resendMutation.mutate(m.membership_id);
+                            }}
+                            className="rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                           >
-                            Resend
+                            {resendMutation.isPending && resendMutation.variables === m.membership_id
+                              ? "Resending..."
+                              : "Resend"}
                           </button>
                         )}
                         {m.identity_linked && (
@@ -358,6 +364,7 @@ export function PlatformHospitalAdminsPage() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (inviteMutation.isPending) return;
                 inviteMutation.mutate();
               }}
               className="mt-4 space-y-4"

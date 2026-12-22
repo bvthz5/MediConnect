@@ -1,7 +1,7 @@
 import { InteractionStatus } from "@azure/msal-browser";
 import { ApiRequestError } from "@mediconnect/api-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminLoginPage } from "../features/auth/AdminLoginPage";
@@ -416,5 +416,50 @@ describe("Enterprise Authentication Recovery & Session Lifecycle", () => {
     expect(mockMsal.loginRedirect).toHaveBeenCalledWith(
       expect.objectContaining({ prompt: "select_account" }),
     );
+  });
+
+  it("distinguishes Backend API Unavailable (status 0) and Azure SQL Unavailable (503) from MFA failures", async () => {
+    mockMsal.isAuthenticated = true;
+    mockMsal.accounts = [
+      {
+        homeAccountId: "sa-home",
+        name: "Super Admin",
+        username: "super@mediconnect.local",
+        localAccountId: "oid-sa-1",
+        tenantId: "0fce2308-ea37-48d6-9489-e2f6db9686ca",
+        environment: "login.microsoftonline.com",
+      },
+    ];
+
+    // 1. ERR_CONNECTION_REFUSED / Network Error (statusCode: 0)
+    mockApi.getCurrentPrincipal.mockRejectedValueOnce(
+      new ApiRequestError({
+        message: "Network Error",
+        statusCode: 0,
+        errorCode: "network_error",
+        correlationId: null,
+      }),
+    );
+
+    const { unmount } = renderLogin();
+    expect(await screen.findByText("Backend API Unavailable")).toBeInTheDocument();
+    const alertBox = screen.getByRole("alert");
+    expect(within(alertBox).queryByText(/mfa/i)).not.toBeInTheDocument();
+
+    // Retry Verification retries /api/v1/identity/me without triggering loginRedirect
+    mockApi.getCurrentPrincipal.mockRejectedValueOnce(
+      new ApiRequestError({
+        message: "Service Unavailable",
+        statusCode: 503,
+        errorCode: "service_unavailable",
+        correlationId: "corr-503",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry Verification" }));
+    expect(
+      await screen.findByText("Database or Backend Service Unavailable"),
+    ).toBeInTheDocument();
+    expect(mockMsal.loginRedirect).not.toHaveBeenCalled();
+    unmount();
   });
 });

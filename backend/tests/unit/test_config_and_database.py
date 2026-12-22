@@ -318,3 +318,40 @@ def test_check_database_cli_handles_missing_url_without_leaking_secrets() -> Non
     assert report.connection_status == "failed"
     assert report.detail is not None and "DATABASE_URL" in report.detail
 
+
+def test_classify_azure_sql_error_distinguishes_firewall_pause_auth_and_timeout() -> None:
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    from app.database.connection import classify_azure_sql_error
+
+    fw_msg = classify_azure_sql_error(
+        ProgrammingError(
+            "SELECT 1",
+            {},
+            Exception(
+                "Cannot open server 'sql-mediconnect-dev-ci' requested by the login. "
+                "Client with IP address '223.181.9.131' is not allowed to access "
+                "the server. (40615)"
+            ),
+        )
+    )
+    assert "40615" in fw_msg
+    assert "firewall" in fw_msg.lower()
+
+    pause_msg = classify_azure_sql_error(
+        OperationalError("SELECT 1", {}, Exception("Database is not currently available (40613)"))
+    )
+    assert "40613" in pause_msg
+    assert "auto-pause" in pause_msg.lower()
+
+    auth_msg = classify_azure_sql_error(
+        OperationalError("SELECT 1", {}, Exception("Login failed for user 'secret_user' (18456)"))
+    )
+    assert "18456" in auth_msg
+    assert "secret_user" not in auth_msg
+
+    timeout_msg = classify_azure_sql_error(
+        OperationalError("SELECT 1", {}, Exception("[HYT00] Login timeout expired"))
+    )
+    assert "timed out" in timeout_msg.lower()
+

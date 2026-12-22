@@ -18,6 +18,10 @@ from app.database.session import (
 from app.modules.audit.global_audit import record_global_audit_event
 from app.modules.audit.models import AuditEvent
 from app.modules.doctor.models import Doctor
+from app.modules.hospital.invitation_selector import (
+    acquire_db_invitation_write_lock,
+    acquire_identity_write_lock,
+)
 from app.modules.hospital.models import (
     Hospital,
     HospitalDoctor,
@@ -342,6 +346,19 @@ class SqlIdentityRepository:
         email_reminders_consent: bool,
         correlation_id: str | None = None,
     ) -> ProvisionPatientResult:
+        self._session.rollback()
+        if email and email.strip():
+            acquire_identity_write_lock(
+                self._session,
+                identity_provider=identity_provider,
+                email=email,
+            )
+        else:
+            acquire_db_invitation_write_lock(
+                self._session,
+                f"identity:{identity_provider.strip().lower()}:sub:{external_subject_id}",
+            )
+
         existing = self.get_user_by_external_identity(
             identity_provider=identity_provider,
             external_subject_id=external_subject_id,

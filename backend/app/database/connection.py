@@ -71,6 +71,51 @@ def is_transient_azure_sql_error(exc: Exception) -> bool:
     return any(token in msg for token in _TRANSIENT_AZURE_SQL_TOKENS)
 
 
+def classify_azure_sql_error(exc: Exception) -> str:
+    """Return a secret-free, actionable diagnosis for an Azure SQL connection failure."""
+    msg = str(exc).lower()
+    if (
+        "(40615)" in msg
+        or "not allowed to access the server" in msg
+        or "firewall" in msg
+    ):
+        return (
+            "Azure SQL firewall blocked this client IP (SQL error 40615). "
+            "Update the Azure SQL server firewall rule for your current outbound public IP."
+        )
+    if "(40613)" in msg or "not currently available" in msg or "currently resuming" in msg:
+        return (
+            "Azure SQL Serverless database is resuming from auto-pause (SQL error 40613). "
+            "Wait a few seconds and retry."
+        )
+    if "(18456)" in msg or "login failed" in msg:
+        return (
+            "Azure SQL authentication failed (SQL error 18456). "
+            "Verify the configured runtime database identity and credentials."
+        )
+    if (
+        "(262)" in msg
+        or "(229)" in msg
+        or "permission was denied" in msg
+        or "permission denied" in msg
+    ):
+        return (
+            "Azure SQL permission denied for the configured database identity. "
+            "Verify least-privilege database role grants."
+        )
+    if (
+        "(258)" in msg
+        or "hyt00" in msg
+        or "login timeout expired" in msg
+        or isinstance(exc, TimeoutError)
+    ):
+        return (
+            "Azure SQL connection timed out. Check outbound network access to port 1433, "
+            "firewall rules, or Serverless wake-up latency."
+        )
+    return f"Azure SQL Database unreachable ({type(exc).__name__})"
+
+
 def connect_with_serverless_retry(
     engine: Engine,
     *,

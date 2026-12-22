@@ -2235,6 +2235,7 @@ export function PlatformPeopleAccessPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (inviteMutation.isPending) return;
             inviteMutation.mutate();
           }}
           className="space-y-4"

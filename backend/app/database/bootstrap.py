@@ -26,7 +26,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.database.connection import create_database_engine
+from app.database.connection import (
+    classify_azure_sql_error,
+    connect_with_serverless_retry,
+    create_database_engine,
+)
 from app.modules.identity.bootstrap_superadmin import bootstrap_initial_superadmin
 
 logger = get_logger(__name__)
@@ -369,8 +373,12 @@ def verify_database_initialization(
         )
 
     try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
+        conn, _attempts = connect_with_serverless_retry(
+            engine,
+            max_attempts=settings.db_init_max_retries,
+            base_delay_seconds=settings.db_init_retry_delay_seconds,
+        )
+        try:
             state = str(
                 conn.execute(
                     text("SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Status') AS NVARCHAR(40))")
@@ -407,6 +415,8 @@ def verify_database_initialization(
                 str(r[0]) for r in conn.execute(text("SELECT RoleName FROM dbo.Role")).fetchall()
             }
             roles_ok = all(r in existing_roles for r in CANONICAL_ROLES)
+        finally:
+            conn.close()
 
         latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
         rev_ok = head_rev is not None and current_rev == head_rev
@@ -454,7 +464,7 @@ def verify_database_initialization(
             current_revision=None,
             head_revision=head_rev,
             latency_ms=latency_ms,
-            detail=f"Azure SQL Database unreachable ({type(exc).__name__})",
+            detail=classify_azure_sql_error(exc),
         )
     finally:
         engine.dispose()

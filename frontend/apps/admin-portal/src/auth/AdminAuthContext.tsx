@@ -460,6 +460,78 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       const message = err instanceof Error ? err.message : "Unable to verify administrator access.";
       const lower = message.toLowerCase();
 
+      if (err instanceof ApiRequestError && err.statusCode === 0) {
+        const backendUnreachable: EntraAuthErrorInfo = {
+          code: "backend_unavailable",
+          title: "Backend API Unavailable",
+          explanation:
+            "Unable to reach the MediConnect FastAPI backend. The API server may not be running or the connection was refused.",
+          suggestedAction:
+            "Start or verify the FastAPI backend service and Azure SQL connectivity, then click Retry Verification.",
+          isPermanentConfigError: false,
+          allowRetry: true,
+          allowSwitchAccount: false,
+        };
+        return {
+          ...makeValue({
+            status: "error",
+            principal: null,
+            displayName,
+            errorMessage: backendUnreachable.explanation,
+            isSigningIn: false,
+          }),
+          authError: backendUnreachable,
+        };
+      }
+
+      if (err instanceof ApiRequestError && err.statusCode === 503) {
+        const dbUnavailable: EntraAuthErrorInfo = {
+          code: "service_unavailable",
+          title: "Database or Backend Service Unavailable",
+          explanation:
+            "The MediConnect API is reachable, but Azure SQL Database or a required service is temporarily unavailable (HTTP 503).",
+          suggestedAction:
+            "Check Azure SQL Database status and firewall rules, wait a moment if Serverless is resuming, then click Retry Verification.",
+          isPermanentConfigError: false,
+          allowRetry: true,
+          allowSwitchAccount: false,
+        };
+        return {
+          ...makeValue({
+            status: "error",
+            principal: null,
+            displayName,
+            errorMessage: dbUnavailable.explanation,
+            isSigningIn: false,
+          }),
+          authError: dbUnavailable,
+        };
+      }
+
+      if (err instanceof ApiRequestError && err.statusCode === 401) {
+        const invalidToken: EntraAuthErrorInfo = {
+          code: "invalid_access_token",
+          title: "Invalid or Expired Access Token",
+          explanation:
+            "The backend rejected your Microsoft Entra access token (HTTP 401). Please sign in again.",
+          suggestedAction:
+            "Click Continue with Microsoft or Switch Microsoft Account to obtain a fresh access token.",
+          isPermanentConfigError: false,
+          allowRetry: true,
+          allowSwitchAccount: true,
+        };
+        return {
+          ...makeValue({
+            status: "error",
+            principal: null,
+            displayName,
+            errorMessage: message || invalidToken.explanation,
+            isSigningIn: false,
+          }),
+          authError: invalidToken,
+        };
+      }
+
       if (err instanceof ApiRequestError && err.statusCode === 403) {
         if (err.errorCode === "INVITATION_ACCEPTANCE_REQUIRED") {
           return makeValue({

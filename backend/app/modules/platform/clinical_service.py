@@ -23,6 +23,7 @@ from app.core.exceptions import (
 from app.modules.appointment.models import Appointment
 from app.modules.audit.models import AuditEvent
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
+from app.modules.hospital.invitation_selector import acquire_identity_write_lock
 from app.modules.hospital.models import (
     Department,
     Hospital,
@@ -976,6 +977,14 @@ class PlatformClinicalService:
             user = found_user
         else:
             assert payload.work_email is not None
+            self.repository.session.rollback()
+            acquire_identity_write_lock(
+                self.repository.session,
+                identity_provider=IdentityProvider.ENTRA_ID.value,
+                email=payload.work_email,
+            )
+            if payload.hospital_id is not None:
+                hospital = self.repository.get_hospital(payload.hospital_id)
             found_user = None
             if payload.external_subject_id:
                 found_user = self.repository.session.execute(

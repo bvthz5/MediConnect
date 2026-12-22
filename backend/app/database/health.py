@@ -8,7 +8,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.logging import get_logger
 from app.database.bootstrap import DatabaseInitializationError, get_alembic_head_revision
-from app.database.connection import connect_with_serverless_retry, get_engine
+from app.database.connection import (
+    classify_azure_sql_error,
+    connect_with_serverless_retry,
+    get_engine,
+)
 
 logger = get_logger(__name__)
 
@@ -90,5 +94,5 @@ def check_database_health() -> DatabaseHealthResult:
             latency_ms=latency_ms,
             alembic_head=head_rev,
             schema_ready=False,
-            detail=f"Azure SQL Database unreachable ({type(exc).__name__})",
+            detail=classify_azure_sql_error(exc),
         )

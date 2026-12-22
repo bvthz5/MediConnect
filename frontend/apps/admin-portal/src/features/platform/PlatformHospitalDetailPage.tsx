@@ -740,13 +740,15 @@ export function PlatformHospitalDetailPage() {
                               {!a.identity_linked && a.invitation_status !== "Revoked" && (
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  disabled={adminToggleMutation.isPending}
+                                  onClick={() => {
+                                    if (adminToggleMutation.isPending) return;
                                     adminToggleMutation.mutate({
                                       membershipId: a.membership_id,
                                       mode: "resend",
-                                    })
-                                  }
-                                  className="rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                    });
+                                  }}
+                                  className="rounded px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                                 >
                                   Resend
                                 </button>
@@ -1039,6 +1041,7 @@ export function PlatformHospitalDetailPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (inviteMutation.isPending) return;
             inviteMutation.mutate();
           }}
           className="space-y-4"
