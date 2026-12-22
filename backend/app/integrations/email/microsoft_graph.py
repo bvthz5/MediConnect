@@ -15,6 +15,9 @@ from app.core.redirect_validation import validate_invitation_redirect_url
 from app.integrations.email.acs_email import AzureCommunicationServicesEmailProvider
 from app.integrations.email.contracts import (
     EntraB2BInvitationProvider,
+    EntraDirectoryDeletionResult,
+    EntraDirectoryUserProvider,
+    EntraDirectoryUserResult,
     GraphInvitationDeliveryMode,
     GraphInvitationOutcome,
     GraphInvitationRequest,
@@ -472,3 +475,298 @@ def _parse_retry_after(header_value: str | None) -> int | None:
         return max(val, 0)
     except ValueError:
         return None
+
+
+def _is_valid_entra_oid(entra_oid: str | None) -> bool:
+    cleaned = (entra_oid or "").strip()
+    if not cleaned or cleaned.startswith("pending-invite:"):
+        return False
+    return "/" not in cleaned and "\\" not in cleaned and " " not in cleaned
+
+
+class MicrosoftGraphDirectoryProvider(EntraDirectoryUserProvider):
+    """Inspects and soft-deletes Microsoft Entra users by immutable Object ID."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        http_client: httpx.Client | None = None,
+        token_provider: Any | None = None,
+    ) -> None:
+        self._settings = settings
+        self._http_client = http_client
+        self._token_helper = MicrosoftGraphInvitationProvider(
+            settings,
+            http_client=http_client,
+            token_provider=token_provider,
+        )
+
+    def _acquire_headers(self) -> tuple[dict[str, str] | None, str | None]:
+        if not self._settings.is_graph_invitation_configured:
+            return None, "graph_not_configured"
+        try:
+            token = self._token_helper._acquire_access_token()
+        except Exception as exc:
+            logger.warning("graph_directory_token_failed", exc_type=type(exc).__name__)
+            return None, f"Failed to acquire Microsoft Graph token ({type(exc).__name__})."
+        return {"Authorization": f"Bearer {token}"}, None
+
+    def get_user_status(self, entra_oid: str) -> EntraDirectoryUserResult:
+        oid = (entra_oid or "").strip()
+        if not _is_valid_entra_oid(oid):
+            return EntraDirectoryUserResult(
+                status="not_linked",
+                error_code="not_linked",
+                error_detail="No immutable Microsoft Entra Object ID is linked.",
+            )
+        headers, err = self._acquire_headers()
+        if err == "graph_not_configured":
+            return EntraDirectoryUserResult(
+                status="not_configured",
+                entra_oid=oid,
+                error_code="graph_not_configured",
+                error_detail="Microsoft Graph is not configured in this environment.",
+            )
+        if headers is None:
+            return EntraDirectoryUserResult(
+                status="failed",
+                entra_oid=oid,
+                error_code="graph_auth_failed",
+                error_detail=err,
+            )
+
+        base = self._settings.graph_base_url.rstrip("/")
+        client_owned = self._http_client is None
+        client = self._http_client or httpx.Client(timeout=15.0)
+        try:
+            resp = client.get(
+                f"{base}/users/{oid}",
+                params={"$select": "id,accountEnabled,userType"},
+                headers=headers,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                enabled = bool(data.get("accountEnabled", True))
+                return EntraDirectoryUserResult(
+                    status="active" if enabled else "disabled",
+                    http_status=200,
+                    entra_oid=oid,
+                    account_enabled=enabled,
+                )
+            if resp.status_code == 404:
+                del_resp = client.get(
+                    f"{base}/directory/deletedItems/{oid}",
+                    params={"$select": "id,deletedDateTime"},
+                    headers=headers,
+                )
+                if del_resp.status_code == 200:
+                    return EntraDirectoryUserResult(
+                        status="deleted_recoverable",
+                        http_status=200,
+                        entra_oid=oid,
+                    )
+                return EntraDirectoryUserResult(
+                    status="not_found",
+                    http_status=404,
+                    entra_oid=oid,
+                    error_code="user_not_found",
+                    error_detail="No user found in this Microsoft Entra tenant for the linked OID.",
+                )
+            if resp.status_code in (401, 403):
+                err_code = _extract_graph_error_code(resp) or "graph_permission_denied"
+                err_msg = _extract_graph_error_message(resp)
+                return EntraDirectoryUserResult(
+                    status="permission_denied",
+                    http_status=resp.status_code,
+                    entra_oid=oid,
+                    error_code=err_code,
+                    error_detail=(err_msg or "Microsoft Graph denied user directory read.")[:480],
+                    required_permission="User.Read.All",
+                )
+            return EntraDirectoryUserResult(
+                status="failed",
+                http_status=resp.status_code,
+                entra_oid=oid,
+                error_code=_extract_graph_error_code(resp) or f"graph_http_{resp.status_code}",
+                error_detail=(_extract_graph_error_message(resp) or "Graph lookup failed.")[:480],
+            )
+        except httpx.HTTPError as exc:
+            return EntraDirectoryUserResult(
+                status="failed",
+                entra_oid=oid,
+                error_code="graph_network_error",
+                error_detail=f"Microsoft Graph request failed ({type(exc).__name__}).",
+            )
+        finally:
+            if client_owned:
+                client.close()
+
+    def delete_user(self, entra_oid: str) -> EntraDirectoryDeletionResult:
+        """Move Entra user to recoverable deleted-users container (never permanently purges)."""
+        oid = (entra_oid or "").strip()
+        if not _is_valid_entra_oid(oid):
+            return EntraDirectoryDeletionResult(
+                outcome="not_linked",
+                error_code="not_linked",
+                error_detail="No immutable Microsoft Entra Object ID is linked.",
+            )
+        headers, err = self._acquire_headers()
+        if err == "graph_not_configured":
+            return EntraDirectoryDeletionResult(
+                outcome="not_configured",
+                entra_oid=oid,
+                error_code="graph_not_configured",
+                error_detail="Microsoft Graph is not configured in this environment.",
+            )
+        if headers is None:
+            return EntraDirectoryDeletionResult(
+                outcome="failed",
+                entra_oid=oid,
+                error_code="graph_auth_failed",
+                error_detail=err,
+            )
+
+        base = self._settings.graph_base_url.rstrip("/")
+        client_owned = self._http_client is None
+        client = self._http_client or httpx.Client(timeout=15.0)
+        try:
+            resp = client.delete(f"{base}/users/{oid}", headers=headers)
+            if resp.status_code in (200, 204):
+                logger.info("graph_directory_user_soft_deleted", entra_oid=oid)
+                return EntraDirectoryDeletionResult(
+                    outcome="deleted_in_entra",
+                    http_status=resp.status_code,
+                    entra_oid=oid,
+                )
+            if resp.status_code == 404:
+                del_resp = client.get(
+                    f"{base}/directory/deletedItems/{oid}",
+                    params={"$select": "id"},
+                    headers=headers,
+                )
+                if del_resp.status_code == 200:
+                    return EntraDirectoryDeletionResult(
+                        outcome="already_deleted",
+                        http_status=200,
+                        entra_oid=oid,
+                    )
+                return EntraDirectoryDeletionResult(
+                    outcome="not_found",
+                    http_status=404,
+                    entra_oid=oid,
+                    error_code="user_not_found",
+                    error_detail="User not found in Microsoft Entra directory.",
+                )
+            if resp.status_code in (401, 403):
+                err_code = _extract_graph_error_code(resp) or "graph_permission_denied"
+                err_msg = _extract_graph_error_message(resp)
+                return EntraDirectoryDeletionResult(
+                    outcome="permission_denied",
+                    http_status=resp.status_code,
+                    entra_oid=oid,
+                    error_code=err_code,
+                    error_detail=(
+                        err_msg
+                        or "Microsoft Graph denied user deletion (requires User.ReadWrite.All "
+                        "application permission with admin consent)."
+                    )[:480],
+                    required_permission="User.ReadWrite.All",
+                )
+            return EntraDirectoryDeletionResult(
+                outcome="failed",
+                http_status=resp.status_code,
+                entra_oid=oid,
+                error_code=_extract_graph_error_code(resp) or f"graph_http_{resp.status_code}",
+                error_detail=(_extract_graph_error_message(resp) or "Graph delete failed.")[:480],
+            )
+        except httpx.HTTPError as exc:
+            return EntraDirectoryDeletionResult(
+                outcome="failed",
+                entra_oid=oid,
+                error_code="graph_network_error",
+                error_detail=f"Microsoft Graph request failed ({type(exc).__name__}).",
+            )
+        finally:
+            if client_owned:
+                client.close()
+
+    def restore_deleted_user(self, entra_oid: str) -> EntraDirectoryDeletionResult:
+        """Restore a recoverable deleted Entra user via /directory/deletedItems/{id}/restore."""
+        oid = (entra_oid or "").strip()
+        if not _is_valid_entra_oid(oid):
+            return EntraDirectoryDeletionResult(
+                outcome="not_linked",
+                error_code="not_linked",
+                error_detail="No immutable Microsoft Entra Object ID is linked.",
+            )
+        headers, err = self._acquire_headers()
+        if err == "graph_not_configured":
+            return EntraDirectoryDeletionResult(
+                outcome="not_configured",
+                entra_oid=oid,
+                error_code="graph_not_configured",
+                error_detail="Microsoft Graph is not configured in this environment.",
+            )
+        if headers is None:
+            return EntraDirectoryDeletionResult(
+                outcome="failed",
+                entra_oid=oid,
+                error_code="graph_auth_failed",
+                error_detail=err,
+            )
+
+        base = self._settings.graph_base_url.rstrip("/")
+        client_owned = self._http_client is None
+        client = self._http_client or httpx.Client(timeout=15.0)
+        try:
+            resp = client.post(
+                f"{base}/directory/deletedItems/{oid}/restore",
+                headers=headers,
+            )
+            if resp.status_code in (200, 204):
+                logger.info("graph_directory_user_restored", entra_oid=oid)
+                return EntraDirectoryDeletionResult(
+                    outcome="deleted_in_entra",
+                    http_status=resp.status_code,
+                    entra_oid=oid,
+                )
+            if resp.status_code == 404:
+                return EntraDirectoryDeletionResult(
+                    outcome="not_found",
+                    http_status=404,
+                    entra_oid=oid,
+                    error_code="deleted_user_not_found",
+                    error_detail="No recoverable deleted Entra user found for this OID.",
+                )
+            if resp.status_code in (401, 403):
+                return EntraDirectoryDeletionResult(
+                    outcome="permission_denied",
+                    http_status=resp.status_code,
+                    entra_oid=oid,
+                    error_code=_extract_graph_error_code(resp) or "graph_permission_denied",
+                    error_detail=(
+                        _extract_graph_error_message(resp)
+                        or "Microsoft Graph denied restoring deleted user."
+                    )[:480],
+                    required_permission="User.ReadWrite.All",
+                )
+            return EntraDirectoryDeletionResult(
+                outcome="failed",
+                http_status=resp.status_code,
+                entra_oid=oid,
+                error_code=_extract_graph_error_code(resp) or f"graph_http_{resp.status_code}",
+                error_detail=(
+                    _extract_graph_error_message(resp) or "Graph restore failed."
+                )[:480],
+            )
+        except httpx.HTTPError as exc:
+            return EntraDirectoryDeletionResult(
+                outcome="failed",
+                entra_oid=oid,
+                error_code="graph_network_error",
+                error_detail=f"Microsoft Graph request failed ({type(exc).__name__}).",
+            )
+        finally:
+            if client_owned:
+                client.close()

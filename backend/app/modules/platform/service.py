@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, func, select, text
+from sqlalchemy import case, func, inspect, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -36,12 +36,14 @@ from app.database.bootstrap import (
 )
 from app.integrations.email import (
     EntraB2BInvitationProvider,
+    EntraDirectoryUserProvider,
     GraphInvitationRequest,
     GraphInvitationResult,
+    MicrosoftGraphDirectoryProvider,
     MicrosoftGraphInvitationProvider,
 )
-from app.modules.appointment.models import Appointment
-from app.modules.audit.models import AuditEvent
+from app.modules.appointment.models import Appointment, WaitingListEntry
+from app.modules.audit.models import AuditEvent, PatientRecordAccessLog
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
 from app.modules.hospital.invitation_selector import (
     acquire_invitation_resend_slot,
@@ -73,6 +75,7 @@ from app.modules.platform.schemas import (
     InvitationRecordStatusValue,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
+    PlatformEntraUserStatusResponse,
     PlatformHealthSnapshot,
     PlatformHospitalAdminInviteRequest,
     PlatformHospitalAdminInviteResponse,
@@ -94,6 +97,9 @@ from app.modules.platform.schemas import (
     PlatformNameChangeRequestListResponse,
     PlatformNotificationItem,
     PlatformNotificationsResponse,
+    PlatformPendingAccountDeleteResponse,
+    PlatformPendingInvitationDeleteRequest,
+    PlatformPendingInvitationDeleteResponse,
     PlatformReportsResponse,
     PlatformRoleAssignmentItem,
     PlatformRolesResponse,
@@ -118,7 +124,7 @@ from app.modules.platform.schemas import (
     StatusBreakdownItem,
     TimeSeriesPoint,
 )
-from app.modules.scheduling.models import AppointmentSlot
+from app.modules.scheduling.models import AppointmentSlot, DoctorLeave, DoctorWorkingHour
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, HospitalStatus, IdentityProvider
 
@@ -1218,6 +1224,15 @@ class PlatformRepository:
                 )
             ).scalar_one()
         )
+        pending_invitations_count = int(
+            self.session.execute(
+                select(func.count(HospitalAdminInvitation.invitation_id)).where(
+                    HospitalAdminInvitation.hospital_id == hospital_id,
+                    HospitalAdminInvitation.invitation_status.in_(("Pending", "Failed")),
+                    HospitalAdminInvitation.redeemed_at.is_(None),
+                )
+            ).scalar_one()
+        )
 
         blockers: list[str] = []
         if len(departments) > 0:
@@ -1230,6 +1245,8 @@ class PlatformRepository:
             blockers.append(f"{enrolled_patients} enrolled patient(s)")
         if total_appointments > 0:
             blockers.append(f"{total_appointments} appointment(s)")
+        if pending_invitations_count > 0:
+            blockers.append(f"{pending_invitations_count} pending invitation(s)")
         if audit_events_count > 0:
             blockers.append(f"{audit_events_count} immutable audit record(s)")
 
@@ -1266,6 +1283,7 @@ class PlatformRepository:
             memberships=total_memberships,
             patients=enrolled_patients,
             appointments=total_appointments,
+            pending_invitations=pending_invitations_count,
             audit_events=audit_events_count,
             reason=reason,
         )
@@ -1323,6 +1341,8 @@ class PlatformRepository:
             filters.append(UserAccount.user_id.in_(role_subq))
         if account_status:
             filters.append(UserAccount.account_status == account_status)
+        else:
+            filters.append(UserAccount.account_status != AccountStatus.DEPROVISIONED.value)
         if identity_provider:
             filters.append(UserAccount.identity_provider == identity_provider)
         if hospital_id is not None:
@@ -1385,6 +1405,20 @@ class PlatformRepository:
         ).all()
         hosp_count_map = {int(uid): int(cnt) for uid, cnt in hosp_count_rows}
 
+        primary_membership_rows = self.session.execute(
+            select(
+                HospitalMembership.user_id,
+                HospitalMembership.membership_id,
+                Role.role_name,
+            )
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(HospitalMembership.user_id.in_(user_ids))
+            .order_by(HospitalMembership.membership_id.asc())
+        ).all()
+        primary_membership_map: dict[int, tuple[int, str]] = {}
+        for uid, mid, rname in primary_membership_rows:
+            primary_membership_map.setdefault(int(uid), (int(mid), str(rname)))
+
         doc_user_ids = {
             int(uid)
             for uid in self.session.execute(
@@ -1418,6 +1452,16 @@ class PlatformRepository:
                     role_map.get(u.user_id, []), key=lambda r: ROLE_CANONICAL_ORDER.get(r, 99)
                 ),
                 hospital_count=hosp_count_map.get(u.user_id, 0),
+                primary_membership_id=(
+                    primary_membership_map[u.user_id][0]
+                    if u.user_id in primary_membership_map
+                    else None
+                ),
+                primary_membership_role=(
+                    primary_membership_map[u.user_id][1]
+                    if u.user_id in primary_membership_map
+                    else None
+                ),
                 has_doctor_profile=u.user_id in doc_user_ids,
                 has_patient_profile=u.user_id in pat_user_ids,
                 last_activity_at=last_activity_map.get(u.user_id),
@@ -1502,6 +1546,8 @@ class PlatformRepository:
             filters.append(HospitalMembership.user_id == user_id)
         if account_status:
             filters.append(UserAccount.account_status == account_status)
+        elif user_id is None and invitation_status is None:
+            filters.append(UserAccount.account_status != AccountStatus.DEPROVISIONED.value)
         if invitation_status == "PendingInvitation":
             filters.append(
                 UserAccount.external_subject_id.startswith(PENDING_INVITE_PREFIX)
@@ -1872,15 +1918,23 @@ class PlatformService:
         self,
         repository: PlatformRepository,
         invitation_provider: EntraB2BInvitationProvider | None = None,
+        directory_provider: EntraDirectoryUserProvider | None = None,
     ) -> None:
         self.repository = repository
         self._invitation_provider = invitation_provider
+        self._directory_provider = directory_provider
 
     @property
     def invitation_provider(self) -> EntraB2BInvitationProvider:
         if self._invitation_provider is None:
             self._invitation_provider = MicrosoftGraphInvitationProvider(get_settings())
         return self._invitation_provider
+
+    @property
+    def directory_provider(self) -> EntraDirectoryUserProvider:
+        if self._directory_provider is None:
+            self._directory_provider = MicrosoftGraphDirectoryProvider(get_settings())
+        return self._directory_provider
 
     def get_dashboard(
         self, principal: AuthenticatedPrincipal, *, days: int = 30
@@ -2058,6 +2112,7 @@ class PlatformService:
         correlation_id: str | None,
         *,
         is_reactivation: bool = False,
+        reason: str | None = None,
     ) -> PlatformHospitalSummary:
         _require_super_admin(principal)
         row = self.repository.get_hospital(hospital_id)
@@ -2074,6 +2129,7 @@ class PlatformService:
             event_type = "PlatformHospitalSuspended"
         else:
             event_type = "PlatformHospitalDeactivated"
+        reason_suffix = f" Reason: {reason}." if reason else ""
         self.repository.add_audit(
             actor_user_id=principal.user_id,
             event_type=event_type,
@@ -2081,7 +2137,7 @@ class PlatformService:
             entity_id=str(hospital_id),
             summary=(
                 f"Changed hospital '{row.hospital_name}' status from "
-                f"{previous_status} to {status_value}."
+                f"{previous_status} to {status_value}.{reason_suffix}"
             ),
             correlation_id=correlation_id,
             hospital_id=hospital_id,
@@ -2102,26 +2158,46 @@ class PlatformService:
         principal: AuthenticatedPrincipal,
         hospital_id: int,
         correlation_id: str | None,
+        *,
+        reason: str | None = None,
     ) -> None:
         """Dependency-aware hospital deletion guard (prefers lifecycle changes over deletion)."""
         _require_super_admin(principal)
         detail = self.get_hospital_detail(principal, hospital_id)
         if not detail.dependencies.can_delete:
-            raise ConflictError(
+            rejection_reason = (
                 detail.dependencies.reason
                 or "Hospital has dependent clinical, operational, or audit records "
                 "and cannot be deleted."
             )
+            self.repository.add_audit(
+                actor_user_id=principal.user_id,
+                event_type="HospitalDeletionRejected",
+                entity_name="Hospital",
+                entity_id=str(hospital_id),
+                summary=(
+                    f"Rejected hard deletion of hospital '{detail.hospital_name}' "
+                    f"({detail.hospital_code}): {rejection_reason}"
+                ),
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
+            )
+            self.repository.commit()
+            raise ConflictError(rejection_reason)
         row = self.repository.get_hospital(hospital_id)
         name = row.hospital_name
         code = row.hospital_code
         self.repository.session.delete(row)
+        reason_suffix = f" Reason: {reason.strip()}." if reason and reason.strip() else ""
         self.repository.add_audit(
             actor_user_id=principal.user_id,
             event_type="PlatformHospitalDeleted",
             entity_name="Hospital",
             entity_id=str(hospital_id),
-            summary=f"Deleted unused hospital '{name}' ({code}) with zero dependent records.",
+            summary=(
+                f"Deleted unused hospital '{name}' ({code}) with zero dependent records."
+                f"{reason_suffix}"
+            ),
             correlation_id=correlation_id,
             hospital_id=None,
         )
@@ -2391,6 +2467,60 @@ class PlatformService:
 
         get_token_revocation_store().revoke_subject(user.external_subject_id)
 
+        entra_cleanup_status = (
+            "not_linked"
+            if user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+            else "pending_entra_cleanup"
+        )
+        entra_cleanup_detail: str | None = (
+            "Microsoft Entra guest account was not deleted (retained in directory)."
+            if entra_cleanup_status == "pending_entra_cleanup"
+            else None
+        )
+        if (
+            payload.delete_from_entra
+            and not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+        ):
+            del_res = self.directory_provider.delete_user(user.external_subject_id)
+            if del_res.outcome in ("deleted_in_entra", "already_deleted"):
+                entra_cleanup_status = del_res.outcome
+                entra_cleanup_detail = (
+                    "Microsoft Entra user moved to recoverable deleted-users state."
+                )
+                self.repository.add_audit(
+                    actor_user_id=principal.user_id,
+                    event_type="EntraGuestDeletionSucceeded",
+                    entity_name="UserAccount",
+                    entity_id=str(user_id),
+                    summary=(
+                        f"Moved Entra user '{_mask_entra_oid(user.external_subject_id)}' "
+                        f"to recoverable deleted-users state (outcome={del_res.outcome})."
+                    ),
+                    correlation_id=correlation_id,
+                    hospital_id=None,
+                )
+            elif del_res.outcome == "not_configured":
+                entra_cleanup_status = "not_configured"
+                entra_cleanup_detail = del_res.error_detail
+            else:
+                entra_cleanup_status = "failed"
+                entra_cleanup_detail = del_res.error_detail or (
+                    f"Microsoft Graph user deletion failed ({del_res.error_code})."
+                )
+                self.repository.add_audit(
+                    actor_user_id=principal.user_id,
+                    event_type="EntraGuestDeletionFailed",
+                    entity_name="UserAccount",
+                    entity_id=str(user_id),
+                    summary=(
+                        f"Entra user deletion failed for "
+                        f"'{_mask_entra_oid(user.external_subject_id)}' "
+                        f"(http={del_res.http_status}, code={del_res.error_code})."
+                    ),
+                    correlation_id=correlation_id,
+                    hospital_id=None,
+                )
+
         self.repository.add_audit(
             actor_user_id=principal.user_id,
             event_type="PlatformUserDeprovisioned",
@@ -2400,7 +2530,8 @@ class PlatformService:
                 f"Soft-deprovisioned user '{user.email or user.display_name}'. "
                 f"Deactivated {len(active_memberships)} active hospital membership(s) and "
                 f"revoked {len(unredeemed_invs)} unredeemed invitation(s); preserved identity, "
-                f"clinical, invitation, and audit history. Reason: {payload.reason}."
+                f"clinical, invitation, and audit history. Entra={entra_cleanup_status}. "
+                f"Reason: {payload.reason}."
             ),
             correlation_id=correlation_id,
             hospital_id=None,
@@ -2418,6 +2549,549 @@ class PlatformService:
             is_active=False,
             roles=roles,
             created_at=user.created_at,
+            entra_cleanup_status=entra_cleanup_status,
+            entra_cleanup_detail=entra_cleanup_detail,
+        )
+
+    def get_user_entra_status(
+        self,
+        principal: AuthenticatedPrincipal,
+        user_id: int,
+    ) -> PlatformEntraUserStatusResponse:
+        """Inspect live Microsoft Entra directory status using immutable Object ID only."""
+        _require_super_admin(principal)
+        user, _roles = self.repository.get_user_with_roles(user_id)
+        oid: str | None = (
+            user.external_subject_id
+            if not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+            else None
+        )
+        if oid is None:
+            latest_inv = self.repository.session.execute(
+                select(HospitalAdminInvitation)
+                .where(
+                    HospitalAdminInvitation.user_id == user_id,
+                    HospitalAdminInvitation.invited_user_entra_oid.is_not(None),
+                )
+                .order_by(HospitalAdminInvitation.invitation_id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if latest_inv and latest_inv.invited_user_entra_oid:
+                oid = latest_inv.invited_user_entra_oid
+
+        if not oid:
+            return PlatformEntraUserStatusResponse(
+                user_id=user_id,
+                entra_oid_masked=None,
+                status="not_linked",
+                detail="No immutable Microsoft Entra Object ID is linked to this user yet.",
+            )
+
+        res = self.directory_provider.get_user_status(oid)
+        return PlatformEntraUserStatusResponse(
+            user_id=user_id,
+            entra_oid_masked=_mask_entra_oid(oid),
+            status=res.status,
+            account_enabled=res.account_enabled,
+            http_status=res.http_status,
+            required_permission=res.required_permission,
+            detail=res.error_detail,
+        )
+
+    def delete_pending_hospital_admin_invitation(
+        self,
+        principal: AuthenticatedPrincipal,
+        membership_id: int,
+        payload: PlatformPendingInvitationDeleteRequest,
+        correlation_id: str | None,
+    ) -> PlatformPendingInvitationDeleteResponse:
+        """Permanently delete a never-redeemed pending invitation/membership & write tombstone."""
+        _require_super_admin(principal)
+        row = self.repository.session.execute(
+            select(HospitalMembership, Hospital, UserAccount, Role)
+            .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+            .join(UserAccount, UserAccount.user_id == HospitalMembership.user_id)
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .where(HospitalMembership.membership_id == membership_id)
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"Hospital membership {membership_id} was not found.")
+        membership, hospital, user, role = row
+        if role.role_name == RoleName.SUPER_ADMIN.value:
+            raise AuthorizationError("SuperAdmin accounts cannot be deleted via People & Access.")
+
+        if not user.external_subject_id.startswith(PENDING_INVITE_PREFIX):
+            raise ConflictError(
+                "This user already has a redeemed Microsoft Entra identity. "
+                "Use Deprovision User instead of Delete Pending Invitation."
+            )
+
+        inv_rows = list(
+            self.repository.session.execute(
+                select(HospitalAdminInvitation)
+                .where(HospitalAdminInvitation.membership_id == membership_id)
+                .order_by(HospitalAdminInvitation.invitation_id.desc())
+            )
+            .scalars()
+            .all()
+        )
+        if any(
+            inv.invitation_status == "Accepted" or inv.redeemed_at is not None
+            for inv in inv_rows
+        ):
+            raise ConflictError(
+                "Cannot permanently delete an already-accepted invitation. "
+                "Use Deprovision User instead."
+            )
+
+        guest_oid = next(
+            (inv.invited_user_entra_oid for inv in inv_rows if inv.invited_user_entra_oid),
+            None,
+        )
+        entra_cleanup_status = "not_linked" if not guest_oid else "not_requested"
+        entra_cleanup_detail: str | None = None
+        entra_http_status: int | None = None
+        entra_audit_event: tuple[str, str] | None = None
+        if payload.delete_from_entra and guest_oid:
+            del_res = self.directory_provider.delete_user(guest_oid)
+            entra_http_status = del_res.http_status
+            if del_res.outcome in ("deleted_in_entra", "already_deleted"):
+                entra_cleanup_status = del_res.outcome
+                entra_cleanup_detail = (
+                    "Microsoft Entra guest moved to recoverable deleted-users state."
+                )
+                entra_audit_event = (
+                    "EntraGuestDeletionSucceeded",
+                    (
+                        f"Moved pending Entra guest '{_mask_entra_oid(guest_oid)}' "
+                        f"to recoverable deleted-users state."
+                    ),
+                )
+            elif del_res.outcome == "not_configured":
+                entra_cleanup_status = "not_configured"
+                entra_cleanup_detail = del_res.error_detail
+            else:
+                entra_cleanup_status = "failed"
+                entra_cleanup_detail = del_res.error_detail or (
+                    f"Microsoft Graph guest deletion failed ({del_res.error_code})."
+                )
+                entra_audit_event = (
+                    "EntraGuestDeletionFailed",
+                    (
+                        f"Entra guest deletion failed for '{_mask_entra_oid(guest_oid)}' "
+                        f"(http={del_res.http_status}, code={del_res.error_code})."
+                    ),
+                )
+
+        target_user_id = user.user_id
+        target_email = user.email or ""
+        target_name = user.display_name
+        hospital_id = hospital.hospital_id
+        hospital_code = hospital.hospital_code
+        invitations_deleted = len(inv_rows)
+        insp = inspect(self.repository.session.connection())
+
+        # If this pending membership is for a Doctor with zero clinical/scheduling records,
+        # remove hospital-scoped doctor affiliations (and unlinked Doctor row if last hospital).
+        if role.role_name == RoleName.DOCTOR.value:
+            doc = self.repository.session.execute(
+                select(Doctor).where(Doctor.user_id == target_user_id)
+            ).scalar_one_or_none()
+            if doc is not None:
+                has_appts = (
+                    insp.has_table("Appointment")
+                    and self.repository.session.execute(
+                        select(Appointment.appointment_id)
+                        .where(
+                            Appointment.doctor_id == doc.doctor_id,
+                            Appointment.hospital_id == hospital_id,
+                        )
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    is not None
+                )
+                has_slots = (
+                    insp.has_table("AppointmentSlot")
+                    and self.repository.session.execute(
+                        select(AppointmentSlot.slot_id)
+                        .where(
+                            AppointmentSlot.doctor_id == doc.doctor_id,
+                            AppointmentSlot.hospital_id == hospital_id,
+                        )
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    is not None
+                )
+                has_leaves = (
+                    insp.has_table("DoctorLeave")
+                    and self.repository.session.execute(
+                        select(DoctorLeave.leave_id)
+                        .where(
+                            DoctorLeave.doctor_id == doc.doctor_id,
+                            DoctorLeave.hospital_id == hospital_id,
+                        )
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    is not None
+                )
+                has_hours = (
+                    insp.has_table("DoctorWorkingHour")
+                    and self.repository.session.execute(
+                        select(DoctorWorkingHour.working_hour_id)
+                        .where(
+                            DoctorWorkingHour.doctor_id == doc.doctor_id,
+                            DoctorWorkingHour.hospital_id == hospital_id,
+                        )
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    is not None
+                )
+                has_wl = (
+                    insp.has_table("WaitingListEntry")
+                    and self.repository.session.execute(
+                        select(WaitingListEntry.waiting_list_id)
+                        .where(
+                            WaitingListEntry.doctor_id == doc.doctor_id,
+                            WaitingListEntry.hospital_id == hospital_id,
+                        )
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    is not None
+                )
+                if has_appts or has_slots or has_leaves or has_hours or has_wl:
+                    raise ConflictError(
+                        "Cannot permanently delete this doctor because clinical or scheduling "
+                        "records exist. Use Deprovision User instead."
+                    )
+
+                dept_ids_in_hosp = list(
+                    self.repository.session.execute(
+                        select(Department.department_id).where(
+                            Department.hospital_id == hospital_id
+                        )
+                    ).scalars()
+                )
+                if dept_ids_in_hosp:
+                    for dd in self.repository.session.execute(
+                        select(DoctorDepartment).where(
+                            DoctorDepartment.doctor_id == doc.doctor_id,
+                            DoctorDepartment.department_id.in_(dept_ids_in_hosp),
+                        )
+                    ).scalars():
+                        self.repository.session.delete(dd)
+                for hd in self.repository.session.execute(
+                    select(HospitalDoctor).where(
+                        HospitalDoctor.doctor_id == doc.doctor_id,
+                        HospitalDoctor.hospital_id == hospital_id,
+                    )
+                ).scalars():
+                    self.repository.session.delete(hd)
+                self.repository.session.flush()
+
+                remaining_hds = int(
+                    self.repository.session.execute(
+                        select(func.count(HospitalDoctor.hospital_doctor_id)).where(
+                            HospitalDoctor.doctor_id == doc.doctor_id
+                        )
+                    ).scalar_one()
+                )
+                if remaining_hds == 0:
+                    for ds in self.repository.session.execute(
+                        select(DoctorSpecialization).where(
+                            DoctorSpecialization.doctor_id == doc.doctor_id
+                        )
+                    ).scalars():
+                        self.repository.session.delete(ds)
+                    self.repository.session.delete(doc)
+
+        for inv in inv_rows:
+            self.repository.session.delete(inv)
+        self.repository.session.delete(membership)
+        self.repository.session.flush()
+
+        # Delete UserAccount only if no other memberships or clinical/audit FK references exist
+        remaining_memberships = int(
+            self.repository.session.execute(
+                select(func.count(HospitalMembership.membership_id)).where(
+                    HospitalMembership.user_id == target_user_id
+                )
+            ).scalar_one()
+        )
+        remaining_invs = int(
+            self.repository.session.execute(
+                select(func.count(HospitalAdminInvitation.invitation_id)).where(
+                    HospitalAdminInvitation.user_id == target_user_id
+                )
+            ).scalar_one()
+        )
+        has_doctor = (
+            self.repository.session.execute(
+                select(Doctor.doctor_id).where(Doctor.user_id == target_user_id).limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        has_patient = (
+            self.repository.session.execute(
+                select(Patient.patient_id).where(Patient.user_id == target_user_id).limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        has_audit_actor = (
+            self.repository.session.execute(
+                select(AuditEvent.audit_event_id)
+                .where(AuditEvent.actor_user_id == target_user_id)
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        has_access_log = (
+            insp.has_table("PatientRecordAccessLog")
+            and self.repository.session.execute(
+                select(PatientRecordAccessLog.access_log_id)
+                .where(PatientRecordAccessLog.actor_user_id == target_user_id)
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+
+        user_deleted = False
+        if (
+            remaining_memberships == 0
+            and remaining_invs == 0
+            and not has_doctor
+            and not has_patient
+            and not has_audit_actor
+            and not has_access_log
+        ):
+            user_roles = list(
+                self.repository.session.execute(
+                    select(UserRole).where(UserRole.user_id == target_user_id)
+                ).scalars()
+            )
+            for ur in user_roles:
+                self.repository.session.delete(ur)
+            self.repository.session.delete(user)
+            user_deleted = True
+
+        if entra_audit_event is not None:
+            self.repository.add_audit(
+                actor_user_id=principal.user_id,
+                event_type=entra_audit_event[0],
+                entity_name="HospitalMembership",
+                entity_id=str(membership_id),
+                summary=entra_audit_event[1],
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
+            )
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="PendingInvitationDeleted",
+            entity_name="HospitalMembership",
+            entity_id=str(membership_id),
+            summary=(
+                f"Deleted pending never-redeemed invitation(s) ({invitations_deleted}) and "
+                f"membership #{membership_id} for '{target_email or target_name}' at "
+                f"'{hospital_code}'. user_deleted={user_deleted}, "
+                f"entra={entra_cleanup_status}. Reason: {payload.reason}."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=hospital_id,
+        )
+        self.repository.commit()
+        return PlatformPendingInvitationDeleteResponse(
+            deleted=True,
+            membership_id=membership_id,
+            hospital_id=hospital_id,
+            user_id=target_user_id,
+            user_deleted=user_deleted,
+            invitations_deleted=invitations_deleted,
+            entra_cleanup_status=entra_cleanup_status,
+            entra_cleanup_detail=entra_cleanup_detail,
+            entra_http_status=entra_http_status,
+        )
+
+    def delete_pending_user_account(
+        self,
+        principal: AuthenticatedPrincipal,
+        user_id: int,
+        payload: PlatformPendingInvitationDeleteRequest,
+        correlation_id: str | None,
+    ) -> PlatformPendingAccountDeleteResponse:
+        """Delete an orphaned unlinked pending user account (zero/no active memberships)."""
+        _require_super_admin(principal)
+        user, roles = self.repository.get_user_with_roles(user_id)
+        if RoleName.SUPER_ADMIN.value in roles:
+            raise AuthorizationError("SuperAdmin accounts cannot be deleted via People & Access.")
+
+        if not user.external_subject_id.startswith(PENDING_INVITE_PREFIX):
+            raise ConflictError(
+                "This user already has a redeemed Microsoft Entra identity. "
+                "Use Deprovision User instead of deleting the pending account."
+            )
+
+        memberships = list(
+            self.repository.session.execute(
+                select(HospitalMembership).where(HospitalMembership.user_id == user_id)
+            ).scalars()
+        )
+        if any(m.is_active for m in memberships):
+            raise ConflictError(
+                "Cannot delete an account with active hospital memberships. "
+                "Deactivate or deprovision the membership first."
+            )
+
+        inv_rows = list(
+            self.repository.session.execute(
+                select(HospitalAdminInvitation).where(HospitalAdminInvitation.user_id == user_id)
+            ).scalars()
+        )
+        if any(
+            inv.invitation_status == "Accepted" or inv.redeemed_at is not None
+            for inv in inv_rows
+        ):
+            raise ConflictError(
+                "Cannot permanently delete an account with an already-accepted invitation. "
+                "Use Deprovision User instead."
+            )
+
+        insp = inspect(self.repository.session.connection())
+        has_patient = (
+            self.repository.session.execute(
+                select(Patient.patient_id).where(Patient.user_id == user_id).limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        has_audit_actor = (
+            self.repository.session.execute(
+                select(AuditEvent.audit_event_id)
+                .where(AuditEvent.actor_user_id == user_id)
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        has_access_log = (
+            insp.has_table("PatientRecordAccessLog")
+            and self.repository.session.execute(
+                select(PatientRecordAccessLog.access_log_id)
+                .where(PatientRecordAccessLog.actor_user_id == user_id)
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        if has_patient or has_audit_actor or has_access_log:
+            raise ConflictError(
+                "Cannot permanently delete this pending account because protected clinical or "
+                "audit references exist. Use Deprovision User instead."
+            )
+
+        doctor_deleted = False
+        doc = self.repository.session.execute(
+            select(Doctor).where(Doctor.user_id == user_id)
+        ).scalar_one_or_none()
+        if doc is not None:
+            for tbl, col in (
+                ("Appointment", Appointment.doctor_id),
+                ("AppointmentSlot", AppointmentSlot.doctor_id),
+                ("DoctorLeave", DoctorLeave.doctor_id),
+                ("DoctorWorkingHour", DoctorWorkingHour.doctor_id),
+                ("WaitingListEntry", WaitingListEntry.doctor_id),
+            ):
+                if insp.has_table(tbl):
+                    exists = (
+                        self.repository.session.execute(
+                            select(col).where(col == doc.doctor_id).limit(1)
+                        ).scalar_one_or_none()
+                        is not None
+                    )
+                    if exists:
+                        raise ConflictError(
+                            "Cannot permanently delete this doctor because clinical or scheduling "
+                            "records exist. Use Deprovision User instead."
+                        )
+
+            for dd in self.repository.session.execute(
+                select(DoctorDepartment).where(DoctorDepartment.doctor_id == doc.doctor_id)
+            ).scalars():
+                self.repository.session.delete(dd)
+            for ds in self.repository.session.execute(
+                select(DoctorSpecialization).where(DoctorSpecialization.doctor_id == doc.doctor_id)
+            ).scalars():
+                self.repository.session.delete(ds)
+            for hd in self.repository.session.execute(
+                select(HospitalDoctor).where(HospitalDoctor.doctor_id == doc.doctor_id)
+            ).scalars():
+                self.repository.session.delete(hd)
+            self.repository.session.flush()
+            self.repository.session.delete(doc)
+            doctor_deleted = True
+
+        guest_oid = next(
+            (inv.invited_user_entra_oid for inv in inv_rows if inv.invited_user_entra_oid),
+            None,
+        )
+        entra_cleanup_status = "not_linked" if not guest_oid else "not_requested"
+        entra_cleanup_detail: str | None = None
+        entra_http_status: int | None = None
+        if payload.delete_from_entra and guest_oid:
+            del_res = self.directory_provider.delete_user(guest_oid)
+            entra_http_status = del_res.http_status
+            if del_res.outcome in ("deleted_in_entra", "already_deleted"):
+                entra_cleanup_status = del_res.outcome
+                entra_cleanup_detail = (
+                    "Microsoft Entra guest moved to recoverable deleted-users state."
+                )
+            elif del_res.outcome == "not_configured":
+                entra_cleanup_status = "not_configured"
+                entra_cleanup_detail = del_res.error_detail
+            else:
+                entra_cleanup_status = "failed"
+                entra_cleanup_detail = del_res.error_detail or (
+                    f"Microsoft Graph guest deletion failed ({del_res.error_code})."
+                )
+
+        invitations_deleted = len(inv_rows)
+        memberships_deleted = len(memberships)
+        target_email = user.email or ""
+        target_name = user.display_name
+        previous_status = user.account_status
+
+        for inv in inv_rows:
+            self.repository.session.delete(inv)
+        for m in memberships:
+            self.repository.session.delete(m)
+        for ur in self.repository.session.execute(
+            select(UserRole).where(UserRole.user_id == user_id)
+        ).scalars():
+            self.repository.session.delete(ur)
+        self.repository.session.flush()
+        self.repository.session.delete(user)
+
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="PendingAccountDeleted",
+            entity_name="UserAccount",
+            entity_id=str(user_id),
+            summary=(
+                f"Deleted orphaned pending user account '{target_email or target_name}' "
+                f"(previous_status={previous_status}, doctor_deleted={doctor_deleted}, "
+                f"memberships_deleted={memberships_deleted}, "
+                f"invitations_deleted={invitations_deleted}, entra={entra_cleanup_status}). "
+                f"Outcome: deleted. Reason: {payload.reason}."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=None,
+        )
+        self.repository.commit()
+        return PlatformPendingAccountDeleteResponse(
+            deleted=True,
+            user_id=user_id,
+            user_deleted=True,
+            doctor_deleted=doctor_deleted,
+            invitations_deleted=invitations_deleted,
+            memberships_deleted=memberships_deleted,
+            entra_cleanup_status=entra_cleanup_status,
+            entra_cleanup_detail=entra_cleanup_detail,
+            entra_http_status=entra_http_status,
         )
 
     def restore_user(
@@ -3190,7 +3864,7 @@ class PlatformService:
             .join(Role, Role.role_id == HospitalMembership.role_id)
             .where(
                 HospitalMembership.membership_id == membership_id,
-                Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                Role.role_name != RoleName.SUPER_ADMIN.value,
             )
         ).one_or_none()
         if row is None:
@@ -3229,7 +3903,7 @@ class PlatformService:
             .join(Role, Role.role_id == HospitalMembership.role_id)
             .where(
                 HospitalMembership.membership_id == membership_id,
-                Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                Role.role_name != RoleName.SUPER_ADMIN.value,
             )
         ).one_or_none()
         if row is None:
@@ -3461,7 +4135,7 @@ class PlatformService:
             .join(Role, Role.role_id == HospitalMembership.role_id)
             .where(
                 HospitalMembership.membership_id == membership_id,
-                Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                Role.role_name != RoleName.SUPER_ADMIN.value,
             )
         ).one_or_none()
         if row is None:
@@ -3594,7 +4268,7 @@ class PlatformService:
             .join(Role, Role.role_id == HospitalMembership.role_id)
             .where(
                 HospitalMembership.membership_id == membership_id,
-                Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                Role.role_name != RoleName.SUPER_ADMIN.value,
             )
         ).one_or_none()
         if row is None:

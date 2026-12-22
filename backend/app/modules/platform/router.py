@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.dependencies import get_correlation_id
 from app.database.session import get_db_session
-from app.integrations.email import EntraB2BInvitationProvider, MicrosoftGraphInvitationProvider
+from app.integrations.email import (
+    EntraB2BInvitationProvider,
+    EntraDirectoryUserProvider,
+    MicrosoftGraphDirectoryProvider,
+    MicrosoftGraphInvitationProvider,
+)
 from app.modules.identity.dependencies import require_super_admin_mfa
 from app.modules.identity.schemas import AuthenticatedPrincipal
 from app.modules.platform.clinical_router import router as clinical_router
@@ -19,6 +24,7 @@ from app.modules.platform.schemas import (
     NameChangeDecisionRequest,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
+    PlatformEntraUserStatusResponse,
     PlatformHospitalAdminInviteRequest,
     PlatformHospitalAdminInviteResponse,
     PlatformHospitalAdminListResponse,
@@ -26,12 +32,16 @@ from app.modules.platform.schemas import (
     PlatformHospitalCreateRequest,
     PlatformHospitalDetailResponse,
     PlatformHospitalListResponse,
+    PlatformHospitalStatusActionRequest,
     PlatformHospitalSummary,
     PlatformHospitalUpdateRequest,
     PlatformLinkAdminIdentityRequest,
     PlatformNameChangeRequestItem,
     PlatformNameChangeRequestListResponse,
     PlatformNotificationsResponse,
+    PlatformPendingAccountDeleteResponse,
+    PlatformPendingInvitationDeleteRequest,
+    PlatformPendingInvitationDeleteResponse,
     PlatformReportsResponse,
     PlatformRolesResponse,
     PlatformSettingsResponse,
@@ -59,13 +69,24 @@ def get_invitation_provider() -> EntraB2BInvitationProvider:
     return MicrosoftGraphInvitationProvider(get_settings())
 
 
+def get_directory_provider() -> EntraDirectoryUserProvider:
+    return MicrosoftGraphDirectoryProvider(get_settings())
+
+
 def get_platform_service(
     session: Annotated[Session, Depends(get_db_session)],
     invitation_provider: Annotated[
         EntraB2BInvitationProvider, Depends(get_invitation_provider)
     ],
+    directory_provider: Annotated[
+        EntraDirectoryUserProvider, Depends(get_directory_provider)
+    ],
 ) -> PlatformService:
-    return PlatformService(PlatformRepository(session), invitation_provider=invitation_provider)
+    return PlatformService(
+        PlatformRepository(session),
+        invitation_provider=invitation_provider,
+        directory_provider=directory_provider,
+    )
 
 
 @router.get("/dashboard", response_model=PlatformDashboardResponse)
@@ -143,8 +164,15 @@ def activate_platform_hospital(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformHospitalStatusActionRequest | None, Body()] = None,
 ) -> PlatformHospitalSummary:
-    return service.set_hospital_status(principal, hospital_id, "Active", correlation_id)
+    return service.set_hospital_status(
+        principal,
+        hospital_id,
+        "Active",
+        correlation_id,
+        reason=payload.reason if payload else None,
+    )
 
 
 @router.post("/hospitals/{hospital_id}/reactivate", response_model=PlatformHospitalSummary)
@@ -153,9 +181,15 @@ def reactivate_platform_hospital(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformHospitalStatusActionRequest | None, Body()] = None,
 ) -> PlatformHospitalSummary:
     return service.set_hospital_status(
-        principal, hospital_id, "Active", correlation_id, is_reactivation=True
+        principal,
+        hospital_id,
+        "Active",
+        correlation_id,
+        is_reactivation=True,
+        reason=payload.reason if payload else None,
     )
 
 
@@ -165,8 +199,15 @@ def deactivate_platform_hospital(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformHospitalStatusActionRequest | None, Body()] = None,
 ) -> PlatformHospitalSummary:
-    return service.set_hospital_status(principal, hospital_id, "Inactive", correlation_id)
+    return service.set_hospital_status(
+        principal,
+        hospital_id,
+        "Inactive",
+        correlation_id,
+        reason=payload.reason if payload else None,
+    )
 
 
 @router.post("/hospitals/{hospital_id}/suspend", response_model=PlatformHospitalSummary)
@@ -175,8 +216,15 @@ def suspend_platform_hospital(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    payload: Annotated[PlatformHospitalStatusActionRequest | None, Body()] = None,
 ) -> PlatformHospitalSummary:
-    return service.set_hospital_status(principal, hospital_id, "Suspended", correlation_id)
+    return service.set_hospital_status(
+        principal,
+        hospital_id,
+        "Suspended",
+        correlation_id,
+        reason=payload.reason if payload else None,
+    )
 
 
 @router.delete("/hospitals/{hospital_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -185,8 +233,9 @@ def delete_platform_hospital(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
     service: Annotated[PlatformService, Depends(get_platform_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
+    reason: Annotated[str | None, Query(max_length=250)] = None,
 ) -> Response:
-    service.delete_hospital(principal, hospital_id, correlation_id)
+    service.delete_hospital(principal, hospital_id, correlation_id, reason=reason)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -227,6 +276,29 @@ def get_platform_user_detail(
     service: Annotated[PlatformService, Depends(get_platform_service)],
 ) -> PlatformUserDetailResponse:
     return service.get_user_detail(principal, user_id)
+
+
+@router.get("/users/{user_id}/entra-status", response_model=PlatformEntraUserStatusResponse)
+def get_platform_user_entra_status(
+    user_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformEntraUserStatusResponse:
+    return service.get_user_entra_status(principal, user_id)
+
+
+@router.delete(
+    "/users/{user_id}/pending-account",
+    response_model=PlatformPendingAccountDeleteResponse,
+)
+def delete_pending_platform_user_account(
+    user_id: int,
+    payload: PlatformPendingInvitationDeleteRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformPendingAccountDeleteResponse:
+    return service.delete_pending_user_account(principal, user_id, payload, correlation_id)
 
 
 @router.post("/users/{user_id}/activate", response_model=PlatformUserSummary)
@@ -459,6 +531,22 @@ def create_new_platform_hospital_admin_invitation(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> PlatformHospitalAdminInviteResponse:
     return service.create_new_hospital_admin_invitation(principal, membership_id, correlation_id)
+
+
+@router.delete(
+    "/hospital-admins/memberships/{membership_id}/pending-invitation",
+    response_model=PlatformPendingInvitationDeleteResponse,
+)
+def delete_pending_platform_hospital_admin_invitation(
+    membership_id: int,
+    payload: PlatformPendingInvitationDeleteRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformPendingInvitationDeleteResponse:
+    return service.delete_pending_hospital_admin_invitation(
+        principal, membership_id, payload, correlation_id
+    )
 
 
 @router.post(

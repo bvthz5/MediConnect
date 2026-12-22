@@ -174,6 +174,7 @@ class PlatformHospitalDependencySummary(BaseModel):
     memberships: int = 0
     patients: int = 0
     appointments: int = 0
+    pending_invitations: int = 0
     audit_events: int = 0
     reason: str | None = None
 
@@ -331,10 +332,14 @@ class PlatformUserSummary(BaseModel):
     is_active: bool
     roles: list[str]
     hospital_count: int = 0
+    primary_membership_id: int | None = None
+    primary_membership_role: str | None = None
     has_doctor_profile: bool = False
     has_patient_profile: bool = False
     last_activity_at: datetime | None = None
     created_at: datetime
+    entra_cleanup_status: str | None = None
+    entra_cleanup_detail: str | None = None
 
 
 class PlatformUserDetailResponse(PlatformUserSummary):
@@ -377,6 +382,7 @@ class PlatformUserDeprovisionRequest(BaseModel):
         description="Must be explicitly true to confirm controlled soft-deprovisioning."
     )
     reason: str = Field(min_length=3, max_length=250)
+    delete_from_entra: bool = False
 
     @field_validator("confirm")
     @classmethod
@@ -389,6 +395,78 @@ class PlatformUserDeprovisionRequest(BaseModel):
     @classmethod
     def normalize_reason(cls, value: str) -> str:
         return _clean_text(value, "Deprovisioning reason")
+
+
+class PlatformPendingInvitationDeleteRequest(BaseModel):
+    """Permanent removal of a never-redeemed pending invitation and membership."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = Field(
+        description="Must be explicitly true to confirm deleting the pending invitation."
+    )
+    reason: str = Field(min_length=3, max_length=250)
+    delete_from_entra: bool = False
+
+    @field_validator("confirm")
+    @classmethod
+    def require_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Explicit confirmation (confirm=true) is required.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        return _clean_text(value, "Deletion reason")
+
+
+class PlatformPendingInvitationDeleteResponse(BaseModel):
+    deleted: bool
+    membership_id: int
+    hospital_id: int
+    user_id: int
+    user_deleted: bool
+    invitations_deleted: int
+    entra_cleanup_status: str
+    entra_cleanup_detail: str | None = None
+    entra_http_status: int | None = None
+
+
+class PlatformPendingAccountDeleteResponse(BaseModel):
+    deleted: bool
+    user_id: int
+    user_deleted: bool
+    doctor_deleted: bool
+    invitations_deleted: int
+    memberships_deleted: int
+    entra_cleanup_status: str
+    entra_cleanup_detail: str | None = None
+    entra_http_status: int | None = None
+
+
+class PlatformEntraUserStatusResponse(BaseModel):
+    user_id: int
+    entra_oid_masked: str | None = None
+    status: str
+    account_enabled: bool | None = None
+    http_status: int | None = None
+    required_permission: str | None = None
+    detail: str | None = None
+
+
+class PlatformHospitalStatusActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=250)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.strip().split())
+        return cleaned or None
 
 
 class PlatformUserRestoreRequest(BaseModel):

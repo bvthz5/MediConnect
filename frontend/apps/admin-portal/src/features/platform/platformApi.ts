@@ -3,6 +3,7 @@ import type {
   AuditLogListResponse,
   PlatformAssignHospitalAdminRequest,
   PlatformDashboardResponse,
+  PlatformEntraUserStatusResponse,
   PlatformDepartmentCreateRequest,
   PlatformDepartmentDetailResponse,
   PlatformDepartmentItem,
@@ -22,12 +23,16 @@ import type {
   PlatformHospitalCreateRequest,
   PlatformHospitalDetailResponse,
   PlatformHospitalListResponse,
+  PlatformHospitalStatusActionRequest,
   PlatformHospitalSpecializationAdoptionItem,
   PlatformHospitalSpecializationAdoptionResponse,
   PlatformHospitalSummary,
   PlatformHospitalUpdateRequest,
   PlatformLinkAdminIdentityRequest,
   PlatformNotificationsResponse,
+  PlatformPendingAccountDeleteResponse,
+  PlatformPendingInvitationDeleteRequest,
+  PlatformPendingInvitationDeleteResponse,
   PlatformReportsResponse,
   PlatformRolesResponse,
   PlatformSettingsResponse,
@@ -137,24 +142,29 @@ export function updatePlatformHospital(
 export function setPlatformHospitalActive(
   hospitalId: number,
   active: boolean,
+  payload?: PlatformHospitalStatusActionRequest,
 ): Promise<PlatformHospitalSummary> {
   return active
-    ? adminApiClient.activatePlatformHospital(hospitalId)
-    : adminApiClient.deactivatePlatformHospital(hospitalId);
+    ? adminApiClient.activatePlatformHospital(hospitalId, payload)
+    : adminApiClient.deactivatePlatformHospital(hospitalId, payload);
 }
 
 export function reactivatePlatformHospital(
   hospitalId: number,
+  payload?: PlatformHospitalStatusActionRequest,
 ): Promise<PlatformHospitalSummary> {
-  return adminApiClient.reactivatePlatformHospital(hospitalId);
+  return adminApiClient.reactivatePlatformHospital(hospitalId, payload);
 }
 
-export function suspendPlatformHospital(hospitalId: number): Promise<PlatformHospitalSummary> {
-  return adminApiClient.suspendPlatformHospital(hospitalId);
+export function suspendPlatformHospital(
+  hospitalId: number,
+  payload?: PlatformHospitalStatusActionRequest,
+): Promise<PlatformHospitalSummary> {
+  return adminApiClient.suspendPlatformHospital(hospitalId, payload);
 }
 
-export function deletePlatformHospital(hospitalId: number): Promise<void> {
-  return adminApiClient.deletePlatformHospital(hospitalId);
+export function deletePlatformHospital(hospitalId: number, reason?: string): Promise<void> {
+  return adminApiClient.deletePlatformHospital(hospitalId, reason);
 }
 
 export function fetchPlatformUsers(
@@ -188,6 +198,12 @@ export function suspendPlatformUser(
   payload?: PlatformUserActionReasonRequest,
 ): Promise<PlatformUserSummary> {
   return adminApiClient.suspendPlatformUser(userId, payload);
+}
+
+export function fetchPlatformUserEntraStatus(
+  userId: number,
+): Promise<PlatformEntraUserStatusResponse> {
+  return adminApiClient.getPlatformUserEntraStatus(userId);
 }
 
 export function deprovisionPlatformUser(
@@ -283,6 +299,20 @@ export function revokePlatformHospitalAdmin(
   membershipId: number,
 ): Promise<PlatformHospitalAdminMembershipItem> {
   return adminApiClient.revokePlatformHospitalAdminMembership(membershipId);
+}
+
+export function deletePendingPlatformHospitalAdminInvitation(
+  membershipId: number,
+  payload: PlatformPendingInvitationDeleteRequest,
+): Promise<PlatformPendingInvitationDeleteResponse> {
+  return adminApiClient.deletePendingPlatformHospitalAdminInvitation(membershipId, payload);
+}
+
+export function deletePendingPlatformUserAccount(
+  userId: number,
+  payload: PlatformPendingInvitationDeleteRequest,
+): Promise<PlatformPendingAccountDeleteResponse> {
+  return adminApiClient.deletePendingPlatformUserAccount(userId, payload);
 }
 
 export function fetchPlatformSpecializations(

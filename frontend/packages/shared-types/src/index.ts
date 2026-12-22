@@ -495,6 +495,7 @@ export interface PlatformHospitalDependencySummary {
   memberships: number;
   patients: number;
   appointments: number;
+  pending_invitations?: number;
   audit_events: number;
   reason: string | null;
 }
@@ -558,10 +559,14 @@ export interface PlatformUserSummary {
   is_active: boolean;
   roles: string[];
   hospital_count?: number;
+  primary_membership_id?: number | null;
+  primary_membership_role?: string | null;
   has_doctor_profile?: boolean;
   has_patient_profile?: boolean;
   last_activity_at?: string | null;
   created_at: string;
+  entra_cleanup_status?: string | null;
+  entra_cleanup_detail?: string | null;
 }
 
 export interface PlatformUserDetailResponse extends PlatformUserSummary {
@@ -588,6 +593,51 @@ export interface PlatformUserActionReasonRequest {
 export interface PlatformUserDeprovisionRequest {
   confirm: boolean;
   reason: string;
+  delete_from_entra?: boolean;
+}
+
+export interface PlatformPendingInvitationDeleteRequest {
+  confirm: boolean;
+  reason: string;
+  delete_from_entra?: boolean;
+}
+
+export interface PlatformPendingInvitationDeleteResponse {
+  deleted: boolean;
+  membership_id: number;
+  hospital_id: number;
+  user_id: number;
+  user_deleted: boolean;
+  invitations_deleted: number;
+  entra_cleanup_status: string;
+  entra_cleanup_detail?: string | null;
+  entra_http_status?: number | null;
+}
+
+export interface PlatformPendingAccountDeleteResponse {
+  deleted: boolean;
+  user_id: number;
+  user_deleted: boolean;
+  doctor_deleted: boolean;
+  invitations_deleted: number;
+  memberships_deleted: number;
+  entra_cleanup_status: string;
+  entra_cleanup_detail?: string | null;
+  entra_http_status?: number | null;
+}
+
+export interface PlatformEntraUserStatusResponse {
+  user_id: number;
+  entra_oid_masked?: string | null;
+  status: string;
+  account_enabled?: boolean | null;
+  http_status?: number | null;
+  required_permission?: string | null;
+  detail?: string | null;
+}
+
+export interface PlatformHospitalStatusActionRequest {
+  reason?: string | null;
 }
 
 export interface PlatformUserRestoreRequest {

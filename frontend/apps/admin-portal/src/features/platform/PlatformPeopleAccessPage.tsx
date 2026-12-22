@@ -29,11 +29,14 @@ import {
 import { useToast } from "./components/ToastProvider";
 import {
   createNewPlatformHospitalAdminInvitation,
+  deletePendingPlatformHospitalAdminInvitation,
+  deletePendingPlatformUserAccount,
   deprovisionPlatformUser,
   extractPlatformError,
   fetchPlatformHospitalAdmins,
   fetchPlatformHospitals,
   fetchPlatformUserDetail,
+  fetchPlatformUserEntraStatus,
   fetchPlatformUsers,
   invitePlatformHospitalAdmin,
   platformKeys,
@@ -295,6 +298,12 @@ export function PlatformPeopleAccessPage() {
     membership: PlatformHospitalAdminMembershipItem;
     action: "activate" | "deactivate" | "revoke";
   } | null>(null);
+  const [deletePendingTarget, setDeletePendingTarget] =
+    useState<PlatformHospitalAdminMembershipItem | null>(null);
+  const [deleteOrphanTarget, setDeleteOrphanTarget] = useState<PlatformUserSummary | null>(null);
+  const [deletePendingReason, setDeletePendingReason] = useState("");
+  const [deletePendingEntra, setDeletePendingEntra] = useState(false);
+  const [deprovisionEntra, setDeprovisionEntra] = useState(false);
 
   const switchTab = (next: PeopleTab) => {
     setActiveTab(next);
@@ -372,27 +381,41 @@ export function PlatformPeopleAccessPage() {
       queryClient.invalidateQueries({ queryKey: platformKeys.roles }),
       queryClient.invalidateQueries({ queryKey: platformKeys.notifications }),
       ...(targetUserId
-        ? [queryClient.invalidateQueries({ queryKey: platformKeys.userDetail(targetUserId) })]
+        ? [
+            queryClient.invalidateQueries({ queryKey: platformKeys.userDetail(targetUserId) }),
+            queryClient.invalidateQueries({
+              queryKey: ["platform", "user-entra-status", targetUserId],
+            }),
+          ]
         : []),
     ]);
   };
 
   // Mutations
+  const entraStatusQuery = useQuery({
+    queryKey: ["platform", "user-entra-status", selectedUserId],
+    queryFn: () => fetchPlatformUserEntraStatus(selectedUserId!),
+    enabled: false,
+  });
+
   const userLifecycleMutation = useMutation({
     mutationFn: ({
       userId,
       action,
       reason,
+      deleteFromEntra,
     }: {
       userId: number;
       action: UserLifecycleAction;
       reason?: string;
+      deleteFromEntra?: boolean;
     }) => {
       if (action === "suspend") return suspendPlatformUser(userId, { reason });
       if (action === "deprovision") {
         return deprovisionPlatformUser(userId, {
           confirm: true,
           reason: reason ?? "Administrative deprovisioning",
+          delete_from_entra: Boolean(deleteFromEntra),
         });
       }
       return reactivatePlatformUser(userId, { reason });
@@ -400,10 +423,12 @@ export function PlatformPeopleAccessPage() {
     onSuccess: async (updated) => {
       await invalidatePeople(updated.user_id);
       setUserConfirm(null);
+      setDeprovisionEntra(false);
+      const entraNote = updated.entra_cleanup_detail ? ` ${updated.entra_cleanup_detail}` : "";
       pushToast({
-        tone: "success",
+        tone: updated.entra_cleanup_status === "failed" ? "warning" : "success",
         title: "Account status updated",
-        description: `${updated.display_name} is now ${updated.account_status}.`,
+        description: `${updated.display_name} is now ${updated.account_status}.${entraNote}`,
       });
     },
     onError: (err) => {
@@ -411,6 +436,74 @@ export function PlatformPeopleAccessPage() {
         tone: "error",
         title: "Account update failed",
         description: extractPlatformError(err, "Unable to update account status."),
+      });
+    },
+  });
+
+  const deletePendingMutation = useMutation({
+    mutationFn: (input: {
+      membershipId: number;
+      reason: string;
+      deleteFromEntra: boolean;
+    }) =>
+      deletePendingPlatformHospitalAdminInvitation(input.membershipId, {
+        confirm: true,
+        reason: input.reason,
+        delete_from_entra: input.deleteFromEntra,
+      }),
+    onSuccess: async (res) => {
+      if (selectedUserId === res.user_id && res.user_deleted) {
+        setSelectedUserId(null);
+      }
+      await invalidatePeople(res.user_deleted ? undefined : res.user_id);
+      setDeletePendingTarget(null);
+      setDeletePendingReason("");
+      setDeletePendingEntra(false);
+      const entraNote = res.entra_cleanup_detail ? ` ${res.entra_cleanup_detail}` : "";
+      pushToast({
+        tone: res.entra_cleanup_status === "failed" ? "warning" : "success",
+        title: "Pending invitation deleted",
+        description: `Removed ${res.invitations_deleted} pending invitation(s) and membership #${res.membership_id}.${entraNote}`,
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Delete pending invitation failed",
+        description: extractPlatformError(err, "Unable to delete pending invitation."),
+      });
+    },
+  });
+
+  const deleteOrphanMutation = useMutation({
+    mutationFn: (input: { userId: number; reason: string; deleteFromEntra: boolean }) =>
+      deletePendingPlatformUserAccount(input.userId, {
+        confirm: true,
+        reason: input.reason,
+        delete_from_entra: input.deleteFromEntra,
+      }),
+    onSuccess: async (res) => {
+      if (selectedUserId === res.user_id) {
+        setSelectedUserId(null);
+      }
+      queryClient.removeQueries({ queryKey: platformKeys.userDetail(res.user_id) });
+      await invalidatePeople();
+      await queryClient.invalidateQueries({ queryKey: platformKeys.hospitalsAll });
+      setDeleteOrphanTarget(null);
+      setDeletePendingReason("");
+      setDeletePendingEntra(false);
+      const entraNote = res.entra_cleanup_detail ? ` ${res.entra_cleanup_detail}` : "";
+      pushToast({
+        tone: res.entra_cleanup_status === "failed" ? "warning" : "success",
+        title: "Pending user deleted",
+        description: `Removed unused pending account #${res.user_id}.${entraNote}`,
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Delete pending user failed",
+        description: extractPlatformError(err, "Unable to delete pending user."),
       });
     },
   });
@@ -876,7 +969,59 @@ export function PlatformPeopleAccessPage() {
                               >
                                 Inspect
                               </button>
-                              {!isSelf && u.identity_linked && u.account_status === "Active" && (
+                              {!isSelf && !u.roles.includes("SuperAdmin") && !u.identity_linked && (
+                                <>
+                                  {u.primary_membership_id ? (
+                                    <button
+                                      type="button"
+                                      disabled={resendMutation.isPending}
+                                      onClick={() =>
+                                        resendMutation.mutate(u.primary_membership_id!)
+                                      }
+                                      className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45"
+                                    >
+                                      {resendMutation.isPending &&
+                                      resendMutation.variables === u.primary_membership_id
+                                        ? "Submitting..."
+                                        : "Resend"}
+                                    </button>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      deletePendingMutation.reset();
+                                      deleteOrphanMutation.reset();
+                                      setDeletePendingReason("");
+                                      setDeletePendingEntra(false);
+                                      if (u.primary_membership_id) {
+                                        setDeletePendingTarget({
+                                          membership_id: u.primary_membership_id,
+                                          hospital_id: 0,
+                                          hospital_code: "",
+                                          hospital_name: "",
+                                          user_id: u.user_id,
+                                          email: u.email,
+                                          display_name: u.display_name,
+                                          account_status: u.account_status,
+                                          invitation_status: "PendingInvitation",
+                                          identity_linked: false,
+                                          is_active: false,
+                                          created_at: u.created_at,
+                                        });
+                                      } else {
+                                        setDeleteOrphanTarget(u);
+                                      }
+                                    }}
+                                    className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                                  >
+                                    Delete User
+                                  </button>
+                                </>
+                              )}
+                              {!isSelf &&
+                                !u.roles.includes("SuperAdmin") &&
+                                u.identity_linked &&
+                                u.account_status === "Active" && (
                                 <>
                                   <button
                                     type="button"
@@ -897,18 +1042,30 @@ export function PlatformPeopleAccessPage() {
                                 </>
                               )}
                               {!isSelf &&
+                                !u.roles.includes("SuperAdmin") &&
                                 u.identity_linked &&
                                 (u.account_status === "Suspended" ||
                                   u.account_status === "Disabled") && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setUserConfirm({ user: u, action: "reactivate" })
-                                    }
-                                    className="rounded-md px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
-                                  >
-                                    Reactivate
-                                  </button>
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setUserConfirm({ user: u, action: "reactivate" })
+                                      }
+                                      className="rounded-md px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                                    >
+                                      Reactivate
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setUserConfirm({ user: u, action: "deprovision" })
+                                      }
+                                      className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                                    >
+                                      Deprovision
+                                    </button>
+                                  </>
                                 )}
                               {!isSelf &&
                                 u.identity_linked &&
@@ -1176,6 +1333,19 @@ export function PlatformPeopleAccessPage() {
                                   Create New Invitation
                                 </button>
                               )}
+                              {!m.identity_linked && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeletePendingReason("");
+                                    setDeletePendingEntra(false);
+                                    setDeletePendingTarget(m);
+                                  }}
+                                  className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                                >
+                                  Delete User
+                                </button>
+                              )}
                               {canManageMembership && (
                                 <button
                                   type="button"
@@ -1327,6 +1497,29 @@ export function PlatformPeopleAccessPage() {
                     {formatDateTime(detail.created_at)}
                   </dd>
                 </div>
+                <div className="col-span-2">
+                  <dt className="text-slate-500">Microsoft Entra Directory State</dt>
+                  <dd className="mt-1 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={entraStatusQuery.isFetching}
+                      onClick={() => void entraStatusQuery.refetch()}
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {entraStatusQuery.isFetching ? "Checking Entra..." : "Check Entra Status"}
+                    </button>
+                    {entraStatusQuery.data &&
+                      entraStatusQuery.data.user_id === detail.user_id && (
+                        <span className="text-[11px] font-medium text-slate-800">
+                          Status: <strong>{entraStatusQuery.data.status}</strong>
+                          {entraStatusQuery.data.required_permission
+                            ? ` (Requires ${entraStatusQuery.data.required_permission})`
+                            : ""}
+                          {entraStatusQuery.data.detail ? ` — ${entraStatusQuery.data.detail}` : ""}
+                        </span>
+                      )}
+                  </dd>
+                </div>
               </dl>
 
               {!detail.identity_linked && (
@@ -1336,6 +1529,26 @@ export function PlatformPeopleAccessPage() {
                   authenticates with verified MFA. Manual Object ID entry is disabled.
                 </p>
               )}
+
+              {!isSelfDetail &&
+                !detail.roles.includes("SuperAdmin") &&
+                !detail.identity_linked &&
+                detail.memberships.length === 0 && (
+                  <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-200/80 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deleteOrphanMutation.reset();
+                        setDeletePendingReason("");
+                        setDeletePendingEntra(false);
+                        setDeleteOrphanTarget(detail);
+                      }}
+                      className="rounded-md border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                    >
+                      Delete User
+                    </button>
+                  </div>
+                )}
 
               {!isSelfDetail && detail.identity_linked && (
                 <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-200/80 pt-3">
@@ -1532,6 +1745,19 @@ export function PlatformPeopleAccessPage() {
                               >
                                 <AdminIcon name="plus" className="h-3.5 w-3.5" />
                                 Create New Invitation
+                              </button>
+                            )}
+                            {!inv.identity_linked && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeletePendingReason("");
+                                  setDeletePendingEntra(false);
+                                  setDeletePendingTarget(inv);
+                                }}
+                                className="rounded-md border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                              >
+                                Delete Pending User
                               </button>
                             )}
                             {canManageMembership && (
@@ -1832,16 +2058,226 @@ export function PlatformPeopleAccessPage() {
           userConfirm?.action === "deprovision" || userConfirm?.action === "suspend"
         }
         pending={userLifecycleMutation.isPending}
-        onCancel={() => setUserConfirm(null)}
+        onCancel={() => {
+          setUserConfirm(null);
+          setDeprovisionEntra(false);
+        }}
         onConfirm={(reason) => {
           if (!userConfirm) return;
           userLifecycleMutation.mutate({
             userId: userConfirm.user.user_id,
             action: userConfirm.action,
             reason,
+            deleteFromEntra: userConfirm.action === "deprovision" ? deprovisionEntra : false,
           });
         }}
-      />
+      >
+        {userConfirm?.action === "deprovision" && (
+          <label
+            htmlFor="deprovision_entra_checkbox"
+            className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700"
+          >
+            <input
+              id="deprovision_entra_checkbox"
+              name="deprovision_entra"
+              type="checkbox"
+              checked={deprovisionEntra}
+              onChange={(e) => setDeprovisionEntra(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+            />
+            <span>
+              Also move the linked Microsoft Entra user to Entra recoverable deleted-users state
+              (requires User.ReadWrite.All; never auto-purges permanently).
+            </span>
+          </label>
+        )}
+      </ConfirmDialog>
+
+      {/* Delete Pending Never-Redeemed User & Invitation Modal */}
+      <FormModal
+        open={deletePendingTarget !== null}
+        title={`Delete Pending User — ${deletePendingTarget?.display_name ?? ""}`}
+        description="Permanently removes this never-redeemed pending user, hospital membership, and invitation from active lists while recording an audit tombstone. You can invite the same email again afterward."
+        onClose={() => {
+          deletePendingMutation.reset();
+          setDeletePendingTarget(null);
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!deletePendingTarget || deletePendingReason.trim().length < 3) return;
+            deletePendingMutation.mutate({
+              membershipId: deletePendingTarget.membership_id,
+              reason: deletePendingReason.trim(),
+              deleteFromEntra: deletePendingEntra,
+            });
+          }}
+          className="space-y-4"
+        >
+          <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs leading-relaxed text-rose-900">
+            <p className="font-semibold">What will happen:</p>
+            <ul className="mt-1 list-disc space-y-1 pl-4">
+              <li>The invitation for {deletePendingTarget?.email} will be cancelled and removed.</li>
+              <li>The pending hospital membership and unlinked pending account (if unused elsewhere) will be permanently deleted from active lists.</li>
+              <li>Audit history is preserved, and you can invite {deletePendingTarget?.email} again immediately.</li>
+            </ul>
+          </div>
+          <div>
+            <label
+              htmlFor="delete_pending_reason"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Audit Reason <span className="text-rose-600">*</span>
+            </label>
+            <input
+              id="delete_pending_reason"
+              name="delete_pending_reason"
+              type="text"
+              required
+              minLength={3}
+              maxLength={250}
+              value={deletePendingReason}
+              onChange={(e) => setDeletePendingReason(e.target.value)}
+              placeholder="e.g., Invited wrong email address or onboarding cancelled"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            />
+          </div>
+          <label
+            htmlFor="delete_pending_entra"
+            className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700"
+          >
+            <input
+              id="delete_pending_entra"
+              name="delete_pending_entra"
+              type="checkbox"
+              checked={deletePendingEntra}
+              onChange={(e) => setDeletePendingEntra(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+            />
+            <span>
+              Also move the Microsoft Entra guest object (if created) to Entra recoverable
+              deleted-users state (never auto-purges permanently; requires User.ReadWrite.All).
+            </span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                deletePendingMutation.reset();
+                setDeletePendingTarget(null);
+              }}
+              className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={deletePendingMutation.isPending || deletePendingReason.trim().length < 3}
+              className="rounded-md bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+            >
+              {deletePendingMutation.isPending ? "Deleting..." : "Delete Pending Invitation"}
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      {/* Delete Orphaned Pending Account Modal (0 memberships / 0 invitations) */}
+      <FormModal
+        open={deleteOrphanTarget !== null}
+        title={`Delete User — ${deleteOrphanTarget?.display_name ?? ""}`}
+        description="This account has not completed Entra verification and has no active hospital membership or invitation record. Deleting it will remove the unused pending MediConnect account. You can invite this email address again later."
+        errorMessage={
+          deleteOrphanMutation.isError
+            ? extractPlatformError(deleteOrphanMutation.error, "Unable to delete pending user.")
+            : null
+        }
+        onClose={() => {
+          deleteOrphanMutation.reset();
+          setDeleteOrphanTarget(null);
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!deleteOrphanTarget || deletePendingReason.trim().length < 3) return;
+            deleteOrphanMutation.mutate({
+              userId: deleteOrphanTarget.user_id,
+              reason: deletePendingReason.trim(),
+              deleteFromEntra: deletePendingEntra,
+            });
+          }}
+          className="space-y-4"
+        >
+          <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs leading-relaxed text-rose-900">
+            <p className="font-semibold">Account summary:</p>
+            <ul className="mt-1 list-disc space-y-1 pl-4">
+              <li>Email: {deleteOrphanTarget?.email}</li>
+              <li>Status: {deleteOrphanTarget?.account_status} (no verified Entra linkage)</li>
+              <li>
+                An audit tombstone is preserved, and you can invite {deleteOrphanTarget?.email}{" "}
+                again later.
+              </li>
+            </ul>
+          </div>
+          <div>
+            <label
+              htmlFor="delete_orphan_reason"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Audit Reason <span className="text-rose-600">*</span>
+            </label>
+            <input
+              id="delete_orphan_reason"
+              name="delete_orphan_reason"
+              type="text"
+              required
+              minLength={3}
+              maxLength={250}
+              value={deletePendingReason}
+              onChange={(e) => setDeletePendingReason(e.target.value)}
+              placeholder="e.g., Remove orphaned pending doctor account"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            />
+          </div>
+          <label
+            htmlFor="delete_orphan_entra"
+            className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700"
+          >
+            <input
+              id="delete_orphan_entra"
+              name="delete_orphan_entra"
+              type="checkbox"
+              checked={deletePendingEntra}
+              onChange={(e) => setDeletePendingEntra(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+            />
+            <span>
+              Also move any matching Microsoft Entra guest object (if recorded) to Entra
+              recoverable deleted-users state (never auto-purges permanently).
+            </span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                deleteOrphanMutation.reset();
+                setDeleteOrphanTarget(null);
+              }}
+              className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={deleteOrphanMutation.isPending || deletePendingReason.trim().length < 3}
+              className="rounded-md bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+            >
+              {deleteOrphanMutation.isPending ? "Deleting..." : "Delete User"}
+            </button>
+          </div>
+        </form>
+      </FormModal>
 
       {/* Restore Deprovisioned Account Modal (Explicit Membership Selection) */}
       <FormModal

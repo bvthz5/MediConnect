@@ -21,7 +21,9 @@ import { useToast } from "./components/ToastProvider";
 import { PlatformNameChangeRequestsPanel } from "./components/PlatformNameChangeRequestsPanel";
 import {
   createPlatformHospital,
+  deletePlatformHospital,
   extractPlatformError,
+  fetchPlatformHospitalDetail,
   fetchPlatformHospitals,
   platformKeys,
   reactivatePlatformHospital,
@@ -54,6 +56,8 @@ export function PlatformHospitalsPage() {
     hospital: PlatformHospitalSummary;
     action: LifecycleAction;
   } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PlatformHospitalSummary | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
 
   useEffect(() => {
     if (searchParams.get("action") === "create") {
@@ -133,10 +137,19 @@ export function PlatformHospitalsPage() {
   });
 
   const lifecycleMutation = useMutation({
-    mutationFn: ({ hospitalId, action }: { hospitalId: number; action: LifecycleAction }) => {
-      if (action === "suspend") return suspendPlatformHospital(hospitalId);
-      if (action === "reactivate") return reactivatePlatformHospital(hospitalId);
-      return setPlatformHospitalActive(hospitalId, action === "activate");
+    mutationFn: ({
+      hospitalId,
+      action,
+      reason,
+    }: {
+      hospitalId: number;
+      action: LifecycleAction;
+      reason?: string;
+    }) => {
+      const payload = reason ? { reason } : undefined;
+      if (action === "suspend") return suspendPlatformHospital(hospitalId, payload);
+      if (action === "reactivate") return reactivatePlatformHospital(hospitalId, payload);
+      return setPlatformHospitalActive(hospitalId, action === "activate", payload);
     },
     onSuccess: async (updated) => {
       await invalidateAll();
@@ -155,6 +168,35 @@ export function PlatformHospitalsPage() {
         tone: "error",
         title: "Lifecycle change failed",
         description: extractPlatformError(err, "Unable to update hospital status."),
+      });
+    },
+  });
+
+  const deleteDetailQuery = useQuery({
+    queryKey: platformKeys.hospitalDetail(deleteTarget?.hospital_id ?? 0),
+    queryFn: () => fetchPlatformHospitalDetail(deleteTarget!.hospital_id),
+    enabled: deleteTarget !== null,
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (input: { hospitalId: number; reason: string }) =>
+      deletePlatformHospital(input.hospitalId, input.reason),
+    onSuccess: async (_data, vars) => {
+      const deletedName = deleteTarget?.hospital_name ?? `Hospital #${vars.hospitalId}`;
+      setDeleteTarget(null);
+      setDeleteReason("");
+      await invalidateAll();
+      pushToast({
+        tone: "success",
+        title: "Hospital deleted",
+        description: `Permanently removed unused hospital "${deletedName}".`,
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Hospital deletion blocked",
+        description: extractPlatformError(err, "Unable to delete hospital."),
       });
     },
   });
@@ -202,18 +244,20 @@ export function PlatformHospitalsPage() {
           title: `Suspend ${hName}`,
           description: `Suspend hospital tenant "${hName}" (${item.hospital.hospital_code})?`,
           consequence:
-            "Hospital operations are paused and HospitalAdmin access to this tenant is restricted until reactivated. Historical clinical and audit data remain intact.",
+            `Active Admins: ${item.hospital.active_admin_count ?? 0} · Doctors: ${item.hospital.doctor_count ?? 0} · Departments: ${item.hospital.department_count ?? 0}. Hospital operations are paused and HospitalAdmin access to this tenant is restricted until reactivated. Historical clinical and audit data remain intact.`,
           confirmLabel: "Suspend Hospital",
           tone: "danger" as const,
+          requireReason: true,
         };
       case "deactivate":
         return {
           title: `Deactivate ${hName}`,
           description: `Mark hospital "${hName}" as Inactive?`,
           consequence:
-            "The hospital is moved out of active service without deleting dependent records. You can reactivate it at any time.",
+            `Active Admins: ${item.hospital.active_admin_count ?? 0} · Doctors: ${item.hospital.doctor_count ?? 0} · Departments: ${item.hospital.department_count ?? 0}. The hospital is moved out of active service without deleting dependent records. You can reactivate it at any time.`,
           confirmLabel: "Deactivate Hospital",
           tone: "warning" as const,
+          requireReason: true,
         };
       case "reactivate":
         return {
@@ -223,6 +267,7 @@ export function PlatformHospitalsPage() {
             "Hospital tenant status returns to Active and authorized HospitalAdmins regain operational access.",
           confirmLabel: "Reactivate Hospital",
           tone: "primary" as const,
+          requireReason: false,
         };
       default:
         return {
@@ -232,6 +277,7 @@ export function PlatformHospitalsPage() {
             "The hospital transitions to Active status and becomes available for clinical directory and admin operations.",
           confirmLabel: "Activate Hospital",
           tone: "primary" as const,
+          requireReason: false,
         };
     }
   };
@@ -472,6 +518,17 @@ export function PlatformHospitalsPage() {
                               {isSuspendedOrInactive ? "Reactivate" : "Activate"}
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteMutation.reset();
+                              setDeleteReason("");
+                              setDeleteTarget(h);
+                            }}
+                            className="rounded-md px-2 py-1 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50"
+                          >
+                            Delete
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -620,6 +677,9 @@ export function PlatformHospitalsPage() {
         consequence={confirmCopy?.consequence}
         confirmLabel={confirmCopy?.confirmLabel}
         tone={confirmCopy?.tone ?? "primary"}
+        requireReason={Boolean(confirmCopy?.requireReason)}
+        reasonLabel={confirmCopy?.requireReason ? "Audit Reason (required)" : undefined}
+        reasonPlaceholder="e.g., Scheduled maintenance or compliance hold"
         pending={lifecycleMutation.isPending}
         errorMessage={
           lifecycleMutation.isError
@@ -630,14 +690,183 @@ export function PlatformHospitalsPage() {
           lifecycleMutation.reset();
           setPendingAction(null);
         }}
-        onConfirm={() => {
+        onConfirm={(reason) => {
           if (!pendingAction) return;
           lifecycleMutation.mutate({
             hospitalId: pendingAction.hospital.hospital_id,
             action: pendingAction.action,
+            reason,
           });
         }}
       />
+
+      <FormModal
+        open={deleteTarget !== null}
+        title={`Delete Hospital — ${deleteTarget?.hospital_name ?? ""}`}
+        description="Permanent deletion is permitted only for unused hospitals with zero operational or audit records."
+        errorMessage={
+          deleteMutation.isError
+            ? extractPlatformError(deleteMutation.error, "Hospital deletion failed.")
+            : null
+        }
+        onClose={() => {
+          deleteMutation.reset();
+          setDeleteTarget(null);
+        }}
+      >
+        {deleteTarget && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!deleteDetailQuery.data?.dependencies?.can_delete || deleteReason.trim().length < 3) {
+                return;
+              }
+              deleteMutation.mutate({
+                hospitalId: deleteTarget.hospital_id,
+                reason: deleteReason.trim(),
+              });
+            }}
+            className="space-y-4"
+          >
+            <dl className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+              <div>
+                <dt className="text-slate-500">Hospital</dt>
+                <dd className="font-semibold text-slate-900">
+                  {deleteTarget.hospital_name} (#{deleteTarget.hospital_id})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Code &amp; Status</dt>
+                <dd className="font-semibold text-slate-900">
+                  {deleteTarget.hospital_code} · {deleteTarget.hospital_status}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Active Admins</dt>
+                <dd className="tabular-nums font-medium text-slate-800">
+                  {deleteDetailQuery.data
+                    ? deleteDetailQuery.data.active_admin_count
+                    : (deleteTarget.active_admin_count ?? 0)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Doctors</dt>
+                <dd className="tabular-nums font-medium text-slate-800">
+                  {deleteDetailQuery.data?.dependencies?.doctors ?? (deleteTarget.doctor_count ?? 0)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Departments</dt>
+                <dd className="tabular-nums font-medium text-slate-800">
+                  {deleteDetailQuery.data?.dependencies?.departments ??
+                    (deleteTarget.department_count ?? 0)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Patients</dt>
+                <dd className="tabular-nums font-medium text-slate-800">
+                  {deleteDetailQuery.isPending
+                    ? "Checking..."
+                    : (deleteDetailQuery.data?.dependencies?.patients ?? 0)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Appointments</dt>
+                <dd className="tabular-nums font-medium text-slate-800">
+                  {deleteDetailQuery.isPending
+                    ? "Checking..."
+                    : (deleteDetailQuery.data?.dependencies?.appointments ?? 0)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Pending Invitations</dt>
+                <dd className="tabular-nums font-medium text-slate-800">
+                  {deleteDetailQuery.isPending
+                    ? "Checking..."
+                    : (deleteDetailQuery.data?.dependencies?.pending_invitations ?? 0)}
+                </dd>
+              </div>
+            </dl>
+
+            {deleteDetailQuery.isPending ? (
+              <p className="text-xs text-slate-500">Checking hospital dependencies...</p>
+            ) : deleteDetailQuery.data && !deleteDetailQuery.data.dependencies?.can_delete ? (
+              <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
+                <p className="font-semibold">Hard deletion disabled</p>
+                <p className="mt-1">
+                  {deleteDetailQuery.data.dependencies?.reason ||
+                    "Hospital has existing operational or audit records."}
+                </p>
+                <p className="mt-1 text-amber-800">
+                  Use <strong>Deactivate</strong> or <strong>Suspend</strong> to preserve patient,
+                  clinical, and audit records safely.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="delete_hospital_reason"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Deletion Reason <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="delete_hospital_reason"
+                  name="delete_hospital_reason"
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={240}
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  placeholder="e.g., Duplicate unused test tenant"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  deleteMutation.reset();
+                  setDeleteTarget(null);
+                }}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              {deleteDetailQuery.data &&
+                !deleteDetailQuery.data.dependencies?.can_delete &&
+                deleteTarget.hospital_status === "Active" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = deleteTarget;
+                      setDeleteTarget(null);
+                      setPendingAction({ hospital: target, action: "deactivate" });
+                    }}
+                    className="rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                  >
+                    Deactivate Instead
+                  </button>
+                )}
+              <button
+                type="submit"
+                disabled={
+                  deleteMutation.isPending ||
+                  deleteDetailQuery.isPending ||
+                  !deleteDetailQuery.data?.dependencies?.can_delete ||
+                  deleteReason.trim().length < 3
+                }
+                className="rounded-md bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+              >
+                {deleteMutation.isPending ? "Deleting..." : "Confirm Delete Hospital"}
+              </button>
+            </div>
+          </form>
+        )}
+      </FormModal>
 
       <PlatformNameChangeRequestsPanel />
     </div>

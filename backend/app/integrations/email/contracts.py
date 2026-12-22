@@ -101,3 +101,64 @@ class TransactionalEmailProvider(Protocol):
     def send_email(self, message: TransactionalEmailMessage) -> TransactionalEmailReceipt:
         """Submit a transactional email to the configured provider."""
         ...
+
+
+EntraDirectoryUserStatus = Literal[
+    "active",
+    "disabled",
+    "deleted_recoverable",
+    "not_found",
+    "not_linked",
+    "not_configured",
+    "permission_denied",
+    "failed",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class EntraDirectoryUserResult:
+    """Live Microsoft Entra ID directory state for a single immutable Object ID."""
+
+    status: EntraDirectoryUserStatus
+    http_status: int | None = None
+    entra_oid: str | None = None
+    account_enabled: bool | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
+    required_permission: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EntraDirectoryDeletionResult:
+    """Result of moving a Microsoft Entra user to the recoverable deleted-users state."""
+
+    outcome: Literal[
+        "deleted_in_entra",
+        "already_deleted",
+        "not_found",
+        "not_linked",
+        "not_configured",
+        "permission_denied",
+        "failed",
+    ]
+    http_status: int | None = None
+    entra_oid: str | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
+    required_permission: str | None = None
+
+
+class EntraDirectoryUserProvider(Protocol):
+    """Abstraction for inspecting and soft-deleting Entra users by immutable Object ID."""
+
+    def get_user_status(self, entra_oid: str) -> EntraDirectoryUserResult:
+        """Fetch Entra user state by immutable Object ID (never by email alone)."""
+        ...
+
+    def delete_user(self, entra_oid: str) -> EntraDirectoryDeletionResult:
+        """Move Entra user to recoverable deleted-users state by immutable Object ID."""
+        ...
+
+    def restore_deleted_user(self, entra_oid: str) -> EntraDirectoryDeletionResult:
+        """Restore a soft-deleted Entra user from /directory/deletedItems by Object ID."""
+        ...

@@ -3,6 +3,10 @@
 from app.integrations.email.acs_email import AzureCommunicationServicesEmailProvider
 from app.integrations.email.contracts import (
     EntraB2BInvitationProvider,
+    EntraDirectoryDeletionResult,
+    EntraDirectoryUserProvider,
+    EntraDirectoryUserResult,
+    EntraDirectoryUserStatus,
     GraphInvitationOutcome,
     GraphInvitationRequest,
     GraphInvitationResult,
@@ -12,7 +16,10 @@ from app.integrations.email.contracts import (
     TransactionalEmailType,
 )
 from app.integrations.email.graph_mail import MicrosoftGraphMailProvider
-from app.integrations.email.microsoft_graph import MicrosoftGraphInvitationProvider
+from app.integrations.email.microsoft_graph import (
+    MicrosoftGraphDirectoryProvider,
+    MicrosoftGraphInvitationProvider,
+)
 from app.integrations.email.templates import (
     RenderedEmail,
     render_graph_b2b_custom_message,
@@ -23,9 +30,14 @@ from app.integrations.email.templates import (
 __all__ = [
     "AzureCommunicationServicesEmailProvider",
     "EntraB2BInvitationProvider",
+    "EntraDirectoryDeletionResult",
+    "EntraDirectoryUserProvider",
+    "EntraDirectoryUserResult",
+    "EntraDirectoryUserStatus",
     "GraphInvitationOutcome",
     "GraphInvitationRequest",
     "GraphInvitationResult",
+    "MicrosoftGraphDirectoryProvider",
     "MicrosoftGraphInvitationProvider",
     "MicrosoftGraphMailProvider",
     "RenderedEmail",
