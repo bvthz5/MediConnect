@@ -1,4 +1,5 @@
 import { BrandMark } from "../../components/BrandMark";
+import { MiniDoctorScene } from "./MiniDoctorScene";
 
 const FEATURE_HIGHLIGHTS = [
   {
@@ -34,10 +35,10 @@ function ClinicalCareVisual() {
   return (
     <div
       aria-hidden="true"
-      className="mc-illustration-enter relative w-full max-w-[460px] rounded-2xl border border-white/10 bg-white/[0.04] p-5 backdrop-blur-md shadow-[0_24px_60px_-24px_rgba(0,0,0,0.65)]"
+      className="mc-illustration-enter relative w-full max-w-[540px] rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-md shadow-[0_24px_60px_-24px_rgba(0,0,0,0.65)]"
     >
       {/* Top status bar */}
-      <div className="flex items-center justify-between border-b border-white/10 pb-3">
+      <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-[#0D9488]" />
           <span className="text-[11px] font-medium tracking-wide text-slate-300">
@@ -49,56 +50,16 @@ function ClinicalCareVisual() {
         </span>
       </div>
 
-      {/* Architectural telemetry & care-node SVG */}
-      <div className="mt-4 flex items-center gap-4">
-        <svg className="h-28 w-44 shrink-0" viewBox="0 0 180 112" fill="none">
-          <defs>
-            <linearGradient id="mc-doc-line" x1="0" y1="0" x2="180" y2="112" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#2563EB" stopOpacity="0.85" />
-              <stop offset="100%" stopColor="#0D9488" stopOpacity="0.9" />
-            </linearGradient>
-          </defs>
+      {/* Mini 3D Doctor Illustration + Telemetry */}
+      <div className="mt-3.5 flex items-center gap-3.5">
+        <MiniDoctorScene className="h-28 w-40 shrink-0" />
 
-          {/* Subtle grid backdrop */}
-          <rect x="4" y="6" width="172" height="100" rx="12" fill="#0B192B" stroke="rgba(148,163,184,0.16)" />
-
-          {/* Connecting care conduits */}
-          <path
-            d="M34 78 C64 78, 66 34, 92 34 C118 34, 120 56, 146 56"
-            stroke="rgba(148,163,184,0.22)"
-            strokeWidth="1.5"
-          />
-          <path
-            d="M34 78 C64 78, 66 34, 92 34 C118 34, 120 56, 146 56"
-            stroke="url(#mc-doc-line)"
-            strokeWidth="2"
-            strokeLinecap="round"
-            className="mc-conduit-trail"
-          />
-
-          {/* ECG / clinical pulse line */}
-          <path
-            d="M18 78 H42 L50 64 L58 88 L66 50 L74 78 H162"
-            stroke="#2DD4BF"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity="0.85"
-          />
-
-          {/* Active nodes */}
-          <circle cx="92" cy="34" r="10" fill="rgba(37,99,235,0.22)" className="mc-node-halo" />
-          <circle cx="92" cy="34" r="4.5" fill="#2563EB" stroke="#E2E8F0" strokeWidth="1.5" />
-          <circle cx="146" cy="56" r="4.5" fill="#0D9488" stroke="#E2E8F0" strokeWidth="1.5" />
-          <circle cx="34" cy="78" r="4" fill="#38BDF8" stroke="#E2E8F0" strokeWidth="1.2" />
-        </svg>
-
-        <div className="min-w-0 flex-1 space-y-2.5">
-          <div className="rounded-xl border border-white/10 bg-[#0B192B]/80 px-3.5 py-2.5">
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="rounded-xl border border-white/10 bg-[#0B192B]/80 px-3.5 py-2">
             <p className="text-[11px] font-medium text-slate-400">Care Continuity</p>
             <p className="mt-0.5 text-sm font-semibold text-white">In-Person &amp; Telehealth</p>
           </div>
-          <div className="rounded-xl border border-white/10 bg-[#0B192B]/80 px-3.5 py-2.5">
+          <div className="rounded-xl border border-white/10 bg-[#0B192B]/80 px-3.5 py-2">
             <p className="text-[11px] font-medium text-slate-400">Access Boundary</p>
             <p className="mt-0.5 text-sm font-semibold text-teal-300">Hospital-Scoped RBAC</p>
           </div>
