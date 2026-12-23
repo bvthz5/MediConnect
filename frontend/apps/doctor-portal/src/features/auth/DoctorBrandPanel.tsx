@@ -59,12 +59,12 @@ export function DoctorBrandPanel() {
       {/* 1. MediConnect Logo & Name */}
       <div className="mc-reveal-up relative z-10 flex min-w-0 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
-          <BrandMark className="h-10 w-10" />
+          <BrandMark className="h-11 w-11" />
           <div className="min-w-0">
-            <p className="truncate text-[17px] font-semibold leading-tight tracking-tight text-white">
+            <p className="truncate text-lg font-semibold leading-tight tracking-tight text-white">
               MediConnect
             </p>
-            <p className="truncate text-xs font-normal text-slate-300/80">
+            <p className="truncate text-[13px] font-normal text-slate-300/85">
               Clinical Care &amp; Telehealth Platform
             </p>
           </div>
@@ -72,28 +72,28 @@ export function DoctorBrandPanel() {
       </div>
 
       {/* Main Storytelling Content */}
-      <div className="relative z-10 mt-3 flex flex-col items-start justify-center md:my-auto md:py-5">
+      <div className="relative z-10 mt-4 flex w-full max-w-[680px] flex-col items-start justify-center md:my-auto md:py-4">
         {/* 2. Short Headline & 3. Supporting Sentence */}
-        <div className="max-w-[580px]">
-          <h2 className="mc-reveal-up mc-reveal-delay-1 text-balance text-xl font-semibold leading-[1.15] tracking-tight text-white md:text-3xl md:leading-[1.12] lg:text-[40px]">
+        <div className="w-full max-w-[600px]">
+          <h2 className="mc-reveal-up mc-reveal-delay-1 text-balance text-2xl font-bold leading-[1.1] tracking-[-0.025em] text-white sm:text-3xl md:text-[34px] lg:text-[42px] xl:text-[46px]">
             Care Beyond Boundaries.
           </h2>
-          <p className="mc-reveal-up mc-reveal-delay-2 mt-1.5 hidden text-pretty text-sm leading-relaxed text-slate-300 md:mt-2.5 md:block lg:text-[15px]">
+          <p className="mc-reveal-up mc-reveal-delay-2 mt-2 hidden text-pretty text-sm leading-relaxed text-slate-300/90 md:mt-3 md:block lg:text-[15.5px]">
             Connected healthcare. Smarter workflows. Better patient care.
           </p>
         </div>
 
-        {/* 4. Prominent Central Healthcare Visual */}
-        <div className="mt-4 w-full max-w-[600px]">
-          <HealthcareScene className="h-44 w-full sm:h-52 md:h-56 lg:h-[268px] xl:h-[300px]" />
+        {/* 4. Prominent Central 3D Healthcare Visual */}
+        <div className="mt-3 w-full md:mt-4">
+          <HealthcareScene className="h-48 w-full sm:h-56 md:h-60 lg:h-[296px] xl:h-[330px]" />
         </div>
 
         {/* 5. Three Compact Feature Highlights */}
-        <ul className="mt-5 hidden w-full max-w-[580px] gap-2.5 md:grid">
+        <ul className="mt-4 hidden w-full max-w-[640px] gap-2.5 md:grid">
           {FEATURE_HIGHLIGHTS.map((item) => (
             <li
               key={item.title}
-              className={`mc-reveal-up ${item.delayClass} flex items-center gap-3.5 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-2.5 backdrop-blur-xs transition-colors duration-200 hover:border-teal-400/30 hover:bg-white/[0.05]`}
+              className={`mc-reveal-up ${item.delayClass} flex items-center gap-3.5 rounded-xl border border-white/10 bg-white/[0.035] px-4 py-3 backdrop-blur-xs transition-colors duration-200 hover:border-teal-400/35 hover:bg-white/[0.055]`}
             >
               <span
                 aria-hidden="true"
@@ -112,8 +112,10 @@ export function DoctorBrandPanel() {
                 </svg>
               </span>
               <div className="min-w-0">
-                <p className="truncate text-[13px] font-semibold text-white">{item.title}</p>
-                <p className="truncate text-xs text-slate-300/80">{item.description}</p>
+                <p className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-white">
+                  {item.title}
+                </p>
+                <p className="truncate text-[12.5px] text-slate-300/85">{item.description}</p>
               </div>
             </li>
           ))}

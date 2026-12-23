@@ -1,130 +1,157 @@
-/** Editorial-proportioned lead physician with layered lab coat, stethoscope, tablet, and subtle idle motion. */
+/** 3D-shaded lead physician with sculpted facial features, layered coat, stethoscope, and holographic tablet. */
 export function DoctorCharacter() {
   return (
     <g aria-hidden="true">
-      {/* Soft 2.5D ground shadow */}
-      <ellipse cx="268" cy="466" rx="72" ry="13" fill="#040B16" opacity="0.6" />
-      <ellipse cx="268" cy="466" rx="46" ry="7" fill="#0D9488" opacity="0.16" />
+      {/* 3D contact shadow & subtle teal floor reflection */}
+      <ellipse cx="268" cy="442" rx="68" ry="12" fill="#020812" opacity="0.72" />
+      <ellipse cx="268" cy="442" rx="44" ry="6.5" fill="#2DD4BF" opacity="0.18" />
 
-      {/* Lower body & shoes */}
+      {/* Lower body: 3D-shaded trousers & rounded clinical shoes */}
       <g>
         {/* Left leg */}
-        <path d="M242 356 L264 356 L260 448 L240 448 Z" fill="#132A46" />
-        {/* Right leg */}
-        <path d="M270 356 L292 356 L296 448 L276 448 Z" fill="#0F223A" />
-        {/* Shoes with subtle highlight */}
         <path
-          d="M236 446 C236 442 260 442 262 450 L262 458 C262 461 232 462 230 458 C228 453 232 448 236 446 Z"
-          fill="#0B1626"
+          d="M241 344 L265 344 L261 428 L239 428 Z"
+          fill="url(#mc-scene-trouser-3d)"
+        />
+        {/* Right leg */}
+        <path
+          d="M271 344 L295 344 L299 428 L277 428 Z"
+          fill="url(#mc-scene-trouser-3d)"
+        />
+        {/* Shoe soles & sculpted upper */}
+        <path
+          d="M235 426 C238 421 259 421 262 428 L263 436 C262 440 230 441 228 436 C227 431 231 428 235 426 Z"
+          fill="#0F172A"
         />
         <path
-          d="M274 446 C276 442 298 442 302 448 C306 454 306 460 300 461 L274 460 Z"
-          fill="#0B1626"
+          d="M230 436 L262 436 L262 439 C252 441 234 441 229 438 Z"
+          fill="#334155"
+        />
+        <path
+          d="M276 426 C278 421 299 421 304 428 C309 434 307 439 301 440 L276 439 Z"
+          fill="#0F172A"
+        />
+        <path
+          d="M276 436 L305 436 L303 439 L276 439 Z"
+          fill="#334155"
         />
       </g>
 
-      {/* Torso with subtle breathing */}
+      {/* Torso with subtle 3D breathing */}
       <g className="mc-breathe">
         {/* Teal clinical scrub top */}
         <path
-          d="M232 236 L304 236 L310 358 L226 358 Z"
-          fill="url(#mc-scene-scrub-grad)"
+          d="M232 230 L304 230 L310 346 L226 346 Z"
+          fill="url(#mc-scene-scrub-3d)"
         />
-        {/* Scrub V-neck */}
-        <path d="M254 236 L268 258 L282 236 Z" fill="#0F2942" />
+        {/* Scrub V-neck & inner shadow */}
+        <path d="M254 230 L268 254 L282 230 Z" fill="#0B192C" />
 
-        {/* Layered white lab coat (left & right panels for 2.5D depth) */}
+        {/* Layered 3D white lab coat (left & right panels with teal rim light on inner edge) */}
         <path
-          d="M226 236 C214 238 206 250 202 272 L192 384 L244 388 L254 236 Z"
-          fill="url(#mc-scene-coat-grad)"
+          d="M225 230 C212 232 203 245 198 268 L188 378 L244 382 L254 230 Z"
+          fill="url(#mc-scene-coat-left-3d)"
         />
         <path
-          d="M282 236 L292 388 L342 384 L332 272 C328 250 320 238 308 236 Z"
-          fill="url(#mc-scene-coat-shadow-grad)"
+          d="M282 230 L292 382 L344 378 L334 268 C329 245 320 232 307 230 Z"
+          fill="url(#mc-scene-coat-right-3d)"
+          stroke="#5EEAD4"
+          strokeOpacity="0.28"
+          strokeWidth="1"
         />
-        {/* Coat lapels */}
-        <path d="M242 236 L256 286 L236 276 Z" fill="#CBD5E1" />
-        <path d="M294 236 L280 286 L300 276 Z" fill="#CBD5E1" />
+        {/* Coat collar & folded lapels with ambient occlusion */}
+        <path d="M240 230 L256 282 L233 272 Z" fill="#CBD5E1" />
+        <path d="M296 230 L280 282 L303 272 Z" fill="#E2E8F0" />
+        {/* Chest pocket & clinical pen */}
+        <rect x="220" y="294" width="22" height="24" rx="3" fill="#E2E8F0" stroke="#CBD5E1" strokeWidth="1" />
+        <line x1="226" y1="286" x2="226" y2="296" stroke="#0D9488" strokeWidth="2.5" strokeLinecap="round" />
 
-        {/* Stethoscope draped around neck */}
+        {/* 3D Stethoscope with metallic sheen */}
         <path
-          d="M246 236 C242 262 246 286 268 292 C290 286 294 262 290 236"
+          d="M244 230 C240 258 245 282 268 288 C291 282 296 258 292 230"
           fill="none"
-          stroke="#1E293B"
-          strokeWidth="4.5"
+          stroke="#0F172A"
+          strokeWidth="5"
           strokeLinecap="round"
         />
-        <circle cx="288" cy="296" r="7" fill="#334155" stroke="#2DD4BF" strokeWidth="1.5" />
+        <path
+          d="M245 232 C242 256 246 278 268 285"
+          fill="none"
+          stroke="#475569"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+        />
+        <circle cx="290" cy="292" r="7.5" fill="#94A3B8" stroke="#0F172A" strokeWidth="1.5" />
+        <circle cx="290" cy="292" r="3.5" fill="#2DD4BF" />
 
-        {/* Left arm holding clinical tablet (subtle gesture animation) */}
+        {/* Left arm holding angled 3D holographic tablet */}
         <g className="mc-arm-idle">
           <path
-            d="M312 246 C328 258 338 290 330 312 L302 316 L298 298 L314 294 L306 262 Z"
-            fill="#F1F5F9"
+            d="M312 242 C328 256 338 286 330 308 L302 312 L298 294 L314 290 L306 258 Z"
+            fill="url(#mc-scene-coat-right-3d)"
           />
-          {/* Hand */}
-          <ellipse cx="298" cy="310" rx="9" ry="7" fill="#E2A699" />
-          {/* Digital clinical tablet */}
+          <ellipse cx="298" cy="306" rx="9" ry="7" fill="url(#mc-scene-skin-warm)" />
+          {/* Angled 3D tablet */}
           <rect
             x="278"
-            y="292"
-            width="44"
-            height="30"
-            rx="4"
-            transform="rotate(-10 298 307)"
-            fill="#0B192C"
+            y="286"
+            width="48"
+            height="32"
+            rx="5"
+            transform="rotate(-12 302 302)"
+            fill="#071322"
             stroke="#2DD4BF"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
           />
-          <line
-            x1="286"
-            y1="303"
-            x2="310"
-            y2="299"
-            stroke="#38BDF8"
-            strokeWidth="2"
-            strokeLinecap="round"
-          />
-          <line
-            x1="288"
-            y1="311"
-            x2="306"
-            y2="308"
-            stroke="#2DD4BF"
-            strokeWidth="2"
-            strokeLinecap="round"
-          />
+          <line x1="286" y1="298" x2="314" y2="293" stroke="#5EEAD4" strokeWidth="2.2" strokeLinecap="round" />
+          <line x1="288" y1="306" x2="308" y2="303" stroke="#38BDF8" strokeWidth="2" strokeLinecap="round" />
         </g>
 
-        {/* Right arm resting naturally */}
+        {/* Right arm resting naturally with cuff & sculpted hand */}
         <path
-          d="M220 246 C206 266 200 302 204 334 L218 334 C216 306 220 278 230 258 Z"
-          fill="#E2E8F0"
+          d="M218 242 C202 264 196 300 201 330 L216 330 C213 302 218 274 228 254 Z"
+          fill="url(#mc-scene-coat-left-3d)"
         />
-        <ellipse cx="211" cy="339" rx="7" ry="8" fill="#E2A699" />
+        <ellipse cx="209" cy="336" rx="7.5" ry="8.5" fill="url(#mc-scene-skin-warm)" />
       </g>
 
-      {/* Head & neck with subtle idle motion */}
+      {/* 3D Sculpted Head & Neck */}
       <g className="mc-head-idle">
-        {/* Neck */}
-        <rect x="259" y="216" width="18" height="24" rx="6" fill="#D49487" />
-        {/* Head */}
-        <ellipse cx="268" cy="194" rx="22" ry="26" fill="#E2A699" />
-        {/* Hair */}
+        {/* Neck with chin shadow */}
+        <rect x="258" y="210" width="20" height="24" rx="7" fill="url(#mc-scene-skin-warm)" />
+        <path d="M258 214 Q268 222 278 214 L278 220 Q268 226 258 220 Z" fill="#9A5B50" opacity="0.35" />
+
+        {/* Ears */}
+        <ellipse cx="245" cy="192" rx="4.5" ry="6.5" fill="#D99888" />
+        <ellipse cx="291" cy="192" rx="4.5" ry="6.5" fill="#C78273" />
+
+        {/* Volumetric 3D Head */}
+        <ellipse cx="268" cy="188" rx="23" ry="27" fill="url(#mc-scene-skin-warm)" />
+
+        {/* Sculpted 3D Hair with volume & sheen */}
         <path
-          d="M245 190 C244 166 260 158 276 160 C292 162 294 176 290 190 C286 176 274 172 260 174 C252 175 248 182 245 190 Z"
-          fill="#1E293B"
+          d="M244 186 C242 158 258 148 275 151 C293 154 295 170 291 186 C287 170 274 166 259 168 C251 169 247 176 244 186 Z"
+          fill="url(#mc-scene-hair-3d)"
         />
-        {/* Subtle facial details */}
-        <circle cx="261" cy="194" r="2" fill="#0F172A" />
-        <circle cx="277" cy="194" r="2" fill="#0F172A" />
         <path
-          d="M264 206 Q269 210 274 206"
+          d="M254 159 C264 154 276 155 283 160"
           fill="none"
-          stroke="#9A5B50"
-          strokeWidth="1.8"
+          stroke="#64748B"
+          strokeOpacity="0.45"
+          strokeWidth="2.2"
           strokeLinecap="round"
         />
+
+        {/* Expressive 3D Eyes with catchlights, brows & nose contour */}
+        <path d="M254 181 Q259 178 264 181" fill="none" stroke="#1E293B" strokeWidth="1.6" strokeLinecap="round" />
+        <path d="M273 181 Q278 178 283 181" fill="none" stroke="#1E293B" strokeWidth="1.6" strokeLinecap="round" />
+        <circle cx="259" cy="187" r="2.6" fill="#0F172A" />
+        <circle cx="259.8" cy="186.1" r="0.9" fill="#FFFFFF" />
+        <circle cx="277" cy="187" r="2.6" fill="#0F172A" />
+        <circle cx="277.8" cy="186.1" r="0.9" fill="#FFFFFF" />
+        {/* Nose & warm smile */}
+        <path d="M268 187 L269 195 L266 196" fill="none" stroke="#B87364" strokeWidth="1.3" strokeLinecap="round" />
+        <path d="M262 202 Q268 207 275 202" fill="none" stroke="#8C4B40" strokeWidth="1.9" strokeLinecap="round" />
       </g>
     </g>
   );
