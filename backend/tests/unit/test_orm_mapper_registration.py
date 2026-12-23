@@ -18,9 +18,9 @@ def test_all_33_mappers_configure_and_resolve_all_relationships() -> None:
     """Verify every model class is registered on Base and all ORM relationships resolve."""
     configure_mappers()
 
-    assert len(central_models.__all__) == 35
-    assert len(Base.registry.mappers) == 35
-    assert len(Base.metadata.tables) == 35
+    assert len(central_models.__all__) == 37
+    assert len(Base.registry.mappers) == 37
+    assert len(Base.metadata.tables) == 37
 
     # Specifically verify Doctor -> DoctorWorkingHour relationship resolution
     doctor_mapper = Doctor.__mapper__
@@ -52,7 +52,7 @@ def test_fresh_import_of_main_and_identity_repository_configures_mappers() -> No
             "from sqlalchemy.orm import configure_mappers; "
             "from app.database.base import Base; "
             "configure_mappers(); "
-            "assert len(Base.registry.mappers) == 35"
+            "assert len(Base.registry.mappers) == 37"
         )
         proc = subprocess.run(  # noqa: S603
             [sys.executable, "-c", code],

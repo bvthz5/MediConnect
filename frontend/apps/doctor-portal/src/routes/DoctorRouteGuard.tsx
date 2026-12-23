@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Navigate } from "react-router-dom";
 import { HospitalSelector, StatePanel, useTenantContext } from "@mediconnect/ui";
 import { useDoctorAuth } from "../auth/useDoctorAuth";
 import { DoctorLoginLoading } from "../features/auth/DoctorLoginLoading";
@@ -10,7 +11,7 @@ export interface DoctorRouteGuardProps {
 }
 
 /**
- * UX-only route guard backed by MSAL authentication state and FastAPI /api/v1/identity/me.
+ * UX-only route guard backed by MSAL + MediConnect local auth state and FastAPI /api/v1/identity/me.
  * Security Note: Backend JWT verification, Doctor role, AccountStatus, MFA (`amr`), and X-Hospital-ID membership are the sole security boundary.
  */
 export function DoctorRouteGuard({
@@ -27,6 +28,10 @@ export function DoctorRouteGuard({
 
   if (status === "loading" && !isSigningIn) {
     return <DoctorLoginLoading />;
+  }
+
+  if (status === "password_change_required") {
+    return <Navigate to="/auth/change-password" replace />;
   }
 
   if (status !== "authorized") {

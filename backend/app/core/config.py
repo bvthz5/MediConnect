@@ -487,6 +487,20 @@ class Settings(BaseSettings):
     acs_email_endpoint: str = ""
     acs_email_connection_string: str | None = Field(default=None, repr=False)
 
+    # Local Doctor Password Authentication, Invitations & Password Lifecycle
+    local_password_auth_enabled: bool = True
+    doctor_invitation_enabled: bool = True
+    doctor_activation_token_ttl_minutes: int = Field(default=1440, ge=5, le=43200)
+    password_reset_token_ttl_minutes: int = Field(default=30, ge=5, le=1440)
+    password_hash_algorithm: Literal["argon2id"] = "argon2id"  # noqa: S105
+    password_min_length: int = Field(default=12, ge=8, le=128)
+    auth_login_max_attempts: int = Field(default=5, ge=3, le=20)
+    auth_login_lockout_minutes: int = Field(default=15, ge=1, le=1440)
+    auth_require_email_verification: bool = True
+    local_jwt_signing_key: str = Field(default="", repr=False)
+    local_jwt_access_ttl_minutes: int = Field(default=480, ge=5, le=1440)
+    doctor_portal_base_url: str = "https://doctor.mediconnect.example"
+
     @model_validator(mode="after")
     def validate_security_invariants(self) -> Settings:
         """Prevent unsafe settings or non-Azure SQL fallbacks from ever activating."""
@@ -598,6 +612,15 @@ class Settings(BaseSettings):
             if not self.token_revocation_fail_closed:
                 raise ValueError(
                     "TOKEN_REVOCATION_FAIL_CLOSED must be true in staging/production."
+                )
+            if self.local_password_auth_enabled and len(self.local_jwt_signing_key.strip()) < 32:
+                raise ValueError(
+                    "LOCAL_JWT_SIGNING_KEY (min 32 characters) must be configured in "
+                    "staging/production when LOCAL_PASSWORD_AUTH_ENABLED=true."
+                )
+            if not self.doctor_portal_base_url.strip().lower().startswith("https://"):
+                raise ValueError(
+                    "DOCTOR_PORTAL_BASE_URL must use https:// in staging/production."
                 )
 
         if self.token_revocation_backend == "redis" and not (self.redis_url or "").strip():  # noqa: S105

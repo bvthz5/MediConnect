@@ -14,10 +14,13 @@ import {
 } from "react";
 import {
   doctorApiClient,
+  getEffectiveDoctorAccessToken,
+  getStoredDoctorLocalToken,
   registerDoctorHospitalIdProvider,
   registerDoctorUnauthorizedHandler,
+  setStoredDoctorLocalToken,
 } from "../lib/api";
-import { acquireDoctorApiAccessToken, doctorLoginRequest } from "./msalConfig";
+import { doctorLoginRequest } from "./msalConfig";
 import {
   DoctorAuthContext,
   type DoctorAuthContextValue,
@@ -33,19 +36,23 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
   const { instance, accounts, inProgress } = useMsal();
   const queryClient = useQueryClient();
 
+  const [localToken, setLocalToken] = useState<string | null>(() => getStoredDoctorLocalToken());
   const [authActionError, setAuthActionError] = useState<string | null>(null);
+  const [authOverrideStatus, setAuthOverrideStatus] = useState<DoctorAuthStatus | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const [isPasswordSigningIn, setIsPasswordSigningIn] = useState(false);
   const activeHospitalIdRef = useRef<number | null>(null);
 
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
   const isMsalBusy = inProgress !== InteractionStatus.None;
+  const hasLocalSession = Boolean(localToken);
 
   useEffect(() => {
-    if (isMsalAuthenticated) {
+    if (isMsalAuthenticated || hasLocalSession) {
       setSessionExpired(false);
     }
-  }, [isMsalAuthenticated]);
+  }, [isMsalAuthenticated, hasLocalSession]);
 
   useLayoutEffect(() => {
     registerDoctorHospitalIdProvider?.(() => activeHospitalIdRef.current);
@@ -58,8 +65,11 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     registerDoctorUnauthorizedHandler?.(() => {
       activeHospitalIdRef.current = null;
+      setStoredDoctorLocalToken(null);
+      setLocalToken(null);
       setSessionExpired(true);
-      setAuthActionError("Your Microsoft Entra session has expired. Please sign in again.");
+      setAuthOverrideStatus(null);
+      setAuthActionError("Your authentication session has expired. Please sign in again.");
       queryClient.clear();
     });
     return () => {
@@ -70,13 +80,15 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
   const identityQuery = useQuery({
     queryKey: [
       "doctor-identity-me",
-      activeAccount?.homeAccountId ?? activeAccount?.username ?? "none",
+      hasLocalSession
+        ? `local:${localToken?.slice(-12) ?? ""}`
+        : (activeAccount?.homeAccountId ?? activeAccount?.username ?? "none"),
     ],
     queryFn: async () => {
-      const token = await acquireDoctorApiAccessToken();
+      const token = await getEffectiveDoctorAccessToken();
       if (!token) {
         throw new ApiRequestError({
-          message: "Waiting for Microsoft Entra access token acquisition.",
+          message: "Waiting for authentication access token.",
           statusCode: 401,
           errorCode: "token_unavailable",
           correlationId: null,
@@ -84,13 +96,16 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
       }
       return doctorApiClient.getCurrentPrincipal();
     },
-    enabled: isMsalAuthenticated && !isMsalBusy && !sessionExpired && activeAccount !== null,
+    enabled:
+      (hasLocalSession || (isMsalAuthenticated && !isMsalBusy && activeAccount !== null)) &&
+      !sessionExpired,
     retry: false,
   });
 
   const signIn = useCallback(
     async (loginHint?: string) => {
       setAuthActionError(null);
+      setAuthOverrideStatus(null);
       setSessionExpired(false);
       setIsRedirecting(true);
       const trimmedHint = loginHint?.trim();
@@ -109,11 +124,70 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
     [instance],
   );
 
+  const signInWithPassword = useCallback(
+    async (email: string, password: string) => {
+      setAuthActionError(null);
+      setAuthOverrideStatus(null);
+      setSessionExpired(false);
+      setIsPasswordSigningIn(true);
+      try {
+        const res = await doctorApiClient.doctorLoginWithPassword({ email, password });
+        setStoredDoctorLocalToken(res.access_token);
+        setLocalToken(res.access_token);
+        await queryClient.invalidateQueries({ queryKey: ["doctor-identity-me"] });
+      } catch (err) {
+        setStoredDoctorLocalToken(null);
+        setLocalToken(null);
+        if (err instanceof ApiRequestError) {
+          if (err.errorCode === "ACCOUNT_PENDING_ACTIVATION") {
+            setAuthOverrideStatus("not_provisioned");
+          } else if (err.errorCode === "ACCOUNT_SUSPENDED") {
+            setAuthOverrideStatus("suspended_account");
+          } else if (err.errorCode === "ACCOUNT_INACTIVE" || err.errorCode === "DOCTOR_INACTIVE") {
+            setAuthOverrideStatus("inactive_account");
+          }
+          setAuthActionError(err.message);
+        } else {
+          setAuthActionError("Unable to sign in. Please check your credentials and try again.");
+        }
+      } finally {
+        setIsPasswordSigningIn(false);
+      }
+    },
+    [queryClient],
+  );
+
+  const completePasswordChange = useCallback(
+    async (newAccessToken: string) => {
+      setStoredDoctorLocalToken(newAccessToken);
+      setLocalToken(newAccessToken);
+      setAuthActionError(null);
+      setAuthOverrideStatus(null);
+      await queryClient.invalidateQueries({ queryKey: ["doctor-identity-me"] });
+    },
+    [queryClient],
+  );
+
   const signOut = useCallback(async () => {
     activeHospitalIdRef.current = null;
     setAuthActionError(null);
+    setAuthOverrideStatus(null);
     setSessionExpired(false);
     setIsRedirecting(false);
+
+    const wasLocal = Boolean(getStoredDoctorLocalToken());
+    if (wasLocal) {
+      try {
+        await doctorApiClient.logoutSession();
+      } catch {
+        // Ignore network errors during sign-out cleanup
+      }
+      setStoredDoctorLocalToken(null);
+      setLocalToken(null);
+      queryClient.clear();
+      return;
+    }
+
     queryClient.clear();
     try {
       await instance.logoutRedirect({
@@ -126,6 +200,7 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
 
   const retryVerification = useCallback(() => {
     setAuthActionError(null);
+    setAuthOverrideStatus(null);
     setSessionExpired(false);
     void identityQuery.refetch();
   }, [identityQuery]);
@@ -134,11 +209,9 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
     const displayName =
       identityQuery.data?.display_name || activeAccount?.name || activeAccount?.username || null;
 
-    const makeValue = (
-      partial: DoctorAuthContextValue,
-    ): DoctorAuthContextValue => partial;
+    const makeValue = (partial: DoctorAuthContextValue): DoctorAuthContextValue => partial;
 
-    if (isMsalBusy || isRedirecting) {
+    if (isMsalBusy || isRedirecting || isPasswordSigningIn) {
       return makeValue({
         status: "loading",
         principal: null,
@@ -146,19 +219,23 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
         errorMessage: null,
         isSigningIn: true,
         signIn,
+        signInWithPassword,
+        completePasswordChange,
         signOut,
         retryVerification,
       });
     }
 
-    if (!isMsalAuthenticated || sessionExpired) {
+    if ((!isMsalAuthenticated && !hasLocalSession) || sessionExpired) {
       return makeValue({
-        status: "unauthenticated",
+        status: authOverrideStatus ?? "unauthenticated",
         principal: null,
         displayName: null,
         errorMessage: authActionError,
         isSigningIn: false,
         signIn,
+        signInWithPassword,
+        completePasswordChange,
         signOut,
         retryVerification,
       });
@@ -172,6 +249,8 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
         errorMessage: null,
         isSigningIn: false,
         signIn,
+        signInWithPassword,
+        completePasswordChange,
         signOut,
         retryVerification,
       });
@@ -194,12 +273,28 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
                 : message,
             isSigningIn: false,
             signIn,
+            signInWithPassword,
+            completePasswordChange,
             signOut,
             retryVerification,
           });
         }
 
         if (err.statusCode === 403) {
+          if (err.errorCode === "PASSWORD_CHANGE_REQUIRED") {
+            return makeValue({
+              status: "password_change_required",
+              principal: null,
+              displayName,
+              errorMessage: message,
+              isSigningIn: false,
+              signIn,
+              signInWithPassword,
+              completePasswordChange,
+              signOut,
+              retryVerification,
+            });
+          }
           if (err.errorCode === "ACCOUNT_NOT_PROVISIONED") {
             return makeValue({
               status: "not_provisioned",
@@ -208,6 +303,22 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
               errorMessage: message,
               isSigningIn: false,
               signIn,
+              signInWithPassword,
+              completePasswordChange,
+              signOut,
+              retryVerification,
+            });
+          }
+          if (lower.includes("suspended")) {
+            return makeValue({
+              status: "suspended_account",
+              principal: null,
+              displayName,
+              errorMessage: message,
+              isSigningIn: false,
+              signIn,
+              signInWithPassword,
+              completePasswordChange,
               signOut,
               retryVerification,
             });
@@ -220,6 +331,8 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
               errorMessage: message,
               isSigningIn: false,
               signIn,
+              signInWithPassword,
+              completePasswordChange,
               signOut,
               retryVerification,
             });
@@ -232,6 +345,8 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
               errorMessage: message,
               isSigningIn: false,
               signIn,
+              signInWithPassword,
+              completePasswordChange,
               signOut,
               retryVerification,
             });
@@ -243,6 +358,8 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
             errorMessage: message,
             isSigningIn: false,
             signIn,
+            signInWithPassword,
+            completePasswordChange,
             signOut,
             retryVerification,
           });
@@ -257,6 +374,8 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
               "MediConnect authentication verification service is temporarily unavailable. Please try again.",
             isSigningIn: false,
             signIn,
+            signInWithPassword,
+            completePasswordChange,
             signOut,
             retryVerification,
           });
@@ -270,6 +389,8 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
         errorMessage: message,
         isSigningIn: false,
         signIn,
+        signInWithPassword,
+        completePasswordChange,
         signOut,
         retryVerification,
       });
@@ -284,6 +405,23 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
         errorMessage: "Identity verification returned no principal.",
         isSigningIn: false,
         signIn,
+        signInWithPassword,
+        completePasswordChange,
+        signOut,
+        retryVerification,
+      });
+    }
+
+    if (principal.must_change_password) {
+      return makeValue({
+        status: "password_change_required",
+        principal,
+        displayName,
+        errorMessage: null,
+        isSigningIn: false,
+        signIn,
+        signInWithPassword,
+        completePasswordChange,
         signOut,
         retryVerification,
       });
@@ -291,12 +429,18 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
 
     if ((principal.account_status ?? "Active") !== "Active") {
       return makeValue({
-        status: "inactive_account",
+        status:
+          principal.account_status === "Suspended" ? "suspended_account" : "inactive_account",
         principal,
         displayName,
-        errorMessage: "Your doctor account is deactivated or pending activation.",
+        errorMessage:
+          principal.account_status === "Suspended"
+            ? "Your doctor account is currently suspended. Contact your Hospital Administrator."
+            : "Your doctor account is deactivated or pending activation.",
         isSigningIn: false,
         signIn,
+        signInWithPassword,
+        completePasswordChange,
         signOut,
         retryVerification,
       });
@@ -311,12 +455,14 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
           "Doctor role is required. Administrator and Patient accounts cannot access the Doctor Portal.",
         isSigningIn: false,
         signIn,
+        signInWithPassword,
+        completePasswordChange,
         signOut,
         retryVerification,
       });
     }
 
-    if (!principal.mfa_verified) {
+    if (principal.auth_method !== "local_password" && !principal.mfa_verified) {
       return makeValue({
         status: "mfa_required",
         principal,
@@ -325,6 +471,8 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
           "Verified Multi-Factor Authentication (MFA) is mandatory for Doctors. Sign out and re-authenticate with MFA.",
         isSigningIn: false,
         signIn,
+        signInWithPassword,
+        completePasswordChange,
         signOut,
         retryVerification,
       });
@@ -337,12 +485,17 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
       errorMessage: authActionError,
       isSigningIn: false,
       signIn,
+      signInWithPassword,
+      completePasswordChange,
       signOut,
       retryVerification,
     });
   }, [
     activeAccount,
     authActionError,
+    authOverrideStatus,
+    completePasswordChange,
+    hasLocalSession,
     identityQuery.data,
     identityQuery.error,
     identityQuery.isError,
@@ -350,10 +503,12 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
     identityQuery.isPending,
     isMsalAuthenticated,
     isMsalBusy,
+    isPasswordSigningIn,
     isRedirecting,
     retryVerification,
     sessionExpired,
     signIn,
+    signInWithPassword,
     signOut,
   ]);
 

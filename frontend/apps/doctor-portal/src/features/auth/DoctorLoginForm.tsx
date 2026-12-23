@@ -1,9 +1,9 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import type { DoctorAuthStatus } from "../../auth/useDoctorAuth";
 import { DoctorAuthError } from "./DoctorAuthError";
 
 const REMEMBERED_EMAIL_KEY = "mediconnect.doctor.login_hint";
-const ENTRA_SSPR_URL = "https://passwordreset.microsoftonline.com/";
 
 function MicrosoftLogo() {
   return (
@@ -16,10 +16,41 @@ function MicrosoftLogo() {
   );
 }
 
+function EyeIcon({ visible }: { visible: boolean }) {
+  if (visible) {
+    return (
+      <svg
+        className="h-4 w-4"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        aria-hidden="true"
+      >
+        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+        <line x1="1" y1="1" x2="23" y2="23" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      className="h-4 w-4"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      aria-hidden="true"
+    >
+      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
 function SpinnerIcon() {
   return (
     <svg
-      className="h-4 w-4 shrink-0 animate-spin text-teal-300"
+      className="h-4 w-4 shrink-0 animate-spin text-teal-200"
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden="true"
@@ -38,8 +69,10 @@ function getErrorTitle(status: DoctorAuthStatus): string | undefined {
   switch (status) {
     case "not_provisioned":
       return "Doctor Account Pending Activation";
+    case "suspended_account":
+      return "Doctor Account Suspended";
     case "inactive_account":
-      return "Doctor Account Deactivated or Pending";
+      return "Doctor Account Deactivated or Inactive";
     case "mfa_required":
       return "Multi-Factor Authentication (MFA) Required";
     case "forbidden_role":
@@ -55,22 +88,26 @@ export interface DoctorLoginFormProps {
   status: DoctorAuthStatus;
   errorMessage: string | null;
   isSigningIn: boolean;
-  onSignIn: (loginHint?: string) => Promise<void>;
+  infoBanner?: string | null;
+  onSignInWithPassword: (email: string, password: string) => Promise<void>;
+  onSignInWithEntra: (loginHint?: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onRetryVerification?: () => void;
 }
 
-/** Premium clinical authentication card backed by Microsoft Entra ID + FastAPI RBAC/MFA. */
+/** Premium clinical authentication card supporting MediConnect Email/Password + Microsoft Entra ID. */
 export function DoctorLoginForm({
   status,
   errorMessage,
   isSigningIn,
-  onSignIn,
+  infoBanner,
+  onSignInWithPassword,
+  onSignInWithEntra,
   onSignOut,
   onRetryVerification,
 }: DoctorLoginFormProps) {
   const emailInputId = useId();
-  const emailHelpId = useId();
+  const passwordInputId = useId();
   const [email, setEmail] = useState<string>(() => {
     try {
       return window.localStorage.getItem(REMEMBERED_EMAIL_KEY) ?? "";
@@ -78,6 +115,8 @@ export function DoctorLoginForm({
       return "";
     }
   });
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [rememberEmail, setRememberEmail] = useState<boolean>(() => {
     try {
       return Boolean(window.localStorage.getItem(REMEMBERED_EMAIL_KEY));
@@ -87,7 +126,6 @@ export function DoctorLoginForm({
   });
   const [validationError, setValidationError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
-  const [showForgotHelp, setShowForgotHelp] = useState(false);
 
   const isBusy = status === "loading" || isSigningIn;
 
@@ -98,172 +136,107 @@ export function DoctorLoginForm({
   }, [errorMessage]);
 
   const activeError =
-    validationError ?? (errorMessage && errorMessage !== dismissedError ? errorMessage : null);
+    validationError ??
+    (errorMessage && errorMessage !== dismissedError ? errorMessage : null);
 
-  useEffect(() => {
-    if (!activeError) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setValidationError(null);
-        if (errorMessage) {
-          setDismissedError(errorMessage);
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeError, errorMessage]);
-
-  const showSwitchAccount =
-    status === "not_provisioned" ||
-    status === "forbidden_role" ||
-    status === "mfa_required" ||
-    status === "inactive_account";
-
-  const showRetry = status === "service_unavailable" || status === "error";
-
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setValidationError(null);
-    setDismissedError(null);
-
-    const trimmed = email.trim();
-    if (trimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setValidationError("Enter a valid hospital email address, or leave blank to choose an account.");
-      return;
-    }
-
+  const persistRememberedEmail = (trimmedEmail: string) => {
     try {
-      if (rememberEmail && trimmed) {
-        window.localStorage.setItem(REMEMBERED_EMAIL_KEY, trimmed);
+      if (rememberEmail && trimmedEmail) {
+        window.localStorage.setItem(REMEMBERED_EMAIL_KEY, trimmedEmail);
       } else {
         window.localStorage.removeItem(REMEMBERED_EMAIL_KEY);
       }
     } catch {
-      // Ignore storage failures in restricted browser contexts.
+      // Ignore storage failures
+    }
+  };
+
+  const handlePasswordSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isBusy) return;
+
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes("@")) {
+      setValidationError("Enter a valid clinical email address.");
+      return;
+    }
+    if (!password) {
+      setValidationError("Enter your MediConnect password.");
+      return;
     }
 
-    void onSignIn(trimmed || undefined);
+    setValidationError(null);
+    setDismissedError(null);
+    persistRememberedEmail(trimmedEmail);
+    await onSignInWithPassword(trimmedEmail, password);
+  };
+
+  const handleEntraSignIn = async () => {
+    if (isBusy) return;
+    const trimmedEmail = email.trim();
+    if (trimmedEmail && !trimmedEmail.includes("@")) {
+      setValidationError("Enter a valid work email address or leave blank to choose in Entra.");
+      return;
+    }
+    setValidationError(null);
+    setDismissedError(null);
+    persistRememberedEmail(trimmedEmail);
+    await onSignInWithEntra(trimmedEmail || undefined);
   };
 
   return (
     <section
       aria-labelledby="doctor-login-heading"
-      className="mc-reveal-up mc-reveal-delay-1 relative z-10 w-full max-w-[440px] rounded-[20px] border border-slate-200/90 bg-white p-6 shadow-[0_22px_50px_-18px_rgba(16,36,58,0.12),0_4px_14px_-2px_rgba(16,36,58,0.05)] sm:p-9"
+      className="w-full max-w-[430px] rounded-2xl border border-slate-200/90 bg-white p-6 shadow-[0_20px_50px_-24px_rgba(15,23,42,0.22)] sm:p-8"
     >
-      {/* Top Eyebrow */}
-      <div className="flex items-center justify-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#0D9488]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#0D9488]" aria-hidden="true" />
-        <span>MEDICONNECT / DOCTOR PORTAL</span>
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-600/20 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-teal-800">
+          <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
+          Clinician Sign In
+        </span>
+        <span className="text-[11px] font-medium text-slate-500">Doctor Portal</span>
       </div>
 
-      {/* Heading & Supporting Copy */}
       <h1
         id="doctor-login-heading"
-        className="mt-3 text-balance text-center text-[22px] font-semibold leading-tight tracking-[-0.015em] text-[#172B4D] sm:text-2xl"
+        className="mt-4 text-2xl font-bold tracking-tight text-[#0B1D33]"
       >
         Welcome Back, Doctor
       </h1>
-      <p className="mx-auto mt-2 max-w-[320px] text-pretty text-center text-sm leading-relaxed text-[#64748B]">
-        Sign in to access your clinical workspace.
+      <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+        Sign in to access your outpatient schedule, clinical notes, and hospital workspace.
       </p>
 
-      <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
-        {/* Workforce Email Hint Field */}
-        <div>
-          <label
-            htmlFor={emailInputId}
-            className="block text-xs font-semibold uppercase tracking-[0.06em] text-[#172B4D]"
-          >
-            Workforce Email Address
-          </label>
-          <div className="relative mt-1.5">
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400"
-            >
-              <svg
-                className="h-4 w-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-              >
-                <rect x="2" y="4" width="20" height="16" rx="2" />
-                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-              </svg>
-            </span>
-            <input
-              id={emailInputId}
-              type="email"
-              autoComplete="username"
-              inputMode="email"
-              disabled={isBusy}
-              value={email}
-              onChange={(e) => {
-                setEmail(e.target.value);
-                if (validationError) {
-                  setValidationError(null);
-                }
-              }}
-              aria-describedby={emailHelpId}
-              placeholder="doctor@hospital.org (optional)"
-              className="h-11 w-full rounded-xl border border-slate-200 bg-[#F5F8FC]/60 pl-10 pr-3.5 text-sm text-[#172B4D] placeholder:text-slate-400 transition-all duration-200 focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-3 focus:ring-[#2563EB]/15 disabled:cursor-not-allowed disabled:opacity-60"
-            />
-          </div>
-          <p id={emailHelpId} className="mt-1.5 text-[11px] text-[#64748B]">
-            Passwords are verified directly by Microsoft Entra ID with mandatory MFA.
-          </p>
+      {infoBanner ? (
+        <div
+          role="status"
+          className="mt-4 rounded-xl border border-teal-200 bg-teal-50/90 px-3.5 py-2.5 text-xs font-medium text-teal-900"
+        >
+          {infoBanner}
         </div>
+      ) : null}
 
-        {/* Remember Email & Forgot Password Row */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <label className="inline-flex cursor-pointer items-center gap-2 text-[#64748B] select-none">
-            <input
-              type="checkbox"
-              checked={rememberEmail}
-              disabled={isBusy}
-              onChange={(e) => setRememberEmail(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/30"
-            />
-            <span>Remember my email</span>
-          </label>
-
-          <button
-            type="button"
-            onClick={() => setShowForgotHelp((prev) => !prev)}
-            aria-expanded={showForgotHelp}
-            className="cursor-pointer font-medium text-[#2563EB] transition hover:text-[#1D4ED8] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 rounded"
-          >
-            Forgot password?
-          </button>
-        </div>
-
-        {showForgotHelp && (
-          <div className="mc-error-enter rounded-xl border border-blue-200/80 bg-[#F5F8FC] px-3.5 py-2.5 text-xs leading-relaxed text-[#172B4D]">
-            <p>
-              MediConnect uses Microsoft Entra ID and stores no local passwords. Reset your
-              workforce password via{" "}
-              <a
-                href={ENTRA_SSPR_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-semibold text-[#2563EB] underline hover:text-[#1D4ED8]"
-              >
-                Microsoft Account Recovery
-              </a>{" "}
-              or contact your Hospital IT Administrator.
-            </p>
-          </div>
-        )}
-
-        {/* Accessible Error Banner */}
-        {activeError && (
+      {activeError ? (
+        <div className="mt-4">
           <DoctorAuthError
-            title={validationError ? "Invalid Email Address" : getErrorTitle(status)}
+            status={validationError ? "error" : status}
+            title={validationError ? "Invalid Input" : getErrorTitle(status)}
             message={activeError}
+            onRetry={
+              !validationError && status === "service_unavailable"
+                ? onRetryVerification
+                : undefined
+            }
+            onSignOut={
+              !validationError &&
+              (status === "mfa_required" ||
+                status === "forbidden_role" ||
+                status === "inactive_account" ||
+                status === "suspended_account" ||
+                status === "not_provisioned")
+                ? () => void onSignOut()
+                : undefined
+            }
             onDismiss={() => {
               setValidationError(null);
               if (errorMessage) {
@@ -271,66 +244,120 @@ export function DoctorLoginForm({
               }
             }}
           />
-        )}
-
-        {/* Primary Sign-In Button */}
-        <div className="pt-1 space-y-2.5">
-          <button
-            type="submit"
-            disabled={isBusy}
-            aria-busy={isBusy}
-            className="group flex h-12 w-full cursor-pointer items-center justify-center gap-3 rounded-xl bg-[#10243A] px-5 text-sm font-semibold text-white shadow-[0_8px_20px_-6px_rgba(16,36,58,0.45)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#173352] hover:shadow-[0_14px_26px_-8px_rgba(37,99,235,0.35)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-65"
-          >
-            {isBusy ? <SpinnerIcon /> : <MicrosoftLogo />}
-            <span>
-              {isBusy ? "Connecting to Microsoft Entra ID..." : "Sign In to Your Workspace"}
-            </span>
-          </button>
-
-          {showRetry && onRetryVerification && (
-            <button
-              type="button"
-              onClick={onRetryVerification}
-              className="flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-[#2563EB]/30 bg-blue-50/70 px-4 text-xs font-semibold text-[#2563EB] transition hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
-            >
-              Retry Verification
-            </button>
-          )}
-
-          {showSwitchAccount && (
-            <button
-              type="button"
-              onClick={() => void onSignOut()}
-              className="flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-[#172B4D] transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10243A] focus-visible:ring-offset-2"
-            >
-              Sign Out &amp; Switch Account
-            </button>
-          )}
         </div>
+      ) : null}
+
+      <form onSubmit={(e) => void handlePasswordSubmit(e)} noValidate className="mt-6 space-y-4">
+        <div>
+          <label
+            htmlFor={emailInputId}
+            className="block text-xs font-semibold uppercase tracking-wider text-slate-700"
+          >
+            Clinical Email
+          </label>
+          <input
+            id={emailInputId}
+            name="email"
+            type="email"
+            autoComplete="email"
+            placeholder="doctor@hospital.org"
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              if (validationError) setValidationError(null);
+            }}
+            disabled={isBusy}
+            className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/25 disabled:bg-slate-50 disabled:text-slate-500"
+          />
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor={passwordInputId}
+              className="block text-xs font-semibold uppercase tracking-wider text-slate-700"
+            >
+              Password
+            </label>
+            <Link
+              to="/auth/forgot-password"
+              className="text-xs font-medium text-teal-700 transition hover:text-teal-800 hover:underline focus:outline-none focus:ring-2 focus:ring-teal-500 rounded"
+            >
+              Forgot password?
+            </Link>
+          </div>
+          <div className="relative mt-1.5">
+            <input
+              id={passwordInputId}
+              name="password"
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              placeholder="Enter your MediConnect password"
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (validationError) setValidationError(null);
+              }}
+              disabled={isBusy}
+              className="block w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/25 disabled:bg-slate-50 disabled:text-slate-500"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              aria-pressed={showPassword}
+              className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 transition hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 rounded-r-xl"
+            >
+              <EyeIcon visible={showPassword} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={rememberEmail}
+              onChange={(e) => setRememberEmail(e.target.checked)}
+              disabled={isBusy}
+              className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+            />
+            <span>Remember email</span>
+          </label>
+        </div>
+
+        <button
+          type="submit"
+          disabled={isBusy}
+          className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0B1D33] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#122B4A] focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {isBusy ? <SpinnerIcon /> : null}
+          <span>{isBusy ? "Signing in..." : "Sign In to Your Workspace"}</span>
+        </button>
       </form>
 
-      {/* Security Summary & Indicator */}
-      <div className="mt-6 rounded-xl border border-slate-200/80 bg-[#F5F8FC]/80 px-4 py-3 text-xs text-[#64748B]">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-medium text-[#172B4D]">Microsoft Entra ID SSO</span>
-          <span className="inline-flex items-center gap-1 font-semibold text-[#0D9488]">
-            <svg
-              className="h-3.5 w-3.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              aria-hidden="true"
-            >
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              <path d="m9 12 2 2 4-4" />
-            </svg>
-            MFA Required
-          </span>
-        </div>
-        <p className="mt-1 text-[11px] leading-relaxed text-[#64748B]">
-          Doctor role, active account status, and hospital affiliation are verified server-side.
-        </p>
+      <div className="my-5 flex items-center gap-3" role="separator" aria-label="OR">
+        <div className="h-px flex-1 bg-slate-200" />
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          OR
+        </span>
+        <div className="h-px flex-1 bg-slate-200" />
+      </div>
+
+      <button
+        type="button"
+        onClick={() => void handleEntraSignIn()}
+        disabled={isBusy}
+        className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-teal-600/50 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <MicrosoftLogo />
+        <span>Sign in with Microsoft Entra ID</span>
+      </button>
+
+      <div className="mt-5 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-600">
+        <span className="font-semibold text-slate-700">Security &amp; MFA Notice:</span>{" "}
+        Microsoft Entra ID sign-ins require verified Multi-Factor Authentication (MFA). All
+        clinical sessions are hospital-scoped and audited.
       </div>
     </section>
   );

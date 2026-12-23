@@ -97,6 +97,12 @@ class UserAccount(Base):
     audit_events: Mapped[list["AuditEvent"]] = relationship(
         "AuditEvent", back_populates="actor_user", passive_deletes=True
     )
+    local_credential: Mapped["UserLocalCredential | None"] = relationship(
+        "UserLocalCredential",
+        back_populates="user_account",
+        uselist=False,
+        passive_deletes=True,
+    )
 
 
 class Role(Base):
@@ -156,3 +162,162 @@ class UserRole(Base):
         "UserAccount", back_populates="user_roles", passive_deletes=True
     )
     role: Mapped["Role"] = relationship("Role", back_populates="user_roles", passive_deletes=True)
+
+
+class UserLocalCredential(Base):
+    """Optional MediConnect local password credential linked to a UserAccount."""
+
+    __tablename__ = "UserLocalCredential"
+    __table_args__ = (
+        UniqueConstraint("UserID", name="UQ_UserLocalCredential_UserID"),
+        CheckConstraint(
+            "HashAlgorithm IN (N'argon2id')",
+            name="CK_UserLocalCredential_HashAlgorithm",
+        ),
+        CheckConstraint(
+            "FailedLoginAttempts >= 0",
+            name="CK_UserLocalCredential_FailedLoginAttempts",
+        ),
+    )
+
+    credential_id: Mapped[int] = mapped_column(
+        "CredentialID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        "UserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    password_hash: Mapped[str] = mapped_column("PasswordHash", NVARCHAR(500), nullable=False)
+    hash_algorithm: Mapped[str] = mapped_column(
+        "HashAlgorithm",
+        NVARCHAR(40),
+        nullable=False,
+        server_default=text("N'argon2id'"),
+    )
+    is_enabled: Mapped[bool] = mapped_column(
+        "IsEnabled", BIT, nullable=False, server_default=text("1")
+    )
+    must_change_password: Mapped[bool] = mapped_column(
+        "MustChangePassword", BIT, nullable=False, server_default=text("0")
+    )
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        "EmailVerifiedAt", DATETIME2(precision=3), nullable=True
+    )
+    password_updated_at: Mapped[datetime | None] = mapped_column(
+        "PasswordUpdatedAt", DATETIME2(precision=3), nullable=True
+    )
+    failed_login_attempts: Mapped[int] = mapped_column(
+        "FailedLoginAttempts", Integer, nullable=False, server_default=text("0")
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(
+        "LockedUntil", DATETIME2(precision=3), nullable=True
+    )
+    last_failed_login_at: Mapped[datetime | None] = mapped_column(
+        "LastFailedLoginAt", DATETIME2(precision=3), nullable=True
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(
+        "LastLoginAt", DATETIME2(precision=3), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        "UpdatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    user_account: Mapped["UserAccount"] = relationship(
+        "UserAccount", back_populates="local_credential", passive_deletes=True
+    )
+
+
+class AuthActionToken(Base):
+    """Single-use, time-limited, hash-stored tokens for doctor activation, reset, and linking."""
+
+    __tablename__ = "AuthActionToken"
+    __table_args__ = (
+        UniqueConstraint("TokenHash", name="UQ_AuthActionToken_TokenHash"),
+        CheckConstraint(
+            "TokenType IN (N'DoctorActivation', N'PasswordReset', N'LocalAuthEnrollment')",
+            name="CK_AuthActionToken_TokenType",
+        ),
+        CheckConstraint(
+            "Status IN (N'Pending', N'Consumed', N'Revoked', N'Expired')",
+            name="CK_AuthActionToken_Status",
+        ),
+        Index(
+            "IX_AuthActionToken_UserID_Type_Status",
+            "UserID",
+            "TokenType",
+            "Status",
+        ),
+        Index("IX_AuthActionToken_MembershipID", "MembershipID"),
+        Index("IX_AuthActionToken_InvitationID", "InvitationID"),
+    )
+
+    token_id: Mapped[int] = mapped_column(
+        "TokenID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        "UserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    hospital_id: Mapped[int | None] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    membership_id: Mapped[int | None] = mapped_column(
+        "MembershipID",
+        BigInteger,
+        ForeignKey("HospitalMembership.MembershipID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    invitation_id: Mapped[int | None] = mapped_column(
+        "InvitationID",
+        BigInteger,
+        ForeignKey(
+            "HospitalAdminInvitation.InvitationID", ondelete="NO ACTION", onupdate="NO ACTION"
+        ),
+        nullable=True,
+    )
+    token_type: Mapped[str] = mapped_column("TokenType", NVARCHAR(40), nullable=False)
+    token_hash: Mapped[str] = mapped_column("TokenHash", NVARCHAR(128), nullable=False)
+    target_email: Mapped[str] = mapped_column("TargetEmail", NVARCHAR(254), nullable=False)
+    status: Mapped[str] = mapped_column(
+        "Status",
+        NVARCHAR(20),
+        nullable=False,
+        server_default=text("N'Pending'"),
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        "ExpiresAt", DATETIME2(precision=3), nullable=False
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        "ConsumedAt", DATETIME2(precision=3), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        "RevokedAt", DATETIME2(precision=3), nullable=True
+    )
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        "CreatedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )

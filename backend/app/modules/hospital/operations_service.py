@@ -161,7 +161,14 @@ from app.modules.hospital.registry import (
     KEY_SEC_SESSION_IDLE_MINUTES,
     REQUIRED_DATA_KEYS,
 )
-from app.modules.identity.models import Role, UserAccount, UserRole
+from app.modules.identity.doctor_auth_service import DoctorAuthService
+from app.modules.identity.models import (
+    AuthActionToken,
+    Role,
+    UserAccount,
+    UserLocalCredential,
+    UserRole,
+)
 from app.modules.patient.models import Patient, PatientConsent
 from app.modules.platform.schemas import AuditLogItem
 from app.modules.platform.service import PENDING_INVITE_PREFIX, _derive_membership_status
@@ -1202,6 +1209,39 @@ class HospitalOperationsService:
                     invited_by_user_id=context.user_id,
                 )
                 self._session.add(inv_record)
+            elif payload.auth_method == "local_password":
+                activation_redirect = (
+                    f"{settings.doctor_portal_base_url.strip().rstrip('/')}/auth/activate"
+                )
+                inv_record = HospitalAdminInvitation(
+                    hospital_id=hid,
+                    membership_id=hm.membership_id,
+                    user_id=user.user_id,
+                    invited_email=payload.email,
+                    display_name=user.display_name,
+                    invitation_status="Pending",
+                    delivery_status="not_configured",
+                    delivery_detail="Issuing MediConnect Doctor activation link.",
+                    redirect_url=activation_redirect,
+                    send_count=1,
+                    last_sent_at=now_utc,
+                    expires_at=expires_at,
+                    invited_by_user_id=context.user_id,
+                )
+                self._session.add(inv_record)
+                self._session.flush()
+                DoctorAuthService(self._session).create_doctor_activation_token_and_send_email(
+                    user=user,
+                    hospital=hosp,
+                    membership=hm,
+                    invitation=inv_record,
+                    inviter_name="Hospital Administrator",
+                    invited_by_user_id=context.user_id,
+                    correlation_id=correlation_id,
+                )
+                inv_status = inv_record.invitation_status
+                del_status = inv_record.delivery_status
+                del_detail = inv_record.delivery_detail
             else:
                 # Commit doctor + membership + invitation reservation BEFORE calling Graph
                 lease_token = uuid.uuid4().hex
@@ -1774,6 +1814,45 @@ class HospitalOperationsService:
             delivery_note = "Existing verified Microsoft Entra ID account activated for hospital."
             self._session.add(inv_record)
             self._session.flush()
+        elif payload.auth_method == "local_password":
+            if payload.role_name != RoleName.DOCTOR.value:
+                raise DomainValidationError(
+                    "Local password invitations are supported only for Doctor accounts."
+                )
+            activation_redirect = (
+                f"{settings.doctor_portal_base_url.strip().rstrip('/')}/auth/activate"
+            )
+            inv_record = HospitalAdminInvitation(
+                hospital_id=hid,
+                membership_id=membership.membership_id,
+                user_id=user.user_id,
+                invited_email=payload.email,
+                display_name=payload.full_name,
+                invitation_status="Pending",
+                delivery_status="not_configured",
+                delivery_detail="Issuing MediConnect Doctor activation link.",
+                redirect_url=activation_redirect,
+                send_count=1,
+                last_sent_at=now,
+                expires_at=expires_at,
+                invited_by_user_id=context.user_id,
+            )
+            self._session.add(inv_record)
+            self._session.flush()
+            DoctorAuthService(self._session).create_doctor_activation_token_and_send_email(
+                user=user,
+                hospital=hosp,
+                membership=membership,
+                invitation=inv_record,
+                inviter_name="Hospital Administrator",
+                invited_by_user_id=context.user_id,
+                correlation_id=correlation_id,
+            )
+            delivery_note = (
+                inv_record.delivery_detail
+                or "MediConnect Doctor activation token issued."
+            )
+            self._session.flush()
         else:
             # Commit atomic DB reservation BEFORE calling Microsoft Graph
             lease_token = uuid.uuid4().hex
@@ -2275,10 +2354,21 @@ class HospitalOperationsService:
 
         now = datetime.now(UTC)
         if action == "activate":
-            if user.external_subject_id.startswith(PENDING_INVITE_PREFIX):
+            local_cred = self._session.execute(
+                select(UserLocalCredential).where(UserLocalCredential.user_id == user.user_id)
+            ).scalar_one_or_none()
+            has_verified_local = bool(
+                local_cred is not None
+                and local_cred.is_enabled
+                and local_cred.email_verified_at is not None
+            )
+            if (
+                user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
+                and not has_verified_local
+            ):
                 raise DomainValidationError(
                     "Cannot activate access before the user completes "
-                    "Entra ID identity verification."
+                    "identity verification."
                 )
             membership.is_active = True
             event_type = "HospitalStaffAccessActivated"
@@ -2293,6 +2383,15 @@ class HospitalOperationsService:
                 latest_inv.invitation_status = "Revoked"
                 latest_inv.revoked_at = now
                 latest_inv.updated_at = now
+            pending_action_tokens = self._session.execute(
+                select(AuthActionToken).where(
+                    AuthActionToken.membership_id == membership_id,
+                    AuthActionToken.status == "Pending",
+                )
+            ).scalars().all()
+            for tok in pending_action_tokens:
+                tok.status = "Revoked"
+                tok.revoked_at = now
             event_type = "HospitalStaffAccessRevoked"
             summary = f"Revoked {role.role_name} access/invitation for '{user.email}'."
 

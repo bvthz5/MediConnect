@@ -78,7 +78,7 @@ export interface ApiHealthResponse {
   registered_modules: ModuleManifestItem[];
 }
 
-export type AccountStatus = "Active" | "Disabled" | "Pending";
+export type AccountStatus = "Active" | "Disabled" | "Pending" | "Suspended" | "Deprovisioned";
 
 export type HospitalStatus = "Active" | "Inactive" | "Suspended" | "Pending";
 
@@ -103,6 +103,95 @@ export interface CurrentPrincipal {
   patient_id?: number | null;
   doctor_id?: number | null;
   hospital_memberships?: HospitalMembershipSummary[];
+  auth_method?: "entra" | "dev_mock" | "local_password";
+  must_change_password?: boolean;
+}
+
+export interface DoctorPasswordLoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface DoctorPasswordLoginResponse {
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  must_change_password: boolean;
+  user_id: number;
+  email: string;
+  display_name: string;
+  auth_method: "local_password";
+}
+
+export type DoctorActivationTokenState =
+  | "valid"
+  | "expired"
+  | "revoked"
+  | "consumed"
+  | "invalid";
+
+export interface DoctorActivationStatusResponse {
+  status: DoctorActivationTokenState;
+  email_masked: string | null;
+  hospital_name: string | null;
+  doctor_name: string | null;
+  expires_at: string | null;
+  detail: string;
+}
+
+export interface DoctorActivateAccountRequest {
+  token: string;
+  password: string;
+  confirm_password: string;
+}
+
+export interface DoctorActivateAccountResponse {
+  status: "activated";
+  email: string;
+  hospital_name: string | null;
+  message: string;
+}
+
+export interface DoctorChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+  confirm_password: string;
+}
+
+export interface DoctorChangePasswordResponse {
+  status: "password_updated";
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  must_change_password: boolean;
+  message: string;
+}
+
+export interface DoctorForgotPasswordRequest {
+  email: string;
+}
+
+export interface DoctorResetPasswordRequest {
+  token: string;
+  new_password: string;
+  confirm_password: string;
+}
+
+export interface DoctorGenericMessageResponse {
+  status: string;
+  message: string;
+}
+
+export interface DoctorLinkLocalPasswordRequest {
+  new_password: string;
+  confirm_password: string;
+}
+
+export interface DoctorLinkLocalPasswordResponse {
+  status: "local_password_linked";
+  email: string;
+  entra_oid_preserved: boolean;
+  message: string;
 }
 
 export interface PatientRegistrationRequest {

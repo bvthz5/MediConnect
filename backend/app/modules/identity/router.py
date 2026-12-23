@@ -39,6 +39,7 @@ async def read_current_principal(
         principal,
         principal.roles,
         require_mfa=True,
+        allow_pending_password_change=True,
         correlation_id=correlation_id,
     )
     return CurrentPrincipalResponse(
@@ -63,6 +64,8 @@ async def read_current_principal(
             )
             for m in principal.hospital_memberships
         ],
+        auth_method=principal.auth_method,
+        must_change_password=principal.must_change_password,
     )
 
 

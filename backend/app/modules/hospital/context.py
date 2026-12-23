@@ -256,8 +256,15 @@ class HospitalContextService:
                 error_code="hospital_access_denied",
             )
 
+        if principal.must_change_password:
+            raise AuthorizationError(
+                "You must change your password before accessing hospital clinical resources.",
+                error_code="PASSWORD_CHANGE_REQUIRED",
+            )
+
         if (
-            resolved_role in {RoleName.HOSPITAL_ADMIN, RoleName.DOCTOR}
+            principal.auth_method != "local_password"
+            and resolved_role in {RoleName.HOSPITAL_ADMIN, RoleName.DOCTOR}
             and principal.mfa_verified is not True
         ):
             emit_security_event(

@@ -38,6 +38,8 @@ class AuthenticatedPrincipal:
     patient_id: int | None = None
     doctor_id: int | None = None
     hospital_memberships: tuple[HospitalMembershipRecord, ...] = ()
+    auth_method: str = "entra"
+    must_change_password: bool = False
 
     def has_role(self, role: RoleName) -> bool:
         return role in self.roles
@@ -71,6 +73,8 @@ class CurrentPrincipalResponse(BaseModel):
     patient_id: int | None = None
     doctor_id: int | None = None
     hospital_memberships: list[HospitalMembershipSummary] = Field(default_factory=list)
+    auth_method: str = "entra"
+    must_change_password: bool = False
 
 
 class PatientRegistrationRequest(BaseModel):

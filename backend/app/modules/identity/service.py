@@ -498,10 +498,32 @@ class IdentityService:
         correlation_id: str | None = None,
     ) -> AuthenticatedPrincipal:
         """Resolve a verified JWT principal against the database without trusting token roles."""
-        account = self._repository.get_user_by_external_identity(
-            identity_provider=token_user.identity_provider.value,
-            external_subject_id=token_user.subject_id,
-        )
+        must_change_password = False
+        if token_user.auth_method == "local_password":
+            if token_user.local_user_id is None:
+                raise AuthorizationError("Invalid local authentication principal.")
+            account = self._repository.get_user_by_id(user_id=token_user.local_user_id)
+            cred_state = self._repository.get_local_credential_state(
+                user_id=token_user.local_user_id
+            )
+            if account is None or cred_state is None or not cred_state[0]:
+                self._record_denial_audit_safely(
+                    actor_user_id=token_user.local_user_id,
+                    event_type="AuthLocalCredentialDisabled",
+                    entity_name="UserLocalCredential",
+                    entity_id=str(token_user.local_user_id),
+                    event_summary="Rejected local-password token with disabled/missing credential.",
+                    correlation_id=correlation_id,
+                )
+                raise AuthorizationError(
+                    "Local password authentication is not enabled for this account."
+                )
+            must_change_password = cred_state[1]
+        else:
+            account = self._repository.get_user_by_external_identity(
+                identity_provider=token_user.identity_provider.value,
+                external_subject_id=token_user.subject_id,
+            )
         if account is None:
             if (
                 token_user.identity_provider == IdentityProvider.ENTRA_ID
@@ -653,6 +675,8 @@ class IdentityService:
             patient_id=patient_id,
             doctor_id=doctor_id,
             hospital_memberships=hospital_memberships,
+            auth_method=token_user.auth_method,
+            must_change_password=must_change_password,
         )
 
     def _record_denial_audit_safely(
@@ -692,6 +716,7 @@ class IdentityService:
         allowed_roles: set[RoleName] | frozenset[RoleName],
         *,
         require_mfa: bool = True,
+        allow_pending_password_change: bool = False,
         correlation_id: str | None = None,
         hospital_id: int | None = None,
     ) -> AuthenticatedPrincipal:
@@ -708,8 +733,26 @@ class IdentityService:
             )
             raise AuthorizationError("You do not have permission to perform this operation.")
 
+        if principal.must_change_password and not allow_pending_password_change:
+            self._record_denial_audit_safely(
+                actor_user_id=principal.user_id,
+                event_type="AuthzPasswordChangeRequired",
+                entity_name="UserLocalCredential",
+                entity_id=str(principal.user_id),
+                event_summary=(
+                    "Blocked access until mandatory first-login password change completes."
+                ),
+                correlation_id=correlation_id,
+                hospital_id=hospital_id,
+            )
+            raise AuthorizationError(
+                "You must change your password before accessing MediConnect.",
+                error_code="PASSWORD_CHANGE_REQUIRED",
+            )
+
         if (
-            require_mfa
+            principal.auth_method != "local_password"
+            and require_mfa
             and principal.has_any_role(_MFA_REQUIRED_ROLES)
             and not principal.mfa_verified
         ):

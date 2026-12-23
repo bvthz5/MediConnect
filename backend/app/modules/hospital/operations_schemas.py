@@ -212,6 +212,7 @@ class HospitalDoctorCreateRequest(BaseModel):
     department_ids: list[int] = Field(default_factory=list)
     specialization_ids: list[int] = Field(default_factory=list)
     send_invitation: bool = False
+    auth_method: Literal["entra_b2b", "local_password"] = "entra_b2b"
 
     @field_validator("first_name", "last_name", "professional_registration_no")
     @classmethod
@@ -319,6 +320,7 @@ class HospitalStaffInviteRequest(BaseModel):
         validation_alias=AliasChoices("email", "work_email"),
     )
     role_name: HospitalStaffRoleValue = "HospitalAdmin"
+    auth_method: Literal["entra_b2b", "local_password"] = "entra_b2b"
 
     @field_validator("full_name")
     @classmethod

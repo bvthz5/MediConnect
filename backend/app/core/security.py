@@ -11,13 +11,14 @@ Supports:
 
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import jwt
 from jwt import InvalidTokenError
 
 from app.core.config import Settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
+from app.core.local_jwt import LOCAL_JWT_ISSUER, verify_doctor_local_access_token
 from app.core.logging import get_logger
 from app.core.telemetry import SecurityEventName, emit_security_event
 from app.core.token_revocation import (
@@ -45,6 +46,9 @@ class AuthenticatedUser:
     email: str | None = None
     display_name: str | None = None
     mfa_verified: bool = False
+    auth_method: Literal["entra", "dev_mock", "local_password"] = "entra"
+    local_user_id: int | None = None
+    must_change_password: bool = False
     raw_claims: dict[str, Any] = field(default_factory=dict)
 
     def has_role(self, role: RoleName) -> bool:
@@ -110,10 +114,70 @@ class TokenVerifier:
             )
             raise AuthenticationError("Session token has been revoked. Please sign in again.")
 
-        if self._settings.auth_mode == "dev_mock":
+        if self._settings.auth_mode == "dev_mock" and token.strip().startswith("dev:"):
             return self._verify_dev_mock_token(token)
 
+        # Route MediConnect local-password HS256 JWTs only when iss == LOCAL_JWT_ISSUER
+        try:
+            unverified_claims = jwt.decode(
+                token,
+                options={"verify_signature": False, "verify_exp": False, "verify_aud": False},
+            )
+        except InvalidTokenError:
+            unverified_claims = {}
+
+        if (
+            isinstance(unverified_claims, dict)
+            and str(unverified_claims.get("iss") or "").strip() == LOCAL_JWT_ISSUER
+        ):
+            return self._verify_local_password_jwt(token)
+
         return await self._verify_entra_jwt(token)
+
+    def _verify_local_password_jwt(self, token: str) -> AuthenticatedUser:
+        """Validate a MediConnect local-password Doctor JWT and check revocation state."""
+        verified = verify_doctor_local_access_token(self._settings, token)
+        raw_uid = verified.get("uid")
+        if not isinstance(raw_uid, int):
+            raise AuthenticationError("Local session token is missing valid user identifier.")
+
+        subject = f"local-user:{raw_uid}"
+        raw_jti = verified.get("jti")
+        token_jti = str(raw_jti).strip() if isinstance(raw_jti, str) and raw_jti.strip() else None
+        raw_iat = verified.get("iat")
+        token_iat = float(raw_iat) if isinstance(raw_iat, (int, float)) else None
+        revocation_store = get_token_revocation_store()
+        try:
+            is_revoked = (
+                (token_jti and revocation_store.is_token_revoked(token, jti=token_jti))
+                or revocation_store.is_subject_revoked(subject, issued_at=token_iat)
+            )
+        except TokenRevocationUnavailableError as exc:
+            raise AuthenticationError(
+                "Authentication service cannot verify session revocation state."
+            ) from exc
+        if is_revoked:
+            emit_security_event(
+                SecurityEventName.AUTHENTICATION_TOKEN_REJECTED,
+                severity="HIGH",
+                outcome="DENIED",
+                reason_code="TOKEN_REVOKED",
+                metadata={"auth_method": "local_password"},
+            )
+            raise AuthenticationError("Session token has been revoked. Please sign in again.")
+
+        return AuthenticatedUser(
+            subject_id=subject,
+            identity_provider=IdentityProvider.ENTRA_ID,
+            roles=frozenset({RoleName.DOCTOR}),
+            email=verified.get("email"),
+            display_name=verified.get("name"),
+            mfa_verified=False,
+            auth_method="local_password",
+            local_user_id=raw_uid,
+            must_change_password=bool(verified.get("must_change_password", False)),
+            raw_claims=verified,
+        )
 
     def _verify_dev_mock_token(self, token: str) -> AuthenticatedUser:
         """Strictly local-only deterministic token format: `dev:<role>:<subject>[:mfa]`.

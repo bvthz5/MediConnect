@@ -9,7 +9,19 @@ import type {
   DepartmentResponse,
   DepartmentUpdateRequest,
   GlobalSpecializationCatalogResponse,
+  DoctorActivateAccountRequest,
+  DoctorActivateAccountResponse,
+  DoctorActivationStatusResponse,
+  DoctorChangePasswordRequest,
+  DoctorChangePasswordResponse,
+  DoctorForgotPasswordRequest,
+  DoctorGenericMessageResponse,
   DoctorLeaveCreateRequest,
+  DoctorLinkLocalPasswordRequest,
+  DoctorLinkLocalPasswordResponse,
+  DoctorPasswordLoginRequest,
+  DoctorPasswordLoginResponse,
+  DoctorResetPasswordRequest,
   DoctorStatus,
   ErrorDetail,
   ErrorEnvelope,
@@ -147,6 +159,7 @@ const GLOBAL_OR_SELF_SCOPED_PREFIXES = [
   "/api/v1/health",
   "/api/v1/identity/me",
   "/api/v1/identity/logout",
+  "/api/v1/auth/doctor",
   "/api/v1/identity/register/patient",
   "/api/v1/identity/invitations/accept",
   "/api/v1/patients/me",
@@ -635,6 +648,25 @@ export interface MediConnectApiClient {
     specializationId: number,
     isActive: boolean,
   ) => Promise<PlatformHospitalSpecializationAdoptionItem>;
+  doctorLoginWithPassword: (
+    payload: DoctorPasswordLoginRequest,
+  ) => Promise<DoctorPasswordLoginResponse>;
+  getDoctorActivationStatus: (token: string) => Promise<DoctorActivationStatusResponse>;
+  activateDoctorAccount: (
+    payload: DoctorActivateAccountRequest,
+  ) => Promise<DoctorActivateAccountResponse>;
+  changeDoctorPassword: (
+    payload: DoctorChangePasswordRequest,
+  ) => Promise<DoctorChangePasswordResponse>;
+  forgotDoctorPassword: (
+    payload: DoctorForgotPasswordRequest,
+  ) => Promise<DoctorGenericMessageResponse>;
+  resetDoctorPassword: (
+    payload: DoctorResetPasswordRequest,
+  ) => Promise<DoctorGenericMessageResponse>;
+  linkDoctorLocalPassword: (
+    payload: DoctorLinkLocalPasswordRequest,
+  ) => Promise<DoctorLinkLocalPasswordResponse>;
 }
 
 /**
@@ -1960,6 +1992,67 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.post<PlatformHospitalSpecializationAdoptionItem>(
         `/api/v1/platform/clinical/hospitals/${hospitalId}/specializations/${specializationId}/toggle`,
         { is_active: isActive },
+      );
+      return response.data;
+    },
+    async doctorLoginWithPassword(
+      payload: DoctorPasswordLoginRequest,
+    ): Promise<DoctorPasswordLoginResponse> {
+      const response = await http.post<DoctorPasswordLoginResponse>(
+        "/api/v1/auth/doctor/login",
+        payload,
+      );
+      return response.data;
+    },
+    async getDoctorActivationStatus(token: string): Promise<DoctorActivationStatusResponse> {
+      const response = await http.get<DoctorActivationStatusResponse>(
+        "/api/v1/auth/doctor/activation-status",
+        { params: { token } },
+      );
+      return response.data;
+    },
+    async activateDoctorAccount(
+      payload: DoctorActivateAccountRequest,
+    ): Promise<DoctorActivateAccountResponse> {
+      const response = await http.post<DoctorActivateAccountResponse>(
+        "/api/v1/auth/doctor/activate",
+        payload,
+      );
+      return response.data;
+    },
+    async changeDoctorPassword(
+      payload: DoctorChangePasswordRequest,
+    ): Promise<DoctorChangePasswordResponse> {
+      const response = await http.post<DoctorChangePasswordResponse>(
+        "/api/v1/auth/doctor/change-password",
+        payload,
+      );
+      return response.data;
+    },
+    async forgotDoctorPassword(
+      payload: DoctorForgotPasswordRequest,
+    ): Promise<DoctorGenericMessageResponse> {
+      const response = await http.post<DoctorGenericMessageResponse>(
+        "/api/v1/auth/doctor/forgot-password",
+        payload,
+      );
+      return response.data;
+    },
+    async resetDoctorPassword(
+      payload: DoctorResetPasswordRequest,
+    ): Promise<DoctorGenericMessageResponse> {
+      const response = await http.post<DoctorGenericMessageResponse>(
+        "/api/v1/auth/doctor/reset-password",
+        payload,
+      );
+      return response.data;
+    },
+    async linkDoctorLocalPassword(
+      payload: DoctorLinkLocalPasswordRequest,
+    ): Promise<DoctorLinkLocalPasswordResponse> {
+      const response = await http.post<DoctorLinkLocalPasswordResponse>(
+        "/api/v1/auth/doctor/link-local-password",
+        payload,
       );
       return response.data;
     },

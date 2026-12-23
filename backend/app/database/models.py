@@ -34,7 +34,13 @@ from app.modules.hospital.models import (
     HospitalSpecialization,
     Specialization,
 )
-from app.modules.identity.models import Role, UserAccount, UserRole
+from app.modules.identity.models import (
+    AuthActionToken,
+    Role,
+    UserAccount,
+    UserLocalCredential,
+    UserRole,
+)
 
 # Wave 11: Notification
 from app.modules.notification.models import Notification, NotificationDelivery
@@ -60,6 +66,7 @@ __all__ = [
     "Appointment",
     "AppointmentSlot",
     "AuditEvent",
+    "AuthActionToken",
     "Consultation",
     "ConsultationNote",
     "Department",
@@ -90,6 +97,7 @@ __all__ = [
     "Specialization",
     "TelehealthSession",
     "UserAccount",
+    "UserLocalCredential",
     "UserRole",
     "WaitingListEntry",
 ]

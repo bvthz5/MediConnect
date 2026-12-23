@@ -43,6 +43,15 @@ class InMemoryIdentityRepository:
     ) -> UserAccountRecord | None:
         return self.users.get((identity_provider, external_subject_id))
 
+    def get_user_by_id(self, *, user_id: int) -> UserAccountRecord | None:
+        for user in self.users.values():
+            if user.user_id == user_id:
+                return user
+        return None
+
+    def get_local_credential_state(self, *, user_id: int) -> tuple[bool, bool] | None:
+        return None
+
     def get_active_roles_for_user(self, *, user_id: int) -> list[RoleName]:
         return list(self.roles.get(user_id, []))
 

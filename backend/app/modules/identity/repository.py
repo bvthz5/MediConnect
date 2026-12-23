@@ -28,7 +28,7 @@ from app.modules.hospital.models import (
     HospitalMembership,
     HospitalPatient,
 )
-from app.modules.identity.models import Role, UserAccount, UserRole
+from app.modules.identity.models import Role, UserAccount, UserLocalCredential, UserRole
 from app.modules.identity.schemas import (
     PRIVACY_NOTICE_POLICY_VERSION,
     AuthenticatedPrincipal,
@@ -70,6 +70,10 @@ class IdentityRepositoryProtocol(Protocol):
     def get_user_by_external_identity(
         self, *, identity_provider: str, external_subject_id: str
     ) -> UserAccountRecord | None: ...
+
+    def get_user_by_id(self, *, user_id: int) -> UserAccountRecord | None: ...
+
+    def get_local_credential_state(self, *, user_id: int) -> tuple[bool, bool] | None: ...
 
     def get_active_roles_for_user(self, *, user_id: int) -> list[RoleName]: ...
 
@@ -146,6 +150,30 @@ class SqlIdentityRepository:
             display_name=row.display_name,
             account_status=row.account_status,
         )
+
+    def get_user_by_id(self, *, user_id: int) -> UserAccountRecord | None:
+        stmt = select(UserAccount).where(UserAccount.user_id == user_id)
+        row = self._session.execute(stmt).scalar_one_or_none()
+        if row is None:
+            return None
+        return UserAccountRecord(
+            user_id=row.user_id,
+            identity_provider=row.identity_provider,
+            external_subject_id=row.external_subject_id,
+            email=row.email,
+            display_name=row.display_name,
+            account_status=row.account_status,
+        )
+
+    def get_local_credential_state(self, *, user_id: int) -> tuple[bool, bool] | None:
+        stmt = select(
+            UserLocalCredential.is_enabled,
+            UserLocalCredential.must_change_password,
+        ).where(UserLocalCredential.user_id == user_id)
+        row = self._session.execute(stmt).one_or_none()
+        if row is None:
+            return None
+        return bool(row[0]), bool(row[1])
 
     def get_active_roles_for_user(self, *, user_id: int) -> list[RoleName]:
         stmt = (

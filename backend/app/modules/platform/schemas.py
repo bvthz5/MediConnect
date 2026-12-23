@@ -199,6 +199,8 @@ InvitationDeliveryStatusValue = Literal[
     "account_provisioned",
     "membership_active",
     "delivery_failed",
+    "local_activation_sent",
+    "local_activation_pending",
 ]
 InvitationLifecycleStageValue = Literal[
     "Created",
@@ -843,6 +845,9 @@ class NameChangeDecisionRequest(BaseModel):
 EmailTemplateKeyValue = Literal[
     "hospital_admin_invitation",
     "doctor_invitation",
+    "doctor_local_activation",
+    "password_reset",
+    "password_changed",
     "welcome",
     "invitation_reminder",
     "account_suspended",

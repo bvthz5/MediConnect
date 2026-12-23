@@ -20,6 +20,9 @@ from urllib.parse import urlparse
 EmailTemplateKey = Literal[
     "hospital_admin_invitation",
     "doctor_invitation",
+    "doctor_local_activation",
+    "password_reset",
+    "password_changed",
     "welcome",
     "invitation_reminder",
     "account_suspended",
@@ -41,6 +44,24 @@ SUPPORTED_TEMPLATE_METADATA: dict[EmailTemplateKey, dict[str, str]] = {
         "eyebrow": "Clinical Onboarding",
         "file": "doctor_invitation.html",
         "requires_cta_url": "true",
+    },
+    "doctor_local_activation": {
+        "label": "Doctor Account Activation",
+        "eyebrow": "Doctor Portal Activation",
+        "file": "doctor_local_activation.html",
+        "requires_cta_url": "true",
+    },
+    "password_reset": {
+        "label": "Doctor Password Reset",
+        "eyebrow": "Account Security",
+        "file": "password_reset.html",
+        "requires_cta_url": "true",
+    },
+    "password_changed": {
+        "label": "Doctor Password Changed",
+        "eyebrow": "Security Notice",
+        "file": "password_changed.html",
+        "requires_cta_url": "false",
     },
     "invitation_reminder": {
         "label": "Invitation Reminder",
@@ -200,12 +221,23 @@ def build_sample_template_context(
     support_address: str = "support@mediconnect.example",
 ) -> dict[str, Any]:
     """Return safe, clearly labeled sample values for admin template preview only."""
-    invite_keys = ("hospital_admin_invitation", "doctor_invitation", "invitation_reminder")
+    invite_keys = (
+        "hospital_admin_invitation",
+        "doctor_invitation",
+        "doctor_local_activation",
+        "password_reset",
+        "invitation_reminder",
+    )
     base_url = (
         _validate_https_url(portal_base_url, required=False) or "https://admin.mediconnect.example"
     )
     sample_expiry = datetime.now(UTC) + timedelta(days=7)
-    is_doctor = template_key == "doctor_invitation"
+    is_doctor = template_key in (
+        "doctor_invitation",
+        "doctor_local_activation",
+        "password_reset",
+        "password_changed",
+    )
     return {
         "recipient_name": "Ananya Menon" if is_doctor else "Rohan Nair",
         "recipient_email": "sample.clinician@hospital.example",
@@ -270,6 +302,24 @@ def render_email_template(
             f"Accept your Microsoft Entra ID clinical invitation for {hospital_name}.",
             "Accept Clinical Invitation",
         ),
+        "doctor_local_activation": (
+            f"Activate your {brand_name} Doctor Portal account for {hospital_name}",
+            f"Activate your {brand_name} Doctor account",
+            f"Complete your account setup and create your password for {hospital_name}.",
+            "Activate Account & Set Password",
+        ),
+        "password_reset": (
+            f"Reset your {brand_name} Doctor Portal password",
+            "Reset your Doctor Portal password",
+            f"Use this single-use link to reset your {brand_name} Doctor Portal password.",
+            "Reset Password",
+        ),
+        "password_changed": (
+            f"Your {brand_name} Doctor Portal password was updated",
+            "Password updated",
+            f"Your {brand_name} Doctor Portal password has been changed.",
+            "",
+        ),
         "invitation_reminder": (
             f"Reminder: Complete your {hospital_name} invitation on {brand_name}",
             f"Reminder: Pending invitation for {hospital_name}",
@@ -306,18 +356,38 @@ def render_email_template(
     if is_sample_preview:
         subject = f"[Preview] {subject}"
 
-    detail_rows: list[tuple[str, str]] = [
-        ("Hospital", hospital_name),
-    ]
-    if hospital_code:
-        detail_rows.append(("Hospital Code", hospital_code))
-    detail_rows.append(("Assigned Role", role_name))
+    is_local_auth_template = template_key in (
+        "doctor_local_activation",
+        "password_reset",
+        "password_changed",
+    )
+    detail_rows: list[tuple[str, str]] = []
+    if template_key not in ("password_reset", "password_changed"):
+        detail_rows.append(("Hospital", hospital_name))
+        if hospital_code:
+            detail_rows.append(("Hospital Code", hospital_code))
+        detail_rows.append(("Assigned Role", role_name))
     if recipient_email:
         detail_rows.append(("Account Email", recipient_email))
-    detail_rows.append(("Invited By", inviter_name))
-    detail_rows.append(("Authentication", "Microsoft Entra ID (MFA required)"))
+    if template_key not in ("password_reset", "password_changed"):
+        detail_rows.append(("Invited By", inviter_name))
+    detail_rows.append(
+        (
+            "Authentication",
+            (
+                "MediConnect Doctor Portal (Email & Password)"
+                if is_local_auth_template
+                else "Microsoft Entra ID (MFA required)"
+            ),
+        )
+    )
     if expiry_str:
-        detail_rows.append(("Invitation Expires", expiry_str))
+        detail_rows.append(
+            (
+                "Link Expires" if template_key == "password_reset" else "Invitation Expires",
+                expiry_str,
+            )
+        )
     if reason and template_key in ("account_suspended", "invitation_revoked"):
         detail_rows.append(("Note", reason))
 

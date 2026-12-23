@@ -5,10 +5,12 @@ export type DoctorAuthStatus =
   | "unauthenticated"
   | "loading"
   | "authorized"
+  | "password_change_required"
   | "not_provisioned"
   | "forbidden_role"
   | "mfa_required"
   | "inactive_account"
+  | "suspended_account"
   | "service_unavailable"
   | "error";
 
@@ -19,6 +21,8 @@ export interface DoctorAuthContextValue {
   errorMessage: string | null;
   isSigningIn: boolean;
   signIn: (loginHint?: string) => Promise<void>;
+  signInWithPassword: (email: string, password: string) => Promise<void>;
+  completePasswordChange: (newAccessToken: string) => Promise<void>;
   signOut: () => Promise<void>;
   retryVerification: () => void;
 }

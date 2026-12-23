@@ -89,6 +89,13 @@ class ConflictError(MediConnectError):
     error_code = "conflict"
 
 
+class RateLimitExceededError(MediConnectError):
+    """Raised when an authentication or sensitive endpoint exceeds rate limits."""
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    error_code = "rate_limit_exceeded"
+
+
 class DomainValidationError(MediConnectError):
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
     error_code = "validation_error"

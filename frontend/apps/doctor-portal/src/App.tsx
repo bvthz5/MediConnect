@@ -6,7 +6,11 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { DoctorAuthProvider } from "./auth/DoctorAuthContext";
 import { msalInstance } from "./auth/msalConfig";
 import { useDoctorAuth } from "./auth/useDoctorAuth";
+import { DoctorActivatePage } from "./features/auth/DoctorActivatePage";
+import { DoctorChangePasswordPage } from "./features/auth/DoctorChangePasswordPage";
+import { DoctorForgotPasswordPage } from "./features/auth/DoctorForgotPasswordPage";
 import { DoctorLoginPage } from "./features/auth/DoctorLoginPage";
+import { DoctorResetPasswordPage } from "./features/auth/DoctorResetPasswordPage";
 import { DoctorOverviewPage } from "./features/overview/DoctorOverviewPage";
 import { PlannedDoctorModulePage } from "./features/planned/PlannedDoctorModulePage";
 import { DoctorLayout } from "./layouts/DoctorLayout";
@@ -25,10 +29,21 @@ function createQueryClient() {
 
 function DoctorLoginRoute() {
   const { status } = useDoctorAuth();
+  if (status === "password_change_required") {
+    return <Navigate to="/auth/change-password" replace />;
+  }
   if (status === "authorized") {
     return <Navigate to="/" replace />;
   }
   return <DoctorLoginPage />;
+}
+
+function DoctorChangePasswordRoute() {
+  const { status } = useDoctorAuth();
+  if (status !== "password_change_required" && status !== "authorized") {
+    return <Navigate to="/login" replace />;
+  }
+  return <DoctorChangePasswordPage />;
 }
 
 export interface AppProps {
@@ -45,6 +60,10 @@ export function App({ msal = msalInstance }: AppProps) {
           <BrowserRouter>
             <Routes>
               <Route path="/login" element={<DoctorLoginRoute />} />
+              <Route path="/auth/activate" element={<DoctorActivatePage />} />
+              <Route path="/auth/forgot-password" element={<DoctorForgotPasswordPage />} />
+              <Route path="/auth/reset-password" element={<DoctorResetPasswordPage />} />
+              <Route path="/auth/change-password" element={<DoctorChangePasswordRoute />} />
               <Route element={<DoctorLayout />}>
                 <Route
                   path="/"
