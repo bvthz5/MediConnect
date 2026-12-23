@@ -187,8 +187,12 @@ export function DoctorLoginForm({
   return (
     <section
       aria-labelledby="doctor-login-heading"
-      className="w-full max-w-[430px] rounded-2xl border border-slate-200/90 bg-white p-6 shadow-[0_20px_50px_-24px_rgba(15,23,42,0.22)] sm:p-8"
+      className="relative w-full max-w-[430px] overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-6 shadow-[0_24px_60px_-24px_rgba(11,29,51,0.24)] sm:p-8"
     >
+      <div
+        aria-hidden="true"
+        className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#0B1D33] via-[#0D9488] to-[#2563EB]"
+      />
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-600/20 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-teal-800">
           <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />

@@ -2,19 +2,29 @@
  * Mini 3D-styled Doctor & Clinical Care SVG scene adapted from unDraw "medicine"
  * into MediConnect's dark-navy & teal/cyan palette with GPU-composited motion.
  */
-export function MiniDoctorScene({ className = "h-36 w-48" }: { className?: string }) {
+export function MiniDoctorScene({ className = "h-56 w-full" }: { className?: string }) {
   return (
     <div
       aria-hidden="true"
-      className="relative flex items-center justify-center rounded-xl border border-white/10 bg-[#0B192B]/85 p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_14px_30px_-14px_rgba(13,148,136,0.35)]"
+      className="relative flex w-full items-center justify-center overflow-hidden rounded-xl border border-teal-400/15 bg-gradient-to-b from-[#0D2137]/90 via-[#091829]/95 to-[#071220] px-4 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_20px_44px_-18px_rgba(13,148,136,0.42)]"
     >
-      {/* Subtle 3D radial backlight */}
-      <div className="pointer-events-none absolute inset-2 rounded-lg bg-[radial-gradient(circle_at_55%_40%,rgba(45,212,191,0.18)_0%,rgba(37,99,235,0.08)_52%,transparent_78%)]" />
+      {/* 3D radial volumetric glow & perspective horizon */}
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_52%_42%,rgba(45,212,191,0.22)_0%,rgba(37,99,235,0.10)_45%,transparent_76%)]" />
+      <div className="pointer-events-none absolute inset-x-8 bottom-3 h-px bg-gradient-to-r from-transparent via-teal-400/35 to-transparent" />
+
+      {/* Floating telemetry badges for unique clinical SaaS depth */}
+      <div className="pointer-events-none absolute left-3 top-3 hidden items-center gap-1.5 rounded-full border border-teal-400/25 bg-[#071424]/85 px-2.5 py-1 text-[10px] font-medium text-teal-200 shadow-sm sm:inline-flex">
+        <span className="h-1.5 w-1.5 rounded-full bg-teal-400 animate-pulse" />
+        <span>Care Network Active</span>
+      </div>
+      <div className="pointer-events-none absolute right-3 top-3 hidden items-center gap-1.5 rounded-full border border-sky-400/25 bg-[#071424]/85 px-2.5 py-1 text-[10px] font-medium text-sky-200 shadow-sm sm:inline-flex">
+        <span>72 BPM · Normal Sinus</span>
+      </div>
 
       <svg
         xmlns="http://www.w3.org/2000/svg"
         viewBox="0 0 1105.04 782.74"
-        className={`relative z-10 mc-float-slow drop-shadow-[0_14px_18px_rgba(0,0,0,0.45)] ${className}`}
+        className={`relative z-10 mc-float-slow drop-shadow-[0_20px_28px_rgba(0,0,0,0.55)] ${className}`}
         role="presentation"
       >
         <defs>

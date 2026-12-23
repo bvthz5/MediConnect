@@ -35,34 +35,43 @@ function ClinicalCareVisual() {
   return (
     <div
       aria-hidden="true"
-      className="mc-illustration-enter relative w-full max-w-[540px] rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-md shadow-[0_24px_60px_-24px_rgba(0,0,0,0.65)]"
+      className="mc-illustration-enter relative w-full max-w-[620px] rounded-2xl border border-white/12 bg-white/[0.045] p-4 backdrop-blur-md shadow-[0_28px_70px_-24px_rgba(0,0,0,0.72)]"
     >
       {/* Top status bar */}
       <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
         <div className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-[#0D9488]" />
-          <span className="text-[11px] font-medium tracking-wide text-slate-300">
+          <span className="h-2 w-2 rounded-full bg-[#2DD4BF] shadow-[0_0_8px_#2DD4BF]" />
+          <span className="text-[11px] font-semibold tracking-wider text-slate-200">
             CLINICAL CARE NETWORK
           </span>
         </div>
-        <span className="rounded-full border border-teal-400/25 bg-teal-400/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-teal-300">
-          Entra MFA Protected
+        <span className="rounded-full border border-teal-400/30 bg-teal-400/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-teal-300">
+          Entra MFA + Local Auth
         </span>
       </div>
 
-      {/* Mini 3D Doctor Illustration + Telemetry */}
-      <div className="mt-3.5 flex items-center gap-3.5">
-        <MiniDoctorScene className="h-28 w-40 shrink-0" />
+      {/* Large Heroic 3D Doctor Illustration */}
+      <div className="mt-3">
+        <MiniDoctorScene className="h-52 w-full xl:h-60" />
+      </div>
 
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="rounded-xl border border-white/10 bg-[#0B192B]/80 px-3.5 py-2">
-            <p className="text-[11px] font-medium text-slate-400">Care Continuity</p>
-            <p className="mt-0.5 text-sm font-semibold text-white">In-Person &amp; Telehealth</p>
-          </div>
-          <div className="rounded-xl border border-white/10 bg-[#0B192B]/80 px-3.5 py-2">
-            <p className="text-[11px] font-medium text-slate-400">Access Boundary</p>
-            <p className="mt-0.5 text-sm font-semibold text-teal-300">Hospital-Scoped RBAC</p>
-          </div>
+      {/* Bottom Telemetry Strip */}
+      <div className="mt-3 grid grid-cols-2 gap-2.5">
+        <div className="rounded-xl border border-white/10 bg-[#0B192B]/85 px-3.5 py-2">
+          <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+            Care Continuity
+          </p>
+          <p className="mt-0.5 text-xs font-semibold text-white sm:text-sm">
+            In-Person &amp; Telehealth
+          </p>
+        </div>
+        <div className="rounded-xl border border-white/10 bg-[#0B192B]/85 px-3.5 py-2">
+          <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+            Access Boundary
+          </p>
+          <p className="mt-0.5 text-xs font-semibold text-teal-300 sm:text-sm">
+            Hospital-Scoped RBAC
+          </p>
         </div>
       </div>
     </div>
@@ -112,29 +121,29 @@ export function DoctorBrandPanel() {
       </div>
 
       {/* Main Storytelling Content (visible tablet & desktop) */}
-      <div className="relative z-10 my-auto hidden py-6 md:flex md:flex-col md:items-start md:justify-center">
-        <div className="mc-reveal-up mc-reveal-delay-1 max-w-xl">
+      <div className="relative z-10 my-auto hidden py-4 md:flex md:flex-col md:items-start md:justify-center">
+        <div className="mc-reveal-up mc-reveal-delay-1 max-w-[620px]">
           <span className="inline-flex items-center gap-2 rounded-full border border-blue-400/25 bg-blue-500/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-blue-200">
             <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB]" aria-hidden="true" />
             Clinician Workspace
           </span>
 
-          <h2 className="mt-4 text-balance text-3xl font-semibold leading-[1.15] tracking-tight text-white lg:text-[38px]">
+          <h2 className="mt-3 text-balance text-3xl font-semibold leading-[1.12] tracking-tight text-white lg:text-[38px]">
             Care Beyond Boundaries.
           </h2>
-          <p className="mt-3 max-w-lg text-pretty text-sm leading-relaxed text-slate-300 lg:text-[15px]">
+          <p className="mt-2.5 max-w-xl text-pretty text-sm leading-relaxed text-slate-300 lg:text-[15px]">
             Your dedicated workspace for delivering exceptional patient care, managing
             appointments, and connecting with your healthcare community.
           </p>
         </div>
 
         {/* Visual Card (desktop & spacious tablet) */}
-        <div className="mt-6 hidden w-full lg:block">
+        <div className="mt-5 hidden w-full lg:block">
           <ClinicalCareVisual />
         </div>
 
         {/* Three Feature Highlights */}
-        <ul className="mc-reveal-up mc-reveal-delay-2 mt-6 grid w-full max-w-xl gap-3">
+        <ul className="mc-reveal-up mc-reveal-delay-2 mt-5 grid w-full max-w-[620px] gap-2.5">
           {FEATURE_HIGHLIGHTS.map((item) => (
             <li
               key={item.title}
