@@ -109,6 +109,9 @@ describe("Doctor Portal Dual Auth, Activation, Password Reset & UI Redesign", ()
     render(<App />);
 
     expect(screen.getByText("Care Beyond Boundaries.")).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: /MediConnect Clinical Care Environment/ }),
+    ).toBeInTheDocument();
     expect(screen.getByText("Intelligent Patient Management")).toBeInTheDocument();
     expect(screen.getByText("Seamless Appointment Coordination")).toBeInTheDocument();
     expect(screen.getByText("Secure Healthcare Collaboration")).toBeInTheDocument();

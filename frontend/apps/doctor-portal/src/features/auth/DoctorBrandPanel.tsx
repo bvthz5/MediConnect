@@ -1,5 +1,5 @@
 import { BrandMark } from "../../components/BrandMark";
-import { MiniDoctorScene } from "./MiniDoctorScene";
+import { HealthcareScene } from "./scene/HealthcareScene";
 
 const FEATURE_HIGHLIGHTS = [
   {
@@ -84,8 +84,8 @@ export function DoctorBrandPanel() {
         </div>
 
         {/* 4. Prominent Central Healthcare Visual */}
-        <div className="mt-6 hidden w-full max-w-[580px] lg:block">
-          <MiniDoctorScene className="h-56 w-full xl:h-64" />
+        <div className="mt-4 w-full max-w-[600px]">
+          <HealthcareScene className="h-44 w-full sm:h-52 md:h-56 lg:h-[268px] xl:h-[300px]" />
         </div>
 
         {/* 5. Three Compact Feature Highlights */}
