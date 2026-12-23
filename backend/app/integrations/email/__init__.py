@@ -15,6 +15,12 @@ from app.integrations.email.contracts import (
     TransactionalEmailReceipt,
     TransactionalEmailType,
 )
+from app.integrations.email.graph_guard import (
+    DisabledEntraDirectoryProvider,
+    DisabledEntraInvitationProvider,
+    LiveGraphBlockedInTestError,
+    is_test_execution_context,
+)
 from app.integrations.email.graph_mail import MicrosoftGraphMailProvider
 from app.integrations.email.microsoft_graph import (
     MicrosoftGraphDirectoryProvider,
@@ -29,6 +35,8 @@ from app.integrations.email.templates import (
 
 __all__ = [
     "AzureCommunicationServicesEmailProvider",
+    "DisabledEntraDirectoryProvider",
+    "DisabledEntraInvitationProvider",
     "EntraB2BInvitationProvider",
     "EntraDirectoryDeletionResult",
     "EntraDirectoryUserProvider",
@@ -37,6 +45,7 @@ __all__ = [
     "GraphInvitationOutcome",
     "GraphInvitationRequest",
     "GraphInvitationResult",
+    "LiveGraphBlockedInTestError",
     "MicrosoftGraphDirectoryProvider",
     "MicrosoftGraphInvitationProvider",
     "MicrosoftGraphMailProvider",
@@ -45,6 +54,7 @@ __all__ = [
     "TransactionalEmailProvider",
     "TransactionalEmailReceipt",
     "TransactionalEmailType",
+    "is_test_execution_context",
     "render_graph_b2b_custom_message",
     "render_hospital_admin_invitation_email",
     "render_transactional_notification_email",

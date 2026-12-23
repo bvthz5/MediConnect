@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.database.session import get_db_session
 from app.integrations.email import (
+    DisabledEntraDirectoryProvider,
     EntraB2BInvitationProvider,
     GraphInvitationRequest,
     GraphInvitationResult,
@@ -27,7 +28,7 @@ from app.modules.hospital.models import HospitalAdminInvitation, HospitalMembers
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.models import Role, UserAccount, UserRole
 from app.modules.identity.repository import SqlIdentityRepository
-from app.modules.platform.router import get_invitation_provider
+from app.modules.platform.router import get_directory_provider, get_invitation_provider
 from app.shared.constants.roles import RoleName
 from tests.api.test_platform_admin import platform_world  # noqa: F401
 from tests.tenant_support import TwoHospitalWorld
@@ -84,6 +85,7 @@ def onboarding_client(
     app.dependency_overrides[get_db_session] = _override_db
     app.dependency_overrides[get_identity_repository] = _override_id_repo
     app.dependency_overrides[get_invitation_provider] = lambda: fake_graph
+    app.dependency_overrides[get_directory_provider] = lambda: DisabledEntraDirectoryProvider()
 
     with TestClient(app) as client:
         yield client, session_factory, fake_graph

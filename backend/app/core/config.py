@@ -14,14 +14,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote_plus
 from uuid import UUID
 
 from pydantic import AliasChoices, Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 from sqlalchemy.engine.url import make_url
 
+from app.core.graph_safety import (
+    TEST_STRIPPED_DOTENV_KEYS,
+    is_test_execution_context,
+)
 from app.core.redirect_validation import validate_invitation_redirect_url
 
 EnvironmentName = Literal["local", "development", "test", "staging", "production"]
@@ -290,6 +294,33 @@ def parse_azure_sql_url(
     )
 
 
+class _TestSafeDotEnvSettingsSource(PydanticBaseSettingsSource):
+    """Filters live Graph/email credentials out of `.env` files during test execution."""
+
+    def __init__(
+        self,
+        settings_cls: type[BaseSettings],
+        wrapped: PydanticBaseSettingsSource,
+    ) -> None:
+        super().__init__(settings_cls)
+        self._wrapped = wrapped
+
+    def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
+        if is_test_execution_context() and field_name.lower() in TEST_STRIPPED_DOTENV_KEYS:
+            return None, field_name, False
+        return self._wrapped.get_field_value(field, field_name)
+
+    def __call__(self) -> dict[str, Any]:
+        values = self._wrapped()
+        if not is_test_execution_context():
+            return values
+        return {
+            key: val
+            for key, val in values.items()
+            if key.lower() not in TEST_STRIPPED_DOTENV_KEYS
+        }
+
+
 class Settings(BaseSettings):
     """Strongly typed runtime configuration for the MediConnect FastAPI backend."""
 
@@ -299,6 +330,23 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Never allow `.env` files to inject live Graph/email credentials in test execution."""
+        return (
+            init_settings,
+            env_settings,
+            _TestSafeDotEnvSettingsSource(settings_cls, dotenv_settings),
+            file_secret_settings,
+        )
 
     # Application metadata
     app_name: str = "MediConnect API"

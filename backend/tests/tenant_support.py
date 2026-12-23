@@ -14,6 +14,10 @@ Identity map (dev_mock token subject -> UserID / profile):
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
+from app.integrations.email import (
+    DisabledEntraDirectoryProvider,
+    DisabledEntraInvitationProvider,
+)
 from app.main import create_app
 from app.modules.hospital.context import HospitalTenantRecord
 from app.modules.hospital.dependencies import (
@@ -22,6 +26,7 @@ from app.modules.hospital.dependencies import (
 )
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.repository import UserAccountRecord
+from app.modules.platform.router import get_directory_provider, get_invitation_provider
 from app.modules.reporting.repository import RawAdminDashboardData, RawDepartmentDoctorCount
 from app.modules.reporting.router import get_reporting_repository
 from app.shared.constants.roles import RoleName
@@ -156,6 +161,12 @@ class TwoHospitalWorld:
         self.app.dependency_overrides[get_hospital_tenant_repository] = lambda: self.tenant_repo
         self.app.dependency_overrides[get_hospital_repository] = lambda: self.hospital_repo
         self.app.dependency_overrides[get_reporting_repository] = lambda: self.reporting_repo
+        self.app.dependency_overrides[get_invitation_provider] = (
+            lambda: DisabledEntraInvitationProvider()
+        )
+        self.app.dependency_overrides[get_directory_provider] = (
+            lambda: DisabledEntraDirectoryProvider()
+        )
         self.client = TestClient(self.app)
 
     def config_payload(self, name: str, reg: str) -> dict[str, object]:

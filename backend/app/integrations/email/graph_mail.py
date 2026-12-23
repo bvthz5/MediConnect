@@ -26,6 +26,11 @@ from app.integrations.email.contracts import (
     TransactionalEmailProvider,
     TransactionalEmailReceipt,
 )
+from app.integrations.email.graph_guard import (
+    LiveGraphBlockedInTestError,
+    enforce_graph_provider_guard,
+    enforce_graph_token_acquisition_guard,
+)
 
 logger = get_logger(__name__)
 
@@ -38,6 +43,24 @@ _GRAPH_VALID_AUDIENCES = frozenset(
         "00000003-0000-0000-c000-000000000000",
     }
 )
+_NON_ROUTABLE_DOMAIN_SUFFIXES = (
+    ".local",
+    ".localhost",
+    ".invalid",
+    ".internal",
+    ".lan",
+    ".home.arpa",
+)
+
+
+def _is_non_routable_recipient_domain(email: str) -> bool:
+    cleaned = (email or "").strip().lower()
+    if "@" not in cleaned:
+        return False
+    _, domain = cleaned.rsplit("@", 1)
+    return domain == "localhost" or any(
+        domain.endswith(suffix) for suffix in _NON_ROUTABLE_DOMAIN_SUFFIXES
+    )
 
 
 def _inspect_graph_mail_permissions(access_token: str) -> str | None:
@@ -113,8 +136,20 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
         self._http_client = http_client
         self._token_provider = token_provider
         self._save_to_sent_items = save_to_sent_items
+        enforce_graph_provider_guard(
+            provider_name="MicrosoftGraphMailProvider",
+            operation="__init__",
+            settings=settings,
+            http_client=http_client,
+            token_provider=token_provider,
+        )
 
     def _acquire_access_token(self) -> str:
+        enforce_graph_token_acquisition_guard(
+            provider_name="MicrosoftGraphMailProvider",
+            settings=self._settings,
+            token_provider=self._token_provider,
+        )
         if self._token_provider is not None:
             return str(self._token_provider())
 
@@ -154,6 +189,13 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
         raise ValueError(f"Unsupported GRAPH_AUTH_MODE: {auth_mode}")
 
     def send_email(self, message: TransactionalEmailMessage) -> TransactionalEmailReceipt:
+        enforce_graph_provider_guard(
+            provider_name="MicrosoftGraphMailProvider",
+            operation="send_email",
+            settings=self._settings,
+            http_client=self._http_client,
+            token_provider=self._token_provider,
+        )
         sender_address = self._settings.email_from_address.strip()
         if not self._settings.is_graph_mail_configured or not sender_address:
             return TransactionalEmailReceipt(
@@ -167,8 +209,37 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
                 ),
             )
 
+        recipient_email = (message.recipient_email or "").strip()
+        if (
+            not recipient_email
+            or any(ch in recipient_email for ch in ("\r", "\n", " "))
+            or "@" not in recipient_email
+            or "." not in recipient_email.rsplit("@", 1)[-1]
+        ):
+            return TransactionalEmailReceipt(
+                accepted=False,
+                provider="microsoft_graph_mail",
+                status="failed",
+                error_code="invalid_recipient_email",
+                error_detail="Recipient email address is invalid.",
+            )
+
+        if _is_non_routable_recipient_domain(recipient_email):
+            return TransactionalEmailReceipt(
+                accepted=False,
+                provider="microsoft_graph_mail",
+                status="failed",
+                error_code="non_routable_recipient_domain",
+                error_detail=(
+                    "Recipient email uses a non-routable local/reserved domain and "
+                    "cannot be sent via Microsoft Graph sendMail."
+                ),
+            )
+
         try:
             access_token = self._acquire_access_token()
+        except LiveGraphBlockedInTestError:
+            raise
         except Exception as exc:
             logger.warning(
                 "graph_mail_token_acquisition_failed",
@@ -195,21 +266,6 @@ class MicrosoftGraphMailProvider(TransactionalEmailProvider):
                 status="failed",
                 error_code="missing_mail_send",
                 error_detail=permission_error,
-            )
-
-        recipient_email = (message.recipient_email or "").strip()
-        if (
-            not recipient_email
-            or any(ch in recipient_email for ch in ("\r", "\n", " "))
-            or "@" not in recipient_email
-            or "." not in recipient_email.rsplit("@", 1)[-1]
-        ):
-            return TransactionalEmailReceipt(
-                accepted=False,
-                provider="microsoft_graph_mail",
-                status="failed",
-                error_code="invalid_recipient_email",
-                error_detail="Recipient email address is invalid.",
             )
 
         if not (message.subject or "").strip():

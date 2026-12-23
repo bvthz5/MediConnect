@@ -1,7 +1,12 @@
 """Shared pytest fixtures for MediConnect backend API, unit, and integration tests."""
 
+import os
 from collections.abc import Generator
 from dataclasses import dataclass, field
+
+# Activate the central Microsoft Graph safety guard before any test module is collected.
+os.environ.setdefault("MEDICONNECT_TEST_MODE", "1")
+os.environ.setdefault("MEDICONNECT_BLOCK_LIVE_GRAPH", "1")
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +20,8 @@ from app.modules.identity.repository import ProvisionPatientResult, UserAccountR
 from app.modules.identity.schemas import AuthenticatedPrincipal, HospitalMembershipRecord
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, IdentityProvider
+
+get_settings.cache_clear()
 
 
 @dataclass
@@ -229,11 +236,13 @@ def build_default_synthetic_identity_repo() -> InMemoryIdentityRepository:
 
 @pytest.fixture(autouse=True)
 def _reset_token_revocation_store() -> Generator[None, None, None]:
-    """Ensure revoked synthetic tokens never leak across isolated test cases."""
+    """Ensure revoked synthetic tokens and cached Settings never leak across test cases."""
+    get_settings.cache_clear()
     store = get_token_revocation_store()
     store.clear()
     yield
     store.clear()
+    get_settings.cache_clear()
 
 
 @pytest.fixture()

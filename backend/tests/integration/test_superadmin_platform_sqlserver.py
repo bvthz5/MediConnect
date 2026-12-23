@@ -24,7 +24,7 @@ from collections.abc import Generator
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, pool, select, text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.database.models  # noqa: F401
@@ -32,70 +32,54 @@ from app.core.config import Settings, get_settings
 from app.database.bootstrap import initialize_database_on_startup
 from app.database.connection import create_database_engine
 from app.database.session import get_db_session
+from app.integrations.email import (
+    DisabledEntraDirectoryProvider,
+    EntraB2BInvitationProvider,
+    GraphInvitationRequest,
+    GraphInvitationResult,
+)
 from app.main import create_app
 from app.modules.audit.models import AuditEvent
 from app.modules.identity.models import Role, UserAccount, UserRole
+from app.modules.platform.router import get_directory_provider, get_invitation_provider
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, IdentityProvider
+from tests.integration._azure_sql_disposable import (
+    PROTECTED_AZURE_SQL_DATABASES,
+    build_disposable_azure_sql_settings,
+    reset_disposable_azure_sql_database,
+)
 
-DISPOSABLE_DB = "MediConnect_SuperAdmin_ValTest"
-PROTECTED_DB = "MediConnectDev"
+
+class _NoOpGraphInvitationProvider(EntraB2BInvitationProvider):
+    """Never calls live Microsoft Graph during SQL Server integration tests."""
+
+    def send_invitation(self, request: GraphInvitationRequest) -> GraphInvitationResult:
+        _ = request
+        return GraphInvitationResult(outcome="not_configured")
+
 
 pytestmark = pytest.mark.skipif(
-    os.getenv("RUN_DB_INTEGRATION_TESTS") != "1",
-    reason="Set RUN_DB_INTEGRATION_TESTS=1 to run live SQL Server integration tests.",
+    os.getenv("RUN_DB_INTEGRATION_TESTS") != "1" or not os.getenv("AZURE_SQL_TEST_DATABASE_URL"),
+    reason=(
+        "Set RUN_DB_INTEGRATION_TESTS=1 and AZURE_SQL_TEST_DATABASE_URL "
+        "to run live Azure SQL integration tests."
+    ),
 )
 
 
 def _disposable_settings() -> Settings:
-    base = get_settings()
-    assert DISPOSABLE_DB != PROTECTED_DB
-    return base.model_copy(
-        update={
-            "db_name": DISPOSABLE_DB,
-            "environment": "local",
-            "auth_mode": "dev_mock",
-            "dev_auth_allow_insecure_local": True,
-            "db_auto_create": True,
-            "db_auto_migrate": True,
-            "db_auto_seed": True,
-            "mediconnect_bootstrap_admin_enabled": False,
-        }
-    )
+    return build_disposable_azure_sql_settings()
 
 
-def _drop_disposable_db(settings: Settings) -> None:
-    assert settings.db_name == DISPOSABLE_DB
-    assert settings.db_name != PROTECTED_DB
-    odbc_str = settings.build_bootstrap_odbc_connection_string(database="master")
-    from urllib.parse import quote_plus
-
-    engine = create_engine(
-        f"mssql+pyodbc:///?odbc_connect={quote_plus(odbc_str)}",
-        isolation_level="AUTOCOMMIT",
-        poolclass=pool.NullPool,
-        future=True,
-    )
-    try:
-        safe = DISPOSABLE_DB.replace("]", "]]")
-        with engine.connect() as conn:
-            conn.execute(
-                text(
-                    f"IF DB_ID('{DISPOSABLE_DB}') IS NOT NULL "
-                    f"BEGIN "
-                    f"ALTER DATABASE [{safe}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
-                    f"DROP DATABASE [{safe}]; "
-                    f"END"
-                )
-            )
-    finally:
-        engine.dispose()
+def _reset_disposable_db(settings: Settings) -> None:
+    reset_disposable_azure_sql_database(settings)
 
 
 @pytest.fixture(scope="module")
 def sqlserver_env() -> Generator[tuple[Settings, sessionmaker[Session]], None, None]:
     settings = _disposable_settings()
-    _drop_disposable_db(settings)
+    _reset_disposable_db(settings)
     init_status = initialize_database_on_startup(settings)
     assert init_status.status == "ready"
     assert init_status.database_exists is True
@@ -111,12 +95,12 @@ def sqlserver_env() -> Generator[tuple[Settings, sessionmaker[Session]], None, N
     try:
         with session_factory() as db:
             row = db.execute(text("SELECT DB_NAME(), version_num FROM dbo.alembic_version")).one()
-            assert str(row[0]) == DISPOSABLE_DB
-            assert str(row[0]) != PROTECTED_DB
+            assert str(row[0]).casefold() == settings.db_name.casefold()
+            assert str(row[0]).casefold() not in PROTECTED_AZURE_SQL_DATABASES
         yield settings, session_factory
     finally:
         engine.dispose()
-        _drop_disposable_db(settings)
+        _reset_disposable_db(settings)
 
 
 def _seed_superadmin(
@@ -168,6 +152,8 @@ def test_sqlserver_superadmin_acceptance_and_clinical_isolation(
             yield db
 
     app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[get_invitation_provider] = lambda: _NoOpGraphInvitationProvider()
+    app.dependency_overrides[get_directory_provider] = lambda: DisabledEntraDirectoryProvider()
 
     sa_headers = {"Authorization": f"Bearer dev:superadmin:{sa_oid}:mfa"}
 

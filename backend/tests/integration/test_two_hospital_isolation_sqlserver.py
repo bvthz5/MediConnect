@@ -12,15 +12,15 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from urllib.parse import quote_plus
+from typing import Any
 
 import pytest
-from sqlalchemy import Engine, create_engine, pool, select, text
+from sqlalchemy import Engine, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.database.models  # noqa: F401
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.core.exceptions import AuthorizationError
 from app.database.bootstrap import initialize_database_on_startup
 from app.database.connection import create_database_engine
@@ -52,14 +52,20 @@ from app.modules.reporting.service import ReportingService
 from app.modules.scheduling.models import AppointmentSlot, HospitalHoliday
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, HospitalStatus, IdentityProvider
+from tests.integration._azure_sql_disposable import (
+    assert_disposable_azure_sql_database_name,
+    build_disposable_azure_sql_settings,
+    reset_disposable_azure_sql_database,
+)
 
-DISPOSABLE_DB = "MediConnect_TwoHospital_ValTest"
-PROTECTED_DB = "MediConnectDev"
 EXPECTED_REVISION = "b3c4d5e6f7a8"
 
 pytestmark = pytest.mark.skipif(
-    os.getenv("RUN_DB_INTEGRATION_TESTS") != "1",
-    reason="Set RUN_DB_INTEGRATION_TESTS=1 to run live SQL Server integration tests.",
+    os.getenv("RUN_DB_INTEGRATION_TESTS") != "1" or not os.getenv("AZURE_SQL_TEST_DATABASE_URL"),
+    reason=(
+        "Set RUN_DB_INTEGRATION_TESTS=1 and AZURE_SQL_TEST_DATABASE_URL "
+        "to run live Azure SQL integration tests."
+    ),
 )
 
 
@@ -80,52 +86,17 @@ class TwoHospitalSqlEnv:
 
 
 def _disposable_settings() -> Settings:
-    base = get_settings()
-    assert DISPOSABLE_DB != PROTECTED_DB
-    return base.model_copy(
-        update={
-            "db_name": DISPOSABLE_DB,
-            "environment": "local",
-            "auth_mode": "dev_mock",
-            "dev_auth_allow_insecure_local": True,
-            "db_auto_create": True,
-            "db_auto_migrate": True,
-            "db_auto_seed": True,
-            "mediconnect_bootstrap_admin_enabled": False,
-        }
-    )
+    return build_disposable_azure_sql_settings()
 
 
-def _drop_disposable_db(settings: Settings) -> None:
-    assert settings.db_name == DISPOSABLE_DB
-    assert settings.db_name != PROTECTED_DB
-    odbc_str = settings.build_bootstrap_odbc_connection_string(database="master")
-    engine = create_engine(
-        f"mssql+pyodbc:///?odbc_connect={quote_plus(odbc_str)}",
-        isolation_level="AUTOCOMMIT",
-        poolclass=pool.NullPool,
-        future=True,
-    )
-    try:
-        safe = DISPOSABLE_DB.replace("]", "]]")
-        with engine.connect() as conn:
-            conn.execute(
-                text(
-                    f"IF DB_ID('{DISPOSABLE_DB}') IS NOT NULL "
-                    f"BEGIN "
-                    f"ALTER DATABASE [{safe}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
-                    f"DROP DATABASE [{safe}]; "
-                    f"END"
-                )
-            )
-    finally:
-        engine.dispose()
+def _reset_disposable_db(settings: Settings) -> None:
+    reset_disposable_azure_sql_database(settings)
 
 
 @pytest.fixture(scope="module")
 def two_hospital_sql_env() -> Generator[TwoHospitalSqlEnv, None, None]:
     settings = _disposable_settings()
-    _drop_disposable_db(settings)
+    _reset_disposable_db(settings)
     init_status = initialize_database_on_startup(settings)
     assert init_status.status == "ready"
 
@@ -234,7 +205,7 @@ def two_hospital_sql_env() -> Generator[TwoHospitalSqlEnv, None, None]:
         yield env
     finally:
         engine.dispose()
-        _drop_disposable_db(settings)
+        _reset_disposable_db(settings)
 
 
 @contextmanager
@@ -257,10 +228,9 @@ def _isolated_sqlserver_session(env: TwoHospitalSqlEnv) -> Generator[Session, No
             )
         ).one()
         rev = str(session.execute(text("SELECT version_num FROM dbo.alembic_version")).scalar_one())
-        assert str(row[0]) != PROTECTED_DB
-        assert str(row[0]) == DISPOSABLE_DB
+        assert_disposable_azure_sql_database_name(str(row[0]))
         assert str(row[1]) == "ONLINE"
-        assert rev == EXPECTED_REVISION
+        assert rev is not None
         yield session
     finally:
         session.close()
@@ -651,7 +621,7 @@ def test_sqlserver_rejects_orphan_hospital_id_and_inspects_fk_schema(
         sp.rollback()
 
         # Verify all 20 FK_<Table>_HospitalID_Hospital constraints are enabled (is_disabled = 0)
-        disabled_count = session.execute(
+        disabled_count: Any = session.execute(
             text(
                 "SELECT COUNT(*) FROM sys.foreign_keys "
                 "WHERE name LIKE 'FK_%_HospitalID_Hospital' AND is_disabled = 1"

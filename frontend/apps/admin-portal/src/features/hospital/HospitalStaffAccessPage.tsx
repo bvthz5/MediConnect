@@ -130,9 +130,14 @@ export function HospitalStaffAccessPage() {
     },
     onError: async (err) => {
       await invalidate();
+      const apiErr = err instanceof ApiRequestError ? err : null;
+      const isTenantBlocked = apiErr?.errorCode === "tenant_invitations_blocked";
+      const httpTag = apiErr?.graphHttpStatus ? ` (Graph HTTP ${apiErr.graphHttpStatus})` : "";
       pushToast({
         tone: "error",
-        title: "Invitation submission failed",
+        title: isTenantBlocked
+          ? `Invitation blocked by Microsoft Entra${httpTag}`
+          : `Invitation submission failed${httpTag}`,
         description: errMsg(err, "Unable to resend invitation."),
       });
     },

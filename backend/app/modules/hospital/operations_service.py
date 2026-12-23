@@ -27,6 +27,7 @@ from app.core.exceptions import (
     NotFoundError,
 )
 from app.integrations.email import (
+    DisabledEntraInvitationProvider,
     EntraB2BInvitationProvider,
     GraphInvitationRequest,
     MicrosoftGraphInvitationProvider,
@@ -221,7 +222,12 @@ class HospitalOperationsService:
     @property
     def invitation_provider(self) -> EntraB2BInvitationProvider:
         if self._invitation_provider is None:
-            self._invitation_provider = MicrosoftGraphInvitationProvider(get_settings())
+            settings = get_settings()
+            self._invitation_provider = (
+                MicrosoftGraphInvitationProvider(settings)
+                if settings.is_graph_invitation_configured
+                else DisabledEntraInvitationProvider()
+            )
         return self._invitation_provider
 
     def _add_audit(
@@ -1272,7 +1278,7 @@ class HospitalOperationsService:
                 inv_record.graph_invitation_id = graph_res.graph_invitation_id
                 inv_record.graph_request_id = graph_res.graph_request_id
                 inv_record.graph_correlation_id = graph_res.graph_correlation_id
-                inv_record.graph_error_code = graph_res.error_code
+                inv_record.graph_error_code = graph_res.graph_error_code or graph_res.error_code
                 inv_record.invite_redeem_url_protected = protect_redeem_url(
                     graph_res.invite_redeem_url
                 )
@@ -1879,7 +1885,7 @@ class HospitalOperationsService:
             inv_record.graph_invitation_id = graph_res.graph_invitation_id
             inv_record.graph_request_id = graph_res.graph_request_id
             inv_record.graph_correlation_id = graph_res.graph_correlation_id
-            inv_record.graph_error_code = graph_res.error_code
+            inv_record.graph_error_code = graph_res.graph_error_code or graph_res.error_code
             inv_record.invite_redeem_url_protected = protect_redeem_url(
                 graph_res.invite_redeem_url
             )

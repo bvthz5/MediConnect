@@ -18,6 +18,7 @@ from app.core.config import Settings, get_settings
 from app.database.session import get_db_session
 from app.integrations.email import (
     AzureCommunicationServicesEmailProvider,
+    DisabledEntraDirectoryProvider,
     EntraB2BInvitationProvider,
     GraphInvitationRequest,
     GraphInvitationResult,
@@ -36,7 +37,7 @@ from app.modules.hospital.models import HospitalAdminInvitation, HospitalMembers
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.models import Role, UserAccount, UserRole
 from app.modules.identity.repository import SqlIdentityRepository
-from app.modules.platform.router import get_invitation_provider
+from app.modules.platform.router import get_directory_provider, get_invitation_provider
 from app.shared.constants.roles import RoleName
 from tests.api.test_platform_admin import platform_world  # noqa: F401
 from tests.tenant_support import TwoHospitalWorld
@@ -103,6 +104,7 @@ def graph_world(
     app.dependency_overrides[get_db_session] = _override_db
     app.dependency_overrides[get_identity_repository] = _override_identity_repo
     app.dependency_overrides[get_invitation_provider] = lambda: fake_graph
+    app.dependency_overrides[get_directory_provider] = lambda: DisabledEntraDirectoryProvider()
 
     with TestClient(app) as client:
         yield client, session_factory, fake_graph
@@ -126,8 +128,15 @@ def test_graph_provider_token_permissions_redirect_validation_and_http_behaviors
     assert "SuperSecretGraphValue" not in repr(cfg)
     assert "SecretKey!888" not in repr(cfg)
 
+    def _forbid_http(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected live HTTP call in test: {request.method} {request.url}")
+
     # 2. Plain HTTP and localhost redirect URLs fail fast with actionable guidance
-    p_local = MicrosoftGraphInvitationProvider(cfg, token_provider=lambda: "mock-graph-token")
+    p_local = MicrosoftGraphInvitationProvider(
+        cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_forbid_http)),
+        token_provider=lambda: "mock-graph-token",
+    )
     for bad_url in (
         "http://localhost:5175/onboarding/invitation",
         "https://localhost:5175/onboarding/invitation",
@@ -150,7 +159,11 @@ def test_graph_provider_token_permissions_redirect_validation_and_http_behaviors
     def _raise_auth() -> str:
         raise RuntimeError("AADSTS7000215 invalid client secret")
 
-    p_auth_fail = MicrosoftGraphInvitationProvider(cfg, token_provider=_raise_auth)
+    p_auth_fail = MicrosoftGraphInvitationProvider(
+        cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_forbid_http)),
+        token_provider=_raise_auth,
+    )
     auth_fail_res = p_auth_fail.send_invitation(
         GraphInvitationRequest(
             invited_email="personal.admin@gmail.com",
@@ -170,7 +183,11 @@ def test_graph_provider_token_permissions_redirect_validation_and_http_behaviors
         "test-signing-key-at-least-32-bytes-long!!",
         algorithm="HS256",
     )
-    p_no_role = MicrosoftGraphInvitationProvider(cfg, token_provider=lambda: token_without_role)
+    p_no_role = MicrosoftGraphInvitationProvider(
+        cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_forbid_http)),
+        token_provider=lambda: token_without_role,
+    )
     no_role_res = p_no_role.send_invitation(
         GraphInvitationRequest(
             invited_email="personal.admin@gmail.com",
@@ -933,8 +950,12 @@ def test_professional_email_templates_xss_safety_and_branded_html_dispatch() -> 
         "test-signing-key-at-least-32-bytes-long!!",
         algorithm="HS256",
     )
+    def _forbid_mail_http(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected Graph sendMail HTTP call: {request.url}")
+
     mail_missing_role = MicrosoftGraphMailProvider(
         graph_mail_cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_forbid_mail_http)),
         token_provider=lambda: token_invite_only,
     )
     missing_role_receipt = mail_missing_role.send_email(
@@ -1252,8 +1273,12 @@ def test_redirect_url_environment_validation_and_missing_branded_provider() -> N
         graph_auth_mode="managed_identity",
         mediconnect_invitation_redirect_url="https://admin.mediconnect.example/onboarding/invitation",
     )
+    def _forbid_missing_provider_http(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected HTTP call: {request.url}")
+
     provider = MicrosoftGraphInvitationProvider(
         missing_provider_cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_forbid_missing_provider_http)),
         token_provider=lambda: "mock-token",
     )
     res = provider.send_invitation(

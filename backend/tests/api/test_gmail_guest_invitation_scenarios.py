@@ -22,6 +22,7 @@ from app.core.dependencies import get_token_verifier
 from app.core.security import AuthenticatedUser, _has_mfa_claim
 from app.core.token_revocation import get_token_revocation_store
 from app.database.session import get_db_session
+from app.integrations.email import DisabledEntraDirectoryProvider
 from app.integrations.email.contracts import GraphInvitationRequest, GraphInvitationResult
 from app.main import create_app
 from app.modules.audit.models import AuditEvent
@@ -29,7 +30,11 @@ from app.modules.hospital.models import Hospital, HospitalAdminInvitation, Hospi
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.models import Role, UserAccount, UserRole
 from app.modules.identity.repository import SqlIdentityRepository
-from app.modules.platform.router import get_invitation_provider, get_platform_service
+from app.modules.platform.router import (
+    get_directory_provider,
+    get_invitation_provider,
+    get_platform_service,
+)
 from app.modules.platform.service import PlatformRepository, PlatformService
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import IdentityProvider
@@ -322,6 +327,7 @@ def gmail_ctx(
             yield PlatformService(
                 PlatformRepository(db),
                 invitation_provider=graph,
+                directory_provider=DisabledEntraDirectoryProvider(),
             )
         finally:
             db.close()
@@ -331,6 +337,7 @@ def gmail_ctx(
     app.dependency_overrides[get_db_session] = _override_db
     app.dependency_overrides[get_identity_repository] = _override_repo
     app.dependency_overrides[get_invitation_provider] = lambda: graph
+    app.dependency_overrides[get_directory_provider] = lambda: DisabledEntraDirectoryProvider()
     app.dependency_overrides[get_platform_service] = _override_platform_service
     app.dependency_overrides[get_token_verifier] = lambda: StubTokenVerifier(tokens)
 

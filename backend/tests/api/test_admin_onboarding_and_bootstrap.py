@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.integrations.email import (
+    DisabledEntraDirectoryProvider,
     EntraB2BInvitationProvider,
     GraphInvitationRequest,
     GraphInvitationResult,
@@ -159,6 +160,7 @@ def onboarding_world(
             yield PlatformService(
                 PlatformRepository(session),
                 invitation_provider=_NotConfiguredProvider(),
+                directory_provider=DisabledEntraDirectoryProvider(),
             )
 
     world.app.dependency_overrides[get_platform_service] = _override

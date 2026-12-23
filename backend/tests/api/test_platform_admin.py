@@ -10,6 +10,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
+from app.integrations.email import (
+    DisabledEntraDirectoryProvider,
+    DisabledEntraInvitationProvider,
+)
 from app.modules.audit.models import AuditEvent
 from app.modules.hospital.master_data import (
     HospitalMasterDataRepository,
@@ -354,7 +358,11 @@ def platform_world(
 
     def _override_platform_service() -> Generator[PlatformService, None, None]:
         with session_factory() as session:
-            yield PlatformService(PlatformRepository(session))
+            yield PlatformService(
+                PlatformRepository(session),
+                invitation_provider=DisabledEntraInvitationProvider(),
+                directory_provider=DisabledEntraDirectoryProvider(),
+            )
 
     def _override_clinical_service() -> Generator[PlatformClinicalService, None, None]:
         with session_factory() as session:

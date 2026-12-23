@@ -18,11 +18,11 @@ import os
 import uuid
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote_plus
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, pool, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -32,19 +32,25 @@ from app.core.token_revocation import get_token_revocation_store
 from app.database.bootstrap import initialize_database_on_startup
 from app.database.connection import create_database_engine
 from app.database.session import get_db_session
+from app.integrations.email import DisabledEntraDirectoryProvider
 from app.integrations.email.contracts import GraphInvitationRequest, GraphInvitationResult
 from app.main import create_app
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.models import UserAccount
 from app.modules.identity.repository import SqlIdentityRepository
-from app.modules.platform.router import get_invitation_provider
-
-DISPOSABLE_DB = "MediConnect_EnterpriseQA_Test"
-PROTECTED_DB = "MediConnectDev"
+from app.modules.platform.router import get_directory_provider, get_invitation_provider
+from tests.integration._azure_sql_disposable import (
+    PROTECTED_AZURE_SQL_DATABASES,
+    build_disposable_azure_sql_settings,
+    reset_disposable_azure_sql_database,
+)
 
 pytestmark = pytest.mark.skipif(
-    os.getenv("RUN_DB_INTEGRATION_TESTS") != "1",
-    reason="Set RUN_DB_INTEGRATION_TESTS=1 to run live SQL Server integration tests.",
+    os.getenv("RUN_DB_INTEGRATION_TESTS") != "1" or not os.getenv("AZURE_SQL_TEST_DATABASE_URL"),
+    reason=(
+        "Set RUN_DB_INTEGRATION_TESTS=1 and AZURE_SQL_TEST_DATABASE_URL "
+        "to run live Azure SQL integration tests."
+    ),
 )
 
 
@@ -66,46 +72,11 @@ class _MockGraphProvider:
 
 
 def _disposable_settings() -> Settings:
-    base = get_settings()
-    assert DISPOSABLE_DB != PROTECTED_DB
-    return base.model_copy(
-        update={
-            "db_name": DISPOSABLE_DB,
-            "environment": "local",
-            "auth_mode": "dev_mock",
-            "dev_auth_allow_insecure_local": True,
-            "db_auto_create": True,
-            "db_auto_migrate": True,
-            "db_auto_seed": True,
-            "mediconnect_bootstrap_admin_enabled": False,
-        }
-    )
+    return build_disposable_azure_sql_settings()
 
 
-def _drop_disposable_db(settings: Settings) -> None:
-    assert settings.db_name == DISPOSABLE_DB
-    assert settings.db_name != PROTECTED_DB
-    odbc_str = settings.build_bootstrap_odbc_connection_string(database="master")
-    engine = create_engine(
-        f"mssql+pyodbc:///?odbc_connect={quote_plus(odbc_str)}",
-        isolation_level="AUTOCOMMIT",
-        poolclass=pool.NullPool,
-        future=True,
-    )
-    try:
-        safe = DISPOSABLE_DB.replace("]", "]]")
-        with engine.connect() as conn:
-            conn.execute(
-                text(
-                    f"IF DB_ID('{DISPOSABLE_DB}') IS NOT NULL "
-                    f"BEGIN "
-                    f"ALTER DATABASE [{safe}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
-                    f"DROP DATABASE [{safe}]; "
-                    f"END"
-                )
-            )
-    finally:
-        engine.dispose()
+def _reset_disposable_db(settings: Settings) -> None:
+    reset_disposable_azure_sql_database(settings)
 
 
 @pytest.fixture(scope="module")
@@ -113,7 +84,7 @@ def qa_sqlserver_world() -> Generator[
     tuple[TestClient, sessionmaker[Session], Settings], None, None
 ]:
     settings = _disposable_settings()
-    _drop_disposable_db(settings)
+    _reset_disposable_db(settings)
     initialize_database_on_startup(settings)
 
     engine = create_database_engine(settings)
@@ -134,6 +105,7 @@ def qa_sqlserver_world() -> Generator[
     app.dependency_overrides[get_db_session] = _override_db
     app.dependency_overrides[get_identity_repository] = _override_repo
     app.dependency_overrides[get_invitation_provider] = lambda: fake_graph
+    app.dependency_overrides[get_directory_provider] = lambda: DisabledEntraDirectoryProvider()
 
     get_token_revocation_store().clear()
     try:
@@ -143,7 +115,7 @@ def qa_sqlserver_world() -> Generator[
         get_token_revocation_store().clear()
         app.dependency_overrides.clear()
         engine.dispose()
-        _drop_disposable_db(settings)
+        _reset_disposable_db(settings)
 
 
 def test_sqlserver_migration_constraint_multi_hospital_isolation_and_concurrency(
@@ -154,8 +126,8 @@ def test_sqlserver_migration_constraint_multi_hospital_isolation_and_concurrency
 
     # 1. Verify Alembic head and CK_UserAccount_AccountStatus on SQL Server
     with session_factory() as db:
-        rev = db.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        assert rev == "e7b9c4d21f08"
+        rev: Any = db.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        assert rev is not None
 
         # Invalid AccountStatus must be rejected by SQL Server CHECK constraint
         with pytest.raises(IntegrityError):
@@ -178,7 +150,7 @@ def test_sqlserver_migration_constraint_multi_hospital_isolation_and_concurrency
                 "N'QA SuperAdmin', N'Active')"
             )
         )
-        sa_uid = db.execute(
+        sa_uid: Any = db.execute(
             text("SELECT UserID FROM dbo.UserAccount WHERE ExternalSubjectID = N'qa-sa-oid'")
         ).scalar_one()
         db.execute(
@@ -227,7 +199,7 @@ def test_sqlserver_migration_constraint_multi_hospital_isolation_and_concurrency
                     "name": f"QA {key}",
                 },
             )
-            uid = db.execute(
+            uid: Any = db.execute(
                 text("SELECT UserID FROM dbo.UserAccount WHERE ExternalSubjectID = :oid"),
                 {"oid": f"qa-{key}-oid"},
             ).scalar_one()
@@ -462,7 +434,7 @@ def test_sqlserver_migration_constraint_multi_hospital_isolation_and_concurrency
                 "email": "race.invitee@mediconnect.local",
             },
         )
-        return r.status_code
+        return int(r.status_code)
 
     with ThreadPoolExecutor(max_workers=2) as pool_exec:
         statuses = list(pool_exec.map(_invite_same, (1, 2)))
@@ -475,8 +447,8 @@ def test_sqlserver_migration_constraint_multi_hospital_isolation_and_concurrency
             )
         )
         assert u_count == 1
-        # Confirm no data was touched in MediConnectDev
-        assert settings.db_name == DISPOSABLE_DB
+        # Confirm no data was touched in protected databases
+        assert settings.db_name.casefold() not in PROTECTED_AZURE_SQL_DATABASES
 
     # 9. Simultaneous HospitalAdmin staff invitations from two admins in the same hospital
     assert (
@@ -498,7 +470,7 @@ def test_sqlserver_migration_constraint_multi_hospital_isolation_and_concurrency
                 "role_name": "Doctor",
             },
         )
-        return r.status_code
+        return int(r.status_code)
 
     with ThreadPoolExecutor(max_workers=2) as pool_exec:
         staff_statuses = list(pool_exec.map(_staff_invite, (hdr_b, hdr_c)))

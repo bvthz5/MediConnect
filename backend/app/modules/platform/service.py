@@ -35,6 +35,8 @@ from app.database.bootstrap import (
     get_alembic_head_revision,
 )
 from app.integrations.email import (
+    DisabledEntraDirectoryProvider,
+    DisabledEntraInvitationProvider,
     EntraB2BInvitationProvider,
     EntraDirectoryUserProvider,
     GraphInvitationRequest,
@@ -2069,13 +2071,23 @@ class PlatformService:
     @property
     def invitation_provider(self) -> EntraB2BInvitationProvider:
         if self._invitation_provider is None:
-            self._invitation_provider = MicrosoftGraphInvitationProvider(get_settings())
+            settings = get_settings()
+            self._invitation_provider = (
+                MicrosoftGraphInvitationProvider(settings)
+                if settings.is_graph_invitation_configured
+                else DisabledEntraInvitationProvider()
+            )
         return self._invitation_provider
 
     @property
     def directory_provider(self) -> EntraDirectoryUserProvider:
         if self._directory_provider is None:
-            self._directory_provider = MicrosoftGraphDirectoryProvider(get_settings())
+            settings = get_settings()
+            self._directory_provider = (
+                MicrosoftGraphDirectoryProvider(settings)
+                if settings.is_graph_invitation_configured
+                else DisabledEntraDirectoryProvider()
+            )
         return self._directory_provider
 
     @property
@@ -4147,7 +4159,7 @@ class PlatformService:
         ).one_or_none()
         if row is None:
             raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
-        membership, hospital, user, _role = row
+        membership, hospital, user, role = row
         latest_inv = select_current_hospital_admin_invitation(
             self.repository.session,
             membership_id=membership_id,
@@ -4214,6 +4226,7 @@ class PlatformService:
         hospital_code = hospital.hospital_code
         hospital_id = hospital.hospital_id
         user_id = user.user_id
+        role_name = role.role_name
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
 
@@ -4274,6 +4287,7 @@ class PlatformService:
                         redirect_url=redirect_url,
                         from_name=settings.email_from_name,
                         expires_at=expires_at,
+                        role_label=role_name,
                     )
                 )
             except Exception:
@@ -4292,10 +4306,16 @@ class PlatformService:
                 .join(Role, Role.role_id == HospitalMembership.role_id)
                 .where(
                     HospitalMembership.membership_id == membership_id,
-                    Role.role_name == RoleName.HOSPITAL_ADMIN.value,
+                    Role.role_name != RoleName.SUPER_ADMIN.value,
                 )
             ).one_or_none()
             if row is None:
+                if reserved_inv_id is not None and lease_token is not None:
+                    release_invitation_dispatch_slot_if_unfinalized(
+                        self.repository.session,
+                        invitation_id=reserved_inv_id,
+                        lease_token=lease_token,
+                    )
                 raise NotFoundError(f"HospitalAdmin membership {membership_id} was not found.")
             membership, hospital, user, _role = row
             latest_inv = select_current_hospital_admin_invitation(

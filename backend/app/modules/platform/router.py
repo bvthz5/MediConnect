@@ -6,10 +6,12 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.dependencies import get_correlation_id
 from app.database.session import get_db_session
 from app.integrations.email import (
+    DisabledEntraDirectoryProvider,
+    DisabledEntraInvitationProvider,
     EntraB2BInvitationProvider,
     EntraDirectoryUserProvider,
     MicrosoftGraphDirectoryProvider,
@@ -73,16 +75,26 @@ from app.modules.platform.service import PlatformRepository, PlatformService
 router = APIRouter(prefix="/platform", tags=["Platform Administration"])
 
 
-def get_invitation_provider() -> EntraB2BInvitationProvider:
-    return MicrosoftGraphInvitationProvider(get_settings())
+def get_invitation_provider(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> EntraB2BInvitationProvider:
+    if not settings.is_graph_invitation_configured:
+        return DisabledEntraInvitationProvider()
+    return MicrosoftGraphInvitationProvider(settings)
 
 
-def get_directory_provider() -> EntraDirectoryUserProvider:
-    return MicrosoftGraphDirectoryProvider(get_settings())
+def get_directory_provider(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> EntraDirectoryUserProvider:
+    if not settings.is_graph_invitation_configured:
+        return DisabledEntraDirectoryProvider()
+    return MicrosoftGraphDirectoryProvider(settings)
 
 
-def get_email_service() -> MediConnectEmailService:
-    return MediConnectEmailService(get_settings())
+def get_email_service(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> MediConnectEmailService:
+    return MediConnectEmailService(settings)
 
 
 def get_platform_service(

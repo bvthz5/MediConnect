@@ -25,6 +25,11 @@ from app.integrations.email.contracts import (
     TransactionalEmailMessage,
     TransactionalEmailProvider,
 )
+from app.integrations.email.graph_guard import (
+    LiveGraphBlockedInTestError,
+    enforce_graph_provider_guard,
+    enforce_graph_token_acquisition_guard,
+)
 from app.integrations.email.graph_mail import MicrosoftGraphMailProvider
 from app.integrations.email.templates import (
     render_graph_b2b_custom_message,
@@ -66,6 +71,16 @@ def validate_graph_invite_redirect_url(
     )
 
 
+_NON_ROUTABLE_DOMAIN_SUFFIXES = (
+    ".local",
+    ".localhost",
+    ".invalid",
+    ".internal",
+    ".lan",
+    ".home.arpa",
+)
+
+
 def _is_valid_recipient_email(email: str) -> bool:
     cleaned = (email or "").strip()
     if not cleaned or any(ch in cleaned for ch in ("\r", "\n", " ")):
@@ -74,6 +89,17 @@ def _is_valid_recipient_email(email: str) -> bool:
         return False
     local, domain = cleaned.rsplit("@", 1)
     return bool(local) and "." in domain and not domain.startswith(".") and not domain.endswith(".")
+
+
+def _is_non_routable_recipient_domain(email: str) -> bool:
+    """Block synthetic/non-routable local domains from hitting live Microsoft Graph B2B."""
+    cleaned = (email or "").strip().lower()
+    if "@" not in cleaned:
+        return False
+    _, domain = cleaned.rsplit("@", 1)
+    return domain == "localhost" or any(
+        domain.endswith(suffix) for suffix in _NON_ROUTABLE_DOMAIN_SUFFIXES
+    )
 
 
 def _inspect_graph_token_permissions(access_token: str) -> str | None:
@@ -130,8 +156,20 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
         self._token_provider = token_provider
         self._transactional_email_provider = transactional_email_provider
         self._email_service = email_service
+        enforce_graph_provider_guard(
+            provider_name="MicrosoftGraphInvitationProvider",
+            operation="__init__",
+            settings=settings,
+            http_client=http_client,
+            token_provider=token_provider,
+        )
 
     def _acquire_access_token(self) -> str:
+        enforce_graph_token_acquisition_guard(
+            provider_name="MicrosoftGraphInvitationProvider",
+            settings=self._settings,
+            token_provider=self._token_provider,
+        )
         if self._token_provider is not None:
             return str(self._token_provider())
 
@@ -171,6 +209,13 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
         raise ValueError(f"Unsupported GRAPH_AUTH_MODE: {auth_mode}")
 
     def send_invitation(self, request: GraphInvitationRequest) -> GraphInvitationResult:
+        enforce_graph_provider_guard(
+            provider_name="MicrosoftGraphInvitationProvider",
+            operation="send_invitation",
+            settings=self._settings,
+            http_client=self._http_client,
+            token_provider=self._token_provider,
+        )
         if not self._settings.is_graph_invitation_configured:
             return GraphInvitationResult(
                 outcome="not_configured",
@@ -183,8 +228,22 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
         if not _is_valid_recipient_email(request.invited_email):
             return GraphInvitationResult(
                 outcome="delivery_failed",
+                email_delivery_status="not_sent",
                 error_code="invalid_recipient_email",
                 error_detail="Recipient email address is invalid.",
+            )
+
+        if _is_non_routable_recipient_domain(request.invited_email):
+            logger.warning("graph_invitation_non_routable_recipient_domain")
+            return GraphInvitationResult(
+                outcome="delivery_failed",
+                email_delivery_status="not_sent",
+                error_code="non_routable_recipient_domain",
+                error_detail=(
+                    "Recipient email uses a non-routable local/reserved domain "
+                    "(e.g. .local, .localhost, .invalid) and cannot be invited via "
+                    "Microsoft Entra B2B. Use a real routable email address."
+                ),
             )
 
         redirect_error = validate_graph_invite_redirect_url(
@@ -220,6 +279,8 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
 
         try:
             access_token = self._acquire_access_token()
+        except LiveGraphBlockedInTestError:
+            raise
         except Exception as exc:
             logger.warning(
                 "graph_token_acquisition_failed",
@@ -730,6 +791,14 @@ class MicrosoftGraphDirectoryProvider(EntraDirectoryUserProvider):
     ) -> None:
         self._settings = settings
         self._http_client = http_client
+        self._token_provider = token_provider
+        enforce_graph_provider_guard(
+            provider_name="MicrosoftGraphDirectoryProvider",
+            operation="__init__",
+            settings=settings,
+            http_client=http_client,
+            token_provider=token_provider,
+        )
         self._token_helper = MicrosoftGraphInvitationProvider(
             settings,
             http_client=http_client,
@@ -741,12 +810,21 @@ class MicrosoftGraphDirectoryProvider(EntraDirectoryUserProvider):
             return None, "graph_not_configured"
         try:
             token = self._token_helper._acquire_access_token()
+        except LiveGraphBlockedInTestError:
+            raise
         except Exception as exc:
             logger.warning("graph_directory_token_failed", exc_type=type(exc).__name__)
             return None, f"Failed to acquire Microsoft Graph token ({type(exc).__name__})."
         return {"Authorization": f"Bearer {token}"}, None
 
     def get_user_status(self, entra_oid: str) -> EntraDirectoryUserResult:
+        enforce_graph_provider_guard(
+            provider_name="MicrosoftGraphDirectoryProvider",
+            operation="get_user_status",
+            settings=self._settings,
+            http_client=self._http_client,
+            token_provider=self._token_provider,
+        )
         oid = (entra_oid or "").strip()
         if not _is_valid_entra_oid(oid):
             return EntraDirectoryUserResult(
@@ -838,6 +916,13 @@ class MicrosoftGraphDirectoryProvider(EntraDirectoryUserProvider):
 
     def delete_user(self, entra_oid: str) -> EntraDirectoryDeletionResult:
         """Move Entra user to recoverable deleted-users container (never permanently purges)."""
+        enforce_graph_provider_guard(
+            provider_name="MicrosoftGraphDirectoryProvider",
+            operation="delete_user",
+            settings=self._settings,
+            http_client=self._http_client,
+            token_provider=self._token_provider,
+        )
         oid = (entra_oid or "").strip()
         if not _is_valid_entra_oid(oid):
             return EntraDirectoryDeletionResult(
@@ -927,6 +1012,13 @@ class MicrosoftGraphDirectoryProvider(EntraDirectoryUserProvider):
 
     def restore_deleted_user(self, entra_oid: str) -> EntraDirectoryDeletionResult:
         """Restore a recoverable deleted Entra user via /directory/deletedItems/{id}/restore."""
+        enforce_graph_provider_guard(
+            provider_name="MicrosoftGraphDirectoryProvider",
+            operation="restore_deleted_user",
+            settings=self._settings,
+            http_client=self._http_client,
+            token_provider=self._token_provider,
+        )
         oid = (entra_oid or "").strip()
         if not _is_valid_entra_oid(oid):
             return EntraDirectoryDeletionResult(

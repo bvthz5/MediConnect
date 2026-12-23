@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.database.session import get_db_session
 from app.integrations.email import (
+    DisabledEntraDirectoryProvider,
     EntraB2BInvitationProvider,
     GraphInvitationRequest,
     GraphInvitationResult,
@@ -41,7 +42,11 @@ from app.modules.notifications import (
     SmtpEmailProvider,
     render_email_template,
 )
-from app.modules.platform.router import get_email_service, get_invitation_provider
+from app.modules.platform.router import (
+    get_directory_provider,
+    get_email_service,
+    get_invitation_provider,
+)
 from tests.api.test_platform_admin import platform_world  # noqa: F401
 from tests.tenant_support import TwoHospitalWorld
 
@@ -209,6 +214,7 @@ def lifecycle_world(
     app.dependency_overrides[get_db_session] = _override_db
     app.dependency_overrides[get_identity_repository] = _override_identity_repo
     app.dependency_overrides[get_invitation_provider] = lambda: fake_graph
+    app.dependency_overrides[get_directory_provider] = lambda: DisabledEntraDirectoryProvider()
     app.dependency_overrides[get_email_service] = lambda: email_svc
 
     with TestClient(app) as client:

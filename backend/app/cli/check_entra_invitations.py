@@ -28,6 +28,10 @@ import httpx
 from sqlalchemy import text
 
 from app.core.config import Settings, get_settings
+from app.core.graph_safety import (
+    LiveGraphBlockedInTestError,
+    enforce_graph_provider_guard,
+)
 from app.database.connection import create_database_engine
 from app.integrations.email.microsoft_graph import MicrosoftGraphInvitationProvider
 
@@ -55,6 +59,7 @@ class RecordedGraphFailure:
     correlation_id: str | None = None
     graph_request_id: str | None = None
     graph_correlation_id: str | None = None
+    graph_error_code: str | None = None
     tenant_blocked_detected: bool = False
 
 
@@ -73,6 +78,8 @@ class EntraInvitationDiagnosticReport:
     granted_app_permissions: list[str] = field(default_factory=list)
     has_user_invite_all: bool = False
     has_mail_send: bool = False
+    has_user_read_all: bool = False
+    has_user_readwrite_all: bool = False
     organization_check: EntraPolicyCheckResult | None = None
     external_collaboration_policy: EntraPolicyCheckResult | None = None
     cross_tenant_access_policy: EntraPolicyCheckResult | None = None
@@ -173,14 +180,32 @@ def _load_latest_recorded_failure(settings: Settings) -> RecordedGraphFailure | 
 
     try:
         with engine.connect() as conn:
-            inv_row = conn.execute(
-                text(
-                    "SELECT TOP 1 InvitationID, DeliveryStatus, DeliveryDetail, UpdatedAt "
-                    "FROM dbo.HospitalAdminInvitation "
-                    "WHERE DeliveryStatus = N'delivery_failed' OR InvitationStatus = N'Failed' "
-                    "ORDER BY UpdatedAt DESC, InvitationID DESC"
-                )
-            ).first()
+            graph_req_id: str | None = None
+            graph_corr_id: str | None = None
+            graph_err_code: str | None = None
+            try:
+                inv_row = conn.execute(
+                    text(
+                        "SELECT TOP 1 InvitationID, DeliveryStatus, DeliveryDetail, UpdatedAt, "
+                        "GraphRequestID, GraphCorrelationID, GraphErrorCode "
+                        "FROM dbo.HospitalAdminInvitation "
+                        "WHERE DeliveryStatus = N'delivery_failed' OR InvitationStatus = N'Failed' "
+                        "ORDER BY UpdatedAt DESC, InvitationID DESC"
+                    )
+                ).first()
+                if inv_row is not None:
+                    graph_req_id = str(inv_row[4]) if inv_row[4] is not None else None
+                    graph_corr_id = str(inv_row[5]) if inv_row[5] is not None else None
+                    graph_err_code = str(inv_row[6]) if inv_row[6] is not None else None
+            except Exception:
+                inv_row = conn.execute(
+                    text(
+                        "SELECT TOP 1 InvitationID, DeliveryStatus, DeliveryDetail, UpdatedAt "
+                        "FROM dbo.HospitalAdminInvitation "
+                        "WHERE DeliveryStatus = N'delivery_failed' OR InvitationStatus = N'Failed' "
+                        "ORDER BY UpdatedAt DESC, InvitationID DESC"
+                    )
+                ).first()
             audit_row = conn.execute(
                 text(
                     "SELECT TOP 1 CorrelationID, OccurredAt, EventSummary "
@@ -193,7 +218,11 @@ def _load_latest_recorded_failure(settings: Settings) -> RecordedGraphFailure | 
                 return None
             detail = str(inv_row[2]) if inv_row and inv_row[2] is not None else None
             lower = (detail or "").lower()
-            tenant_blocked = "suspicious" in lower or "blocked for this directory" in lower
+            tenant_blocked = (
+                (graph_err_code or "") == "tenant_invitations_blocked"
+                or "suspicious" in lower
+                or "blocked for this directory" in lower
+            )
             occurred_dt = (
                 audit_row[1]
                 if audit_row and audit_row[1] is not None
@@ -205,6 +234,9 @@ def _load_latest_recorded_failure(settings: Settings) -> RecordedGraphFailure | 
                 delivery_status=str(inv_row[1]) if inv_row else None,
                 error_detail=detail,
                 correlation_id=str(audit_row[0]) if audit_row and audit_row[0] else None,
+                graph_request_id=graph_req_id,
+                graph_correlation_id=graph_corr_id,
+                graph_error_code=graph_err_code,
                 tenant_blocked_detected=tenant_blocked,
             )
     except Exception:
@@ -246,6 +278,13 @@ def run_entra_invitation_diagnostics(
         )
         return report
 
+    enforce_graph_provider_guard(
+        provider_name="check_entra_invitations",
+        operation="run_entra_invitation_diagnostics",
+        settings=cfg,
+        http_client=http_client,
+        token_provider=token_provider,
+    )
     provider = MicrosoftGraphInvitationProvider(
         cfg,
         http_client=http_client,
@@ -253,6 +292,8 @@ def run_entra_invitation_diagnostics(
     )
     try:
         access_token = provider._acquire_access_token()
+    except LiveGraphBlockedInTestError:
+        raise
     except Exception as exc:
         report.diagnosis_classification = "authentication_failed"
         report.detail = f"Failed to acquire Microsoft Graph token ({type(exc).__name__})."
@@ -272,6 +313,8 @@ def run_entra_invitation_diagnostics(
         report.granted_app_permissions = [raw_roles]
     report.has_user_invite_all = "User.Invite.All" in report.granted_app_permissions
     report.has_mail_send = "Mail.Send" in report.granted_app_permissions
+    report.has_user_read_all = "User.Read.All" in report.granted_app_permissions
+    report.has_user_readwrite_all = "User.ReadWrite.All" in report.granted_app_permissions
 
     headers = {"Authorization": f"Bearer {access_token}"}
     base = cfg.graph_base_url.rstrip("/")
@@ -337,13 +380,15 @@ def render_microsoft_support_escalation_report(report: EntraInvitationDiagnostic
     timestamp = fail.occurred_at_utc if fail and fail.occurred_at_utc else report.checked_at_utc
     req_id = (
         (fail.graph_request_id if fail and fail.graph_request_id else None)
-        or (report.organization_check.request_id if report.organization_check else None)
         or "<capture-from-latest-failed-invitation-drawer>"
     )
     corr_id = (
         (fail.graph_correlation_id if fail and fail.graph_correlation_id else None)
         or (fail.correlation_id if fail and fail.correlation_id else None)
         or "<capture-from-latest-failed-invitation-drawer>"
+    )
+    graph_err_code = (fail.graph_error_code if fail and fail.graph_error_code else None) or (
+        "Forbidden"
     )
 
     perms_str = ", ".join(report.granted_app_permissions)
@@ -361,10 +406,11 @@ def render_microsoft_support_escalation_report(report: EntraInvitationDiagnostic
         f"(`User.Invite.All` present: `{report.has_user_invite_all}`)\n\n"
         "## 2. Exact Error Details\n"
         "- **HTTP Status:** `403 Forbidden`\n"
+        f"- **Graph Error Code:** `{graph_err_code}`\n"
         f"- **Exact Error Message:** `{exact_error}`\n"
         f"- **Observed UTC Timestamp:** `{timestamp}`\n"
-        f"- **Graph Request ID:** `{req_id}`\n"
-        f"- **Correlation ID:** `{corr_id}`\n\n"
+        f"- **Graph Request ID (POST /v1.0/invitations):** `{req_id}`\n"
+        f"- **Graph / API Correlation ID:** `{corr_id}`\n\n"
         "## 3. Business Justification\n"
         "MediConnect is a healthcare hospital appointment management and telehealth "
         "platform. Our platform administrator uses Microsoft Graph B2B Invitations "
@@ -377,8 +423,9 @@ def render_microsoft_support_escalation_report(report: EntraInvitationDiagnostic
         "- All invitations are manually initiated one-by-one by an MFA-authenticated "
         "SuperAdmin through a rate-limited, audited administrative console.\n"
         "- Earlier test invitations during initial development (December 20-22, 2026) "
-        "involved a small number of developer-owned test accounts for end-to-end "
-        "onboarding verification.\n"
+        "included automated integration test runs and a small number of developer-owned "
+        "test accounts. Those integration tests are now isolated with mock providers and "
+        "non-routable local domains (`.local`) are blocked before reaching Microsoft Graph.\n"
         "- We have implemented strict rate-limiting, deduplication, and zero-retry "
         "handling on HTTP 403 responses.\n\n"
         "## 5. Requested Action\n"
@@ -421,6 +468,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  Token Audience              : {report.token_audience}")
         print(f"  Granted Permissions         : {', '.join(report.granted_app_permissions)}")
         print(f"  User.Invite.All Granted     : {report.has_user_invite_all}")
+        print(
+            f"  Directory Perms (Read/Write): User.Read.All={report.has_user_read_all}, "
+            f"User.ReadWrite.All={report.has_user_readwrite_all}"
+        )
         for check in (
             report.organization_check,
             report.external_collaboration_policy,
@@ -434,6 +485,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"  Latest Recorded Failure     : invitation={f.invitation_id}, "
                 f"blocked={f.tenant_blocked_detected}"
             )
+            if f.graph_request_id or f.graph_correlation_id or f.graph_error_code:
+                print(
+                    f"  Graph Failure IDs           : request-id={f.graph_request_id}, "
+                    f"correlation-id={f.graph_correlation_id}, code={f.graph_error_code}"
+                )
             print(f"  Recorded Error Detail       : {f.error_detail}")
         print(f"  Classification              : {report.diagnosis_classification}")
         print(f"  Remediation                 : {report.remediation_summary}")

@@ -1978,6 +1978,14 @@ export function PlatformPeopleAccessPage() {
                               inv.failure_guidance.trim() !== TENANT_BLOCKED_UI_MESSAGE && (
                                 <p className="mt-1.5 text-rose-900">{inv.failure_guidance}</p>
                               )}
+                            <p className="mt-1.5 leading-relaxed text-rose-900">
+                              Resubmitting will continue returning Microsoft Graph HTTP 403 until a
+                              tenant Global Administrator opens a Microsoft Support ticket to lift
+                              the directory-wide anti-abuse hold
+                              {inv.graph_request_id
+                                ? ` (quote Graph Request ID: ${inv.graph_request_id}).`
+                                : "."}
+                            </p>
                           </div>
                         )}
 

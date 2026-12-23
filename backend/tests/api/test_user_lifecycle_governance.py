@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.token_revocation import get_token_revocation_store
 from app.database.session import get_db_session
+from app.integrations.email import DisabledEntraDirectoryProvider
 from app.integrations.email.contracts import GraphInvitationRequest, GraphInvitationResult
 from app.main import create_app
 from app.modules.audit.models import AuditEvent
@@ -26,7 +27,7 @@ from app.modules.hospital.models import Hospital, HospitalAdminInvitation, Hospi
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.models import Role, UserAccount, UserRole
 from app.modules.identity.repository import SqlIdentityRepository
-from app.modules.platform.router import get_invitation_provider
+from app.modules.platform.router import get_directory_provider, get_invitation_provider
 
 
 class FakeGraphProvider:
@@ -316,6 +317,7 @@ def lifecycle_world(
     app.dependency_overrides[get_db_session] = _override_db
     app.dependency_overrides[get_identity_repository] = _override_repo
     app.dependency_overrides[get_invitation_provider] = lambda: fake_graph
+    app.dependency_overrides[get_directory_provider] = lambda: DisabledEntraDirectoryProvider()
 
     get_token_revocation_store().clear()
     with TestClient(app) as client:
