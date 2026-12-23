@@ -84,6 +84,17 @@
   }
 }
 
+@keyframes mc-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 @keyframes mc-error-enter {
   from {
     opacity: 0;
@@ -133,6 +144,18 @@
   animation-delay: 240ms;
 }
 
+.mc-reveal-delay-4 {
+  animation-delay: 320ms;
+}
+
+.mc-reveal-delay-5 {
+  animation-delay: 400ms;
+}
+
+.mc-card-enter {
+  animation: mc-card-enter 0.6s cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+}
+
 .mc-illustration-enter {
   animation: mc-illustration-enter 0.85s cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
 }
@@ -178,6 +201,7 @@
   .mc-ambient-orb-secondary,
   .mc-reveal-up,
   .mc-illustration-enter,
+  .mc-card-enter,
   .mc-conduit-trail,
   .mc-conduit-trail-delayed,
   .mc-node-halo,

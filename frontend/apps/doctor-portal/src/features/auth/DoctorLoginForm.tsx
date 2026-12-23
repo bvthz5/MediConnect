@@ -187,28 +187,16 @@ export function DoctorLoginForm({
   return (
     <section
       aria-labelledby="doctor-login-heading"
-      className="relative w-full max-w-[430px] overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-6 shadow-[0_24px_60px_-24px_rgba(11,29,51,0.24)] sm:p-8"
+      className="mc-card-enter w-full max-w-[430px] rounded-2xl border border-slate-200/90 bg-white p-6 shadow-[0_20px_50px_-24px_rgba(11,29,51,0.18)] sm:p-8"
     >
-      <div
-        aria-hidden="true"
-        className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#0B1D33] via-[#0D9488] to-[#2563EB]"
-      />
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-600/20 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-teal-800">
-          <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
-          Clinician Sign In
-        </span>
-        <span className="text-[11px] font-medium text-slate-500">Doctor Portal</span>
-      </div>
-
       <h1
         id="doctor-login-heading"
-        className="mt-4 text-2xl font-bold tracking-tight text-[#0B1D33]"
+        className="text-2xl font-bold tracking-tight text-[#0B1D33]"
       >
         Welcome Back, Doctor
       </h1>
       <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-        Sign in to access your outpatient schedule, clinical notes, and hospital workspace.
+        Sign in to access your clinical workspace.
       </p>
 
       {infoBanner ? (
@@ -271,7 +259,7 @@ export function DoctorLoginForm({
               if (validationError) setValidationError(null);
             }}
             disabled={isBusy}
-            className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/25 disabled:bg-slate-50 disabled:text-slate-500"
+            className="mt-1.5 block h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-all duration-200 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/25 disabled:bg-slate-50 disabled:text-slate-500"
           />
         </div>
 
@@ -303,14 +291,14 @@ export function DoctorLoginForm({
                 if (validationError) setValidationError(null);
               }}
               disabled={isBusy}
-              className="block w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/25 disabled:bg-slate-50 disabled:text-slate-500"
+              className="block h-11 w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 transition-all duration-200 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/25 disabled:bg-slate-50 disabled:text-slate-500"
             />
             <button
               type="button"
               onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? "Hide password" : "Show password"}
               aria-pressed={showPassword}
-              className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 transition hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 rounded-r-xl"
+              className="absolute inset-y-0 right-0 flex items-center rounded-r-xl px-3 text-slate-500 transition-all duration-150 hover:text-slate-800 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
             >
               <EyeIcon visible={showPassword} />
             </button>
@@ -333,7 +321,7 @@ export function DoctorLoginForm({
         <button
           type="submit"
           disabled={isBusy}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0B1D33] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#122B4A] focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+          className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0B1D33] px-4 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#122B4A] hover:shadow-md active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
         >
           {isBusy ? <SpinnerIcon /> : null}
           <span>{isBusy ? "Signing in..." : "Sign In to Your Workspace"}</span>
@@ -352,7 +340,7 @@ export function DoctorLoginForm({
         type="button"
         onClick={() => void handleEntraSignIn()}
         disabled={isBusy}
-        className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-2xs transition hover:border-teal-600/50 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+        className="flex h-11 w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 shadow-2xs transition-all duration-200 hover:-translate-y-0.5 hover:border-teal-600/50 hover:bg-slate-50 hover:shadow-sm active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
       >
         <MicrosoftLogo />
         <span>Sign in with Microsoft Entra ID</span>

@@ -113,6 +113,8 @@ describe("Doctor Portal Dual Auth, Activation, Password Reset & UI Redesign", ()
     expect(screen.getByText("Seamless Appointment Coordination")).toBeInTheDocument();
     expect(screen.getByText("Secure Healthcare Collaboration")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Welcome Back, Doctor" })).toBeInTheDocument();
+    expect(screen.getByText("Sign in to access your clinical workspace.")).toBeInTheDocument();
+    expect(screen.queryByText("Clinician Sign In")).not.toBeInTheDocument();
     expect(screen.getByRole("separator", { name: "OR" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Sign In to Your Workspace/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Sign in with Microsoft Entra ID/i })).toBeInTheDocument();

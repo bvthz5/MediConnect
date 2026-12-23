@@ -2,29 +2,20 @@
  * Mini 3D-styled Doctor & Clinical Care SVG scene adapted from unDraw "medicine"
  * into MediConnect's dark-navy & teal/cyan palette with GPU-composited motion.
  */
-export function MiniDoctorScene({ className = "h-56 w-full" }: { className?: string }) {
+export function MiniDoctorScene({ className = "h-60 w-full" }: { className?: string }) {
   return (
     <div
       aria-hidden="true"
-      className="relative flex w-full items-center justify-center overflow-hidden rounded-xl border border-teal-400/15 bg-gradient-to-b from-[#0D2137]/90 via-[#091829]/95 to-[#071220] px-4 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_20px_44px_-18px_rgba(13,148,136,0.42)]"
+      className="mc-illustration-enter relative flex w-full items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-[#0D2137]/80 via-[#091829]/90 to-[#071220] px-5 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.07),0_24px_56px_-22px_rgba(13,148,136,0.38)]"
     >
-      {/* 3D radial volumetric glow & perspective horizon */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_52%_42%,rgba(45,212,191,0.22)_0%,rgba(37,99,235,0.10)_45%,transparent_76%)]" />
-      <div className="pointer-events-none absolute inset-x-8 bottom-3 h-px bg-gradient-to-r from-transparent via-teal-400/35 to-transparent" />
-
-      {/* Floating telemetry badges for unique clinical SaaS depth */}
-      <div className="pointer-events-none absolute left-3 top-3 hidden items-center gap-1.5 rounded-full border border-teal-400/25 bg-[#071424]/85 px-2.5 py-1 text-[10px] font-medium text-teal-200 shadow-sm sm:inline-flex">
-        <span className="h-1.5 w-1.5 rounded-full bg-teal-400 animate-pulse" />
-        <span>Care Network Active</span>
-      </div>
-      <div className="pointer-events-none absolute right-3 top-3 hidden items-center gap-1.5 rounded-full border border-sky-400/25 bg-[#071424]/85 px-2.5 py-1 text-[10px] font-medium text-sky-200 shadow-sm sm:inline-flex">
-        <span>72 BPM · Normal Sinus</span>
-      </div>
+      {/* Subtle 3D radial volumetric glow & perspective horizon */}
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_52%_42%,rgba(45,212,191,0.20)_0%,rgba(37,99,235,0.09)_46%,transparent_76%)]" />
+      <div className="pointer-events-none absolute inset-x-10 bottom-3 h-px bg-gradient-to-r from-transparent via-teal-400/30 to-transparent" />
 
       <svg
         xmlns="http://www.w3.org/2000/svg"
         viewBox="0 0 1105.04 782.74"
-        className={`relative z-10 mc-float-slow drop-shadow-[0_20px_28px_rgba(0,0,0,0.55)] ${className}`}
+        className={`relative z-10 mc-float-slow drop-shadow-[0_20px_28px_rgba(0,0,0,0.52)] ${className}`}
         role="presentation"
       >
         <defs>
