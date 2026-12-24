@@ -110,7 +110,7 @@ class HospitalMasterDataRepository:
                     )
                 )
         if is_active is not None:
-            filters.append(Department.is_active.is_(is_active))
+            filters.append(Department.is_active == is_active)
 
         total = int(
             self.session.execute(
@@ -201,7 +201,7 @@ class HospitalMasterDataRepository:
                     func.lower(Specialization.specialization_name).contains(term, autoescape=True)
                 )
         if is_active is not None:
-            filters.append(HospitalSpecialization.is_active.is_(is_active))
+            filters.append(HospitalSpecialization.is_active == is_active)
         if department_id is not None:
             dept_spec_ids = select(DepartmentSpecialization.specialization_id).where(
                 DepartmentSpecialization.hospital_id == hospital_id,

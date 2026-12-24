@@ -168,6 +168,16 @@ def set_hospital_doctor_status(
     return service.set_doctor_status(context, doctor_id, payload.doctor_status, correlation_id)
 
 
+@router.post("/doctors/{doctor_id}/invitation/revoke", response_model=HospitalDoctorSummary)
+def revoke_hospital_doctor_invitation(
+    doctor_id: int,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalDoctorSummary:
+    return service.revoke_doctor_invitation(context, doctor_id, correlation_id)
+
+
 @router.put("/doctors/{doctor_id}/departments", response_model=HospitalDoctorSummary)
 def replace_hospital_doctor_departments(
     doctor_id: int,

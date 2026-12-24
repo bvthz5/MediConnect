@@ -1242,6 +1242,15 @@ class HospitalOperationsService:
         del_detail: str | None = None
         if payload.send_invitation:
             settings = get_settings()
+            raw_methods = (
+                list(dict.fromkeys(payload.auth_methods))
+                if payload.auth_methods is not None
+                else [payload.auth_method]
+            )
+            if not raw_methods:
+                raise DomainValidationError(
+                    "Select at least one authentication method when sending a doctor invitation."
+                )
             now_utc = datetime.now(UTC)
             expires_at = now_utc + timedelta(days=settings.invitation_expiry_days)
             redirect_url = settings.mediconnect_invitation_redirect_url.strip()
@@ -1264,7 +1273,18 @@ class HospitalOperationsService:
                     invited_by_user_id=context.user_id,
                 )
                 self._session.add(inv_record)
-            elif payload.auth_method == "local_password":
+                self._session.flush()
+                from app.modules.identity.models import DoctorInvitationAuthMethod
+
+                for m in raw_methods:
+                    self._session.add(
+                        DoctorInvitationAuthMethod(
+                            invitation_id=inv_record.invitation_id,
+                            auth_method=m,
+                            is_enabled=True,
+                        )
+                    )
+            elif "local_password" in raw_methods or "google_oauth" in raw_methods:
                 activation_redirect = (
                     f"{settings.doctor_portal_base_url.strip().rstrip('/')}/auth/activate"
                 )
@@ -1285,6 +1305,16 @@ class HospitalOperationsService:
                 )
                 self._session.add(inv_record)
                 self._session.flush()
+                from app.modules.identity.models import DoctorInvitationAuthMethod
+
+                for m in raw_methods:
+                    self._session.add(
+                        DoctorInvitationAuthMethod(
+                            invitation_id=inv_record.invitation_id,
+                            auth_method=m,
+                            is_enabled=True,
+                        )
+                    )
                 DoctorAuthService(self._session).create_doctor_activation_token_and_send_email(
                     user=user,
                     hospital=hosp,
@@ -1315,6 +1345,17 @@ class HospitalOperationsService:
                     invited_by_user_id=context.user_id,
                 )
                 self._session.add(inv_record)
+                self._session.flush()
+                from app.modules.identity.models import DoctorInvitationAuthMethod
+
+                for m in raw_methods:
+                    self._session.add(
+                        DoctorInvitationAuthMethod(
+                            invitation_id=inv_record.invitation_id,
+                            auth_method=m,
+                            is_enabled=True,
+                        )
+                    )
                 self._session.commit()
                 reserved_inv_id = inv_record.invitation_id
                 doc_id = doc.doctor_id
@@ -1529,6 +1570,66 @@ class HospitalOperationsService:
             entity_name="Doctor",
             entity_id=str(doc.doctor_id),
             summary=f"Set Dr. {doc.first_name} {doc.last_name} status to '{doctor_status}'.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        dept_map, spec_map, wh_map, appt_map = self._load_doctor_relations(hid, [doc.doctor_id])
+        return self._build_doctor_summary(
+            hid,
+            hd,
+            doc,
+            user,
+            dept_map=dept_map,
+            spec_map=spec_map,
+            wh_count_map=wh_map,
+            appt_count_map=appt_map,
+        )
+
+    def revoke_doctor_invitation(
+        self,
+        context: HospitalContext,
+        doctor_id: int,
+        correlation_id: str | None,
+    ) -> HospitalDoctorSummary:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        hd, doc, user = self._get_hospital_doctor_row(hid, doctor_id)
+        now = datetime.now(UTC)
+
+        inv = self._session.execute(
+            select(HospitalAdminInvitation)
+            .where(
+                HospitalAdminInvitation.hospital_id == hid,
+                HospitalAdminInvitation.user_id == user.user_id,
+                HospitalAdminInvitation.revoked_at.is_(None),
+                HospitalAdminInvitation.invitation_status.in_(("Pending", "Failed")),
+            )
+            .order_by(HospitalAdminInvitation.invitation_id.desc())
+        ).scalar_one_or_none()
+        if inv is None:
+            raise ConflictError("No pending doctor invitation is active to revoke.")
+
+        inv.invitation_status = "Revoked"
+        inv.revoked_at = now
+        inv.updated_at = now
+        from app.modules.identity.models import AuthActionToken
+
+        pending_tokens = self._session.execute(
+            select(AuthActionToken).where(
+                AuthActionToken.invitation_id == inv.invitation_id,
+                AuthActionToken.status == "Pending",
+            )
+        ).scalars().all()
+        for tok in pending_tokens:
+            tok.status = "Revoked"
+            tok.revoked_at = now
+
+        self._add_audit(
+            context,
+            event_type="DoctorInvitationRevoked",
+            entity_name="HospitalAdminInvitation",
+            entity_id=str(inv.invitation_id),
+            summary=f"Revoked pending doctor invitation for Dr. {doc.first_name} {doc.last_name}.",
             correlation_id=correlation_id,
         )
         self._session.commit()

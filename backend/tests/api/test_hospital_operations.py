@@ -409,6 +409,37 @@ def _create_sqlite_schema(engine) -> None:  # type: ignore[no-untyped-def]
             UNIQUE (UserID, Provider)
         )
         """,
+        """
+        CREATE TABLE DoctorInvitationAuthMethod (
+            InvitationAuthMethodID INTEGER PRIMARY KEY AUTOINCREMENT,
+            InvitationID INTEGER NOT NULL,
+            AuthMethod TEXT NOT NULL,
+            IsEnabled INTEGER NOT NULL DEFAULT 1,
+            UNIQUE (InvitationID, AuthMethod)
+        )
+        """,
+        """
+        CREATE TABLE MFAFactor (
+            MFAFactorID INTEGER PRIMARY KEY AUTOINCREMENT,
+            UserID INTEGER NOT NULL,
+            FactorType TEXT NOT NULL DEFAULT 'TOTP',
+            EncryptedSecret TEXT NOT NULL,
+            Status TEXT NOT NULL DEFAULT 'Pending',
+            VerifiedAt TEXT NULL,
+            CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE (UserID, FactorType)
+        )
+        """,
+        """
+        CREATE TABLE MFARecoveryCode (
+            RecoveryCodeID INTEGER PRIMARY KEY AUTOINCREMENT,
+            UserID INTEGER NOT NULL,
+            CodeHash TEXT NOT NULL,
+            UsedAt TEXT NULL,
+            CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE (UserID, CodeHash)
+        )
+        """,
     )
     with engine.begin() as conn:
         for ddl in ddl_statements:

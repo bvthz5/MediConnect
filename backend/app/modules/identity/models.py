@@ -75,8 +75,6 @@ class UserAccount(Base):
         server_default=text("SYSUTCDATETIME()"),
     )
 
-
-
     # Relationships (zero cascade deletes)
     user_roles: Mapped[list["UserRole"]] = relationship(
         "UserRole", back_populates="user_account", passive_deletes=True
@@ -234,7 +232,6 @@ class UserLocalCredential(Base):
         server_default=text("SYSUTCDATETIME()"),
     )
 
-
     updated_at: Mapped[datetime] = mapped_column(
         "UpdatedAt",
         DATETIME2(precision=3),
@@ -383,4 +380,109 @@ class UserOAuthIdentity(Base):
 
     user_account: Mapped["UserAccount"] = relationship(
         "UserAccount", back_populates="oauth_identities", passive_deletes=True
+    )
+
+
+class MFAFactor(Base):
+    """Per-user TOTP MFA factor with encrypted secret and verification status."""
+
+    __tablename__ = "MFAFactor"
+    __table_args__ = (
+        UniqueConstraint("UserID", "FactorType", name="UQ_MFAFactor_UserID_FactorType"),
+        CheckConstraint("FactorType IN (N'TOTP')", name="CK_MFAFactor_FactorType"),
+        CheckConstraint(
+            "Status IN (N'Pending', N'Active', N'Disabled')",
+            name="CK_MFAFactor_Status",
+        ),
+    )
+
+    mfa_factor_id: Mapped[int] = mapped_column(
+        "MFAFactorID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        "UserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    factor_type: Mapped[str] = mapped_column(
+        "FactorType", NVARCHAR(20), nullable=False, server_default=text("N'TOTP'")
+    )
+    encrypted_secret: Mapped[str] = mapped_column(
+        "EncryptedSecret", NVARCHAR(512), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        "Status", NVARCHAR(20), nullable=False, server_default=text("N'Pending'")
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(
+        "VerifiedAt", DATETIME2(precision=3), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+
+class MFARecoveryCode(Base):
+    """Single-use SHA-256 hashed MFA recovery codes per user."""
+
+    __tablename__ = "MFARecoveryCode"
+    __table_args__ = (
+        UniqueConstraint("UserID", "CodeHash", name="UQ_MFARecoveryCode_UserID_CodeHash"),
+        Index("IX_MFARecoveryCode_UserID", "UserID"),
+    )
+
+    recovery_code_id: Mapped[int] = mapped_column(
+        "RecoveryCodeID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        "UserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    code_hash: Mapped[str] = mapped_column("CodeHash", NVARCHAR(128), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(
+        "UsedAt", DATETIME2(precision=3), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        "CreatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+
+class DoctorInvitationAuthMethod(Base):
+    """Permitted authentication methods for a doctor invitation."""
+
+    __tablename__ = "DoctorInvitationAuthMethod"
+    __table_args__ = (
+        UniqueConstraint(
+            "InvitationID",
+            "AuthMethod",
+            name="UQ_DoctorInvitationAuthMethod_Inv_Method",
+        ),
+        CheckConstraint(
+            "AuthMethod IN (N'local_password', N'google_oauth', N'entra_b2b')",
+            name="CK_DoctorInvitationAuthMethod_Method",
+        ),
+    )
+
+    invitation_auth_method_id: Mapped[int] = mapped_column(
+        "InvitationAuthMethodID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    invitation_id: Mapped[int] = mapped_column(
+        "InvitationID",
+        BigInteger,
+        ForeignKey(
+            "HospitalAdminInvitation.InvitationID", ondelete="NO ACTION", onupdate="NO ACTION"
+        ),
+        nullable=False,
+    )
+    auth_method: Mapped[str] = mapped_column("AuthMethod", NVARCHAR(30), nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(
+        "IsEnabled", BIT, nullable=False, server_default=text("1")
     )

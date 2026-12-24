@@ -213,6 +213,7 @@ class HospitalDoctorCreateRequest(BaseModel):
     specialization_ids: list[int] = Field(default_factory=list)
     send_invitation: bool = False
     auth_method: Literal["entra_b2b", "local_password"] = "entra_b2b"
+    auth_methods: list[Literal["local_password", "google_oauth", "entra_b2b"]] | None = None
 
     @field_validator("first_name", "last_name", "professional_registration_no")
     @classmethod

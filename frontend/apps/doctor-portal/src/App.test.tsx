@@ -35,6 +35,18 @@ const apiMocks = vi.hoisted(() => ({
   forgotDoctorPassword: vi.fn(),
   resetDoctorPassword: vi.fn(),
   linkDoctorLocalPassword: vi.fn(),
+  getDoctorGoogleConfig: vi.fn().mockResolvedValue({ enabled: false }),
+  getDoctorGoogleAuthorizeUrl: vi.fn(),
+  completeDoctorGoogleCallback: vi.fn(),
+  getDoctorMfaStatus: vi.fn().mockResolvedValue({
+    mfa_state: "NOT_REQUIRED",
+    mfa_verified: false,
+    totp_enrolled: false,
+    recovery_codes_remaining: 0,
+  }),
+  enrollDoctorMfa: vi.fn(),
+  verifyDoctorMfa: vi.fn(),
+  verifyDoctorMfaRecovery: vi.fn(),
 }));
 
 vi.mock("@azure/msal-react", () => ({

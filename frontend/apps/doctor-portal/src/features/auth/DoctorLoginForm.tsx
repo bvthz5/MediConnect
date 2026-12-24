@@ -89,19 +89,23 @@ export interface DoctorLoginFormProps {
   errorMessage: string | null;
   isSigningIn: boolean;
   infoBanner?: string | null;
+  googleEnabled?: boolean;
   onSignInWithPassword: (email: string, password: string) => Promise<void>;
+  onSignInWithGoogle?: () => Promise<void>;
   onSignInWithEntra: (loginHint?: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onRetryVerification?: () => void;
 }
 
-/** Premium clinical authentication card supporting MediConnect Email/Password + Microsoft Entra ID. */
+/** Premium clinical authentication card supporting MediConnect Email/Password + Google + Entra ID. */
 export function DoctorLoginForm({
   status,
   errorMessage,
   isSigningIn,
   infoBanner,
+  googleEnabled = false,
   onSignInWithPassword,
+  onSignInWithGoogle,
   onSignInWithEntra,
   onSignOut,
   onRetryVerification,
@@ -335,6 +339,17 @@ export function DoctorLoginForm({
         </span>
         <div className="h-px flex-1 bg-slate-200" />
       </div>
+
+      {googleEnabled && onSignInWithGoogle && (
+        <button
+          type="button"
+          onClick={() => void onSignInWithGoogle()}
+          disabled={isBusy}
+          className="mb-2.5 flex h-11 w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 shadow-2xs transition-all duration-200 hover:-translate-y-0.5 hover:border-teal-600/50 hover:bg-slate-50 hover:shadow-sm active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
+        >
+          <span>Continue with Google</span>
+        </button>
+      )}
 
       <button
         type="button"

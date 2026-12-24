@@ -9,7 +9,9 @@ import { useDoctorAuth } from "./auth/useDoctorAuth";
 import { DoctorActivatePage } from "./features/auth/DoctorActivatePage";
 import { DoctorChangePasswordPage } from "./features/auth/DoctorChangePasswordPage";
 import { DoctorForgotPasswordPage } from "./features/auth/DoctorForgotPasswordPage";
+import { DoctorGoogleCallbackPage } from "./features/auth/DoctorGoogleCallbackPage";
 import { DoctorLoginPage } from "./features/auth/DoctorLoginPage";
+import { DoctorMfaPage } from "./features/auth/DoctorMfaPage";
 import { DoctorResetPasswordPage } from "./features/auth/DoctorResetPasswordPage";
 import { DoctorOverviewPage } from "./features/overview/DoctorOverviewPage";
 import { PlannedDoctorModulePage } from "./features/planned/PlannedDoctorModulePage";
@@ -61,6 +63,8 @@ export function App({ msal = msalInstance }: AppProps) {
             <Routes>
               <Route path="/login" element={<DoctorLoginRoute />} />
               <Route path="/auth/activate" element={<DoctorActivatePage />} />
+              <Route path="/auth/google/callback" element={<DoctorGoogleCallbackPage />} />
+              <Route path="/auth/mfa" element={<DoctorMfaPage />} />
               <Route path="/auth/forgot-password" element={<DoctorForgotPasswordPage />} />
               <Route path="/auth/reset-password" element={<DoctorResetPasswordPage />} />
               <Route path="/auth/change-password" element={<DoctorChangePasswordRoute />} />

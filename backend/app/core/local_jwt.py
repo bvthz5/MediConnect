@@ -50,9 +50,13 @@ def issue_doctor_local_access_token(
     email: str,
     display_name: str,
     must_change_password: bool,
+    auth_method: str = "local_password",
+    mfa_verified: bool = False,
     min_iat: float | None = None,
 ) -> tuple[str, int]:
-    """Issue a signed HS256 JWT for an authenticated MediConnect local-password Doctor."""
+    """Issue a signed HS256 JWT for an authenticated MediConnect Doctor."""
+    if auth_method not in ("local_password", "google_oauth"):
+        raise AuthenticationError("Unsupported Doctor authentication method.")
     now = datetime.now(UTC)
     iat_ts = now.timestamp()
     if min_iat is not None and iat_ts <= min_iat:
@@ -68,9 +72,10 @@ def issue_doctor_local_access_token(
         "iat": iat_ts,
         "nbf": int(now.timestamp()),
         "exp": int(exp.timestamp()),
-        "auth_method": "local_password",
+        "auth_method": auth_method,
         "roles": ["Doctor"],
         "must_change_password": must_change_password,
+        "mfa_verified": mfa_verified,
         "email": email,
         "name": display_name,
     }

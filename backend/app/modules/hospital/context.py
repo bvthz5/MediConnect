@@ -7,6 +7,7 @@ from sqlalchemy import select, true
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.exceptions import (
     AuthorizationError,
     DomainValidationError,
@@ -262,8 +263,14 @@ class HospitalContextService:
                 error_code="PASSWORD_CHANGE_REQUIRED",
             )
 
+        doctor_local_mfa_enforced = (
+            resolved_role == RoleName.DOCTOR and get_settings().doctor_mfa_required
+        )
         if (
-            principal.auth_method not in ("local_password", "google_oauth")
+            (
+                principal.auth_method not in ("local_password", "google_oauth")
+                or doctor_local_mfa_enforced
+            )
             and resolved_role in {RoleName.HOSPITAL_ADMIN, RoleName.DOCTOR}
             and principal.mfa_verified is not True
         ):

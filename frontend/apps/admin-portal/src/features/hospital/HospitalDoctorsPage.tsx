@@ -1,5 +1,6 @@
 import { ApiRequestError } from "@mediconnect/api-client";
 import type {
+  DoctorAuthMethodOption,
   DoctorStatus,
   HospitalDoctorSummary,
 } from "@mediconnect/shared-types";
@@ -71,6 +72,10 @@ export function HospitalDoctorsPage() {
   const [summary, setSummary] = useState("");
   const [onlineEnabled, setOnlineEnabled] = useState(false);
   const [sendInvitation, setSendInvitation] = useState(true);
+  const [authMethods, setAuthMethods] = useState<DoctorAuthMethodOption[]>([
+    "local_password",
+    "google_oauth",
+  ]);
   const [initialStatus, setInitialStatus] = useState<DoctorStatus>("Pending");
   const [selectedDeptIds, setSelectedDeptIds] = useState<number[]>([]);
   const [selectedSpecIds, setSelectedSpecIds] = useState<number[]>([]);
@@ -271,6 +276,10 @@ export function HospitalDoctorsPage() {
       setFormError("First name, last name, registration number, and email address are required.");
       return;
     }
+    if (sendInvitation && authMethods.length === 0) {
+      setFormError("Select at least one sign-in method when sending a doctor invitation.");
+      return;
+    }
     createMutation.mutate({
       first_name: firstName.trim(),
       last_name: lastName.trim(),
@@ -282,6 +291,8 @@ export function HospitalDoctorsPage() {
       department_ids: selectedDeptIds,
       specialization_ids: selectedSpecIds,
       send_invitation: sendInvitation,
+      auth_method: authMethods.includes("local_password") ? "local_password" : "entra_b2b",
+      auth_methods: sendInvitation ? authMethods : undefined,
     });
   };
 
@@ -848,8 +859,73 @@ export function HospitalDoctorsPage() {
             );
           })()}
 
-          <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
-            <label htmlFor="doc-send-invitation" className="flex items-start gap-2.5 text-xs text-slate-800">
+          <div className="space-y-3 rounded-lg border border-teal-200 bg-teal-50/40 p-3.5">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-teal-900">
+                Doctor Account &amp; Invitation
+              </h3>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                How can this doctor sign in to {selectedHospital?.hospital_name ?? "this hospital"}?
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {(
+                [
+                  {
+                    id: "local_password" as const,
+                    label: "Email & Password",
+                    hint: "Secure activation link & password setup.",
+                  },
+                  {
+                    id: "google_oauth" as const,
+                    label: "Google",
+                    hint: "Activate with verified Google account.",
+                  },
+                  {
+                    id: "entra_b2b" as const,
+                    label: "Microsoft Entra ID",
+                    hint: "Enterprise identity & Entra MFA.",
+                  },
+                ] as const
+              ).map((opt) => {
+                const checked = authMethods.includes(opt.id);
+                return (
+                  <label
+                    key={opt.id}
+                    className={`flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-xs transition ${
+                      checked
+                        ? "border-teal-500 bg-white shadow-2xs"
+                        : "border-slate-200 bg-white/60 hover:bg-white"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setAuthMethods((prev) =>
+                          prev.includes(opt.id)
+                            ? prev.filter((m) => m !== opt.id)
+                            : [...prev, opt.id],
+                        )
+                      }
+                      className="mt-0.5 rounded border-slate-300 text-teal-700"
+                    />
+                    <span>
+                      <span className="block font-semibold text-slate-900">{opt.label}</span>
+                      <span className="block text-[10.5px] leading-snug text-slate-500">
+                        {opt.hint}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <label
+              htmlFor="doc-send-invitation"
+              className="flex items-start gap-2.5 border-t border-teal-200/70 pt-2.5 text-xs text-slate-800"
+            >
               <input
                 id="doc-send-invitation"
                 name="send_invitation"
@@ -866,11 +942,11 @@ export function HospitalDoctorsPage() {
               />
               <span>
                 <span className="font-semibold text-slate-900">
-                  Send Microsoft Entra B2B Invitation
+                  Send invitation after saving
                 </span>
                 <span className="block text-[11px] text-slate-600">
-                  Dispatches an Entra onboarding invite and keeps the doctor Pending until identity
-                  verification and MFA are completed.
+                  The doctor remains Pending until identity verification and required security
+                  checks are completed.
                 </span>
               </span>
             </label>
@@ -973,8 +1049,73 @@ export function HospitalDoctorsPage() {
             />
             Online telehealth consultations enabled
           </label>
-          <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
-            <label htmlFor="doc-send-invitation" className="flex items-start gap-2.5 text-xs text-slate-800">
+          <div className="space-y-3 rounded-lg border border-teal-200 bg-teal-50/40 p-3.5">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-teal-900">
+                Doctor Account &amp; Invitation
+              </h3>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                How can this doctor sign in to {selectedHospital?.hospital_name ?? "this hospital"}?
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {(
+                [
+                  {
+                    id: "local_password" as const,
+                    label: "Email & Password",
+                    hint: "Secure activation link & password setup.",
+                  },
+                  {
+                    id: "google_oauth" as const,
+                    label: "Google",
+                    hint: "Activate with verified Google account.",
+                  },
+                  {
+                    id: "entra_b2b" as const,
+                    label: "Microsoft Entra ID",
+                    hint: "Enterprise identity & Entra MFA.",
+                  },
+                ] as const
+              ).map((opt) => {
+                const checked = authMethods.includes(opt.id);
+                return (
+                  <label
+                    key={opt.id}
+                    className={`flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-xs transition ${
+                      checked
+                        ? "border-teal-500 bg-white shadow-2xs"
+                        : "border-slate-200 bg-white/60 hover:bg-white"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setAuthMethods((prev) =>
+                          prev.includes(opt.id)
+                            ? prev.filter((m) => m !== opt.id)
+                            : [...prev, opt.id],
+                        )
+                      }
+                      className="mt-0.5 rounded border-slate-300 text-teal-700"
+                    />
+                    <span>
+                      <span className="block font-semibold text-slate-900">{opt.label}</span>
+                      <span className="block text-[10.5px] leading-snug text-slate-500">
+                        {opt.hint}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <label
+              htmlFor="doc-send-invitation"
+              className="flex items-start gap-2.5 border-t border-teal-200/70 pt-2.5 text-xs text-slate-800"
+            >
               <input
                 id="doc-send-invitation"
                 name="send_invitation"
@@ -991,11 +1132,11 @@ export function HospitalDoctorsPage() {
               />
               <span>
                 <span className="font-semibold text-slate-900">
-                  Send Microsoft Entra B2B Invitation
+                  Send invitation after saving
                 </span>
                 <span className="block text-[11px] text-slate-600">
-                  Dispatches an Entra onboarding invite and keeps the doctor Pending until identity
-                  verification and MFA are completed.
+                  The doctor remains Pending until identity verification and required security
+                  checks are completed.
                 </span>
               </span>
             </label>

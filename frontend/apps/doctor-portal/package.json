@@ -21,10 +21,14 @@
     "@mediconnect/ui": "workspace:*",
     "@mediconnect/validation": "workspace:*",
     "@tanstack/react-query": "^5.66.4",
+    "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-hook-form": "^7.54.2",
     "react-router-dom": "^7.1.5",
     "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6"
   }
 }

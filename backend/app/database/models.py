@@ -37,6 +37,9 @@ from app.modules.hospital.models import (
 )
 from app.modules.identity.models import (
     AuthActionToken,
+    DoctorInvitationAuthMethod,
+    MFAFactor,
+    MFARecoveryCode,
     Role,
     UserAccount,
     UserLocalCredential,
@@ -75,6 +78,7 @@ __all__ = [
     "DepartmentSpecialization",
     "Doctor",
     "DoctorDepartment",
+    "DoctorInvitationAuthMethod",
     "DoctorLeave",
     "DoctorSpecialization",
     "DoctorWorkingHour",
@@ -88,6 +92,8 @@ __all__ = [
     "HospitalNameChangeRequest",
     "HospitalPatient",
     "HospitalSpecialization",
+    "MFAFactor",
+    "MFARecoveryCode",
     "MedicalDocument",
     "Notification",
     "NotificationDelivery",

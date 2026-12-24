@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import secrets
 import threading
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+from urllib.parse import urlencode
 
+import httpx
+import jwt
+from jwt import InvalidTokenError, PyJWKClient
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.email_validation import normalize_email_address
 from app.core.exceptions import (
     AuthenticationError,
     AuthorizationError,
@@ -17,8 +26,20 @@ from app.core.exceptions import (
     DomainValidationError,
     RateLimitExceededError,
 )
-from app.core.local_jwt import issue_doctor_local_access_token
+from app.core.local_jwt import (
+    get_local_jwt_signing_key,
+    issue_doctor_local_access_token,
+)
 from app.core.logging import get_logger
+from app.core.mfa_totp import (
+    build_totp_provisioning_uri,
+    decrypt_totp_secret,
+    encrypt_totp_secret,
+    generate_recovery_codes,
+    generate_totp_secret,
+    hash_recovery_code,
+    verify_totp_code_with_step,
+)
 from app.core.password_hashing import (
     PasswordHashingService,
     generate_secure_token,
@@ -42,17 +63,31 @@ from app.modules.identity.doctor_auth_schemas import (
     DoctorChangePasswordResponse,
     DoctorForgotPasswordRequest,
     DoctorGenericMessageResponse,
+    DoctorGoogleLinkResponse,
+    DoctorGoogleOAuthAuthorizeResponse,
+    DoctorGoogleOAuthCallbackRequest,
+    DoctorGoogleOAuthConfigResponse,
     DoctorLinkLocalPasswordRequest,
     DoctorLinkLocalPasswordResponse,
+    DoctorMfaEnrollResponse,
+    DoctorMfaRecoveryRegenerateResponse,
+    DoctorMfaRecoveryRequest,
+    DoctorMfaStatusResponse,
+    DoctorMfaVerifyRequest,
+    DoctorMfaVerifyResponse,
     DoctorPasswordLoginRequest,
     DoctorPasswordLoginResponse,
     DoctorResetPasswordRequest,
 )
 from app.modules.identity.models import (
     AuthActionToken,
+    DoctorInvitationAuthMethod,
+    MFAFactor,
+    MFARecoveryCode,
     Role,
     UserAccount,
     UserLocalCredential,
+    UserOAuthIdentity,
     UserRole,
 )
 from app.modules.identity.schemas import AuthenticatedPrincipal
@@ -69,12 +104,32 @@ _DUMMY_LOCK = threading.Lock()
 # In-memory sliding-window rate limiter for auth endpoints (per IP / email key).
 _RATE_LIMIT_LOCK = threading.Lock()
 _RATE_LIMIT_BUCKETS: dict[str, list[float]] = {}
+_DOCTOR_GOOGLE_STATE_LOCK = threading.Lock()
+_TOTP_REPLAY_LOCK = threading.Lock()
+_TOTP_LAST_STEP: dict[int, int] = {}
+
+_GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+_GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105
+_GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
+_GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+_DOCTOR_GOOGLE_STATE_ISSUER = "mediconnect-doctor-google-oauth-state"
+_GOOGLE_STATE_TTL_SECONDS = 600
+_doctor_google_jwks_client: PyJWKClient | None = None
+
+
+def _get_doctor_google_jwks_client() -> PyJWKClient:
+    global _doctor_google_jwks_client
+    if _doctor_google_jwks_client is None:
+        _doctor_google_jwks_client = PyJWKClient(_GOOGLE_JWKS_URL, cache_keys=True, lifespan=3600)
+    return _doctor_google_jwks_client
 
 
 def clear_doctor_auth_rate_limits() -> None:
-    """Reset in-memory auth rate limit buckets (for automated tests)."""
+    """Reset in-memory auth rate limit buckets and TOTP replay cache (for automated tests)."""
     with _RATE_LIMIT_LOCK:
         _RATE_LIMIT_BUCKETS.clear()
+    with _TOTP_REPLAY_LOCK:
+        _TOTP_LAST_STEP.clear()
 
 
 def _check_auth_rate_limit(key: str, *, max_requests: int, window_seconds: int = 60) -> None:
@@ -127,11 +182,15 @@ class DoctorAuthService:
         *,
         settings: Settings | None = None,
         email_service: MediConnectEmailService | None = None,
+        http_client: httpx.Client | None = None,
+        jwks_client: PyJWKClient | None = None,
     ) -> None:
         self._session = session
         self._settings = settings or get_settings()
         self._hasher = PasswordHashingService(self._settings)
         self._email_service = email_service or MediConnectEmailService(self._settings)
+        self._http_client = http_client
+        self._jwks_client = jwks_client
 
     def _audit(
         self,
@@ -385,6 +444,9 @@ class DoctorAuthService:
             user_id=user.user_id,
             email=user.email or email,
             display_name=user.display_name,
+            auth_method="local_password",
+            mfa_verified=False,
+            mfa_required=self._settings.doctor_mfa_required,
         )
 
     def get_activation_status(self, raw_token: str) -> DoctorActivationStatusResponse:
@@ -1095,3 +1157,716 @@ class DoctorAuthService:
                 "doctor_password_changed_email_failed",
                 exc_type=type(exc).__name__,
             )
+
+    # ------------------------------------------------------------------
+    # Doctor Portal Direct Google OAuth 2.0
+    # ------------------------------------------------------------------
+
+    def get_google_config(self) -> DoctorGoogleOAuthConfigResponse:
+        """Report whether Google OAuth 2.0 is configured for the Doctor Portal."""
+        return DoctorGoogleOAuthConfigResponse(
+            enabled=self._settings.is_doctor_google_oauth_configured
+        )
+
+    def create_google_authorize_url(self) -> DoctorGoogleOAuthAuthorizeResponse:
+        """Generate Google OAuth authorization-code URL using Doctor Portal callback."""
+        if not self._settings.is_doctor_google_oauth_configured:
+            raise DomainValidationError(
+                "Google OAuth is not configured for the Doctor Portal.",
+                error_code="GOOGLE_OAUTH_NOT_CONFIGURED",
+            )
+        now = datetime.now(UTC)
+        nonce = secrets.token_urlsafe(24)
+        state_claims = {
+            "iss": _DOCTOR_GOOGLE_STATE_ISSUER,
+            "jti": str(uuid.uuid4()),
+            "nonce": nonce,
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(seconds=_GOOGLE_STATE_TTL_SECONDS)).timestamp()),
+        }
+        state = jwt.encode(
+            state_claims,
+            get_local_jwt_signing_key(self._settings),
+            algorithm="HS256",
+        )
+        params = urlencode(
+            {
+                "client_id": self._settings.google_client_id.strip(),
+                "redirect_uri": self._settings.resolved_google_doctor_redirect_uri,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "state": state,
+                "nonce": nonce,
+                "prompt": "select_account",
+            }
+        )
+        return DoctorGoogleOAuthAuthorizeResponse(
+            authorize_url=f"{_GOOGLE_AUTH_URL}?{params}",
+            state=state,
+        )
+
+    def _verify_google_id_token(
+        self,
+        payload: DoctorGoogleOAuthCallbackRequest,
+    ) -> tuple[str, str]:
+        """Consume single-use OAuth state, exchange auth code, and verify Google ID token."""
+        if not self._settings.is_doctor_google_oauth_configured:
+            raise DomainValidationError(
+                "Google OAuth is not configured for the Doctor Portal.",
+                error_code="GOOGLE_OAUTH_NOT_CONFIGURED",
+            )
+
+        signing_key = get_local_jwt_signing_key(self._settings)
+        try:
+            state_claims: dict[str, Any] = jwt.decode(
+                payload.state,
+                key=signing_key,
+                algorithms=["HS256"],
+                issuer=_DOCTOR_GOOGLE_STATE_ISSUER,
+                options={"require": ["exp", "iss", "jti", "nonce"], "verify_exp": True},
+            )
+        except InvalidTokenError as exc:
+            raise AuthenticationError("Invalid or expired Google OAuth state.") from exc
+
+        state_jti = str(state_claims.get("jti") or "")
+        expected_nonce = str(state_claims.get("nonce") or "")
+        revocation_store = get_token_revocation_store()
+        with _DOCTOR_GOOGLE_STATE_LOCK:
+            if revocation_store.is_token_revoked(payload.state, jti=state_jti):
+                raise AuthenticationError("Google OAuth state has already been consumed.")
+            revocation_store.revoke_token(
+                payload.state,
+                jti=state_jti,
+                expires_at=(
+                    datetime.now(UTC) + timedelta(seconds=_GOOGLE_STATE_TTL_SECONDS)
+                ).timestamp(),
+            )
+
+        client_owned = self._http_client is None
+        client = self._http_client or httpx.Client(timeout=15.0)
+        try:
+            token_resp = client.post(
+                _GOOGLE_TOKEN_URL,
+                data={
+                    "code": payload.code,
+                    "client_id": self._settings.google_client_id.strip(),
+                    "client_secret": (self._settings.google_client_secret or "").strip(),
+                    "redirect_uri": self._settings.resolved_google_doctor_redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise AuthenticationError("Failed to contact Google OAuth token endpoint.") from exc
+        finally:
+            if client_owned:
+                client.close()
+
+        if token_resp.status_code != 200:
+            raise AuthenticationError("Google authorization code exchange failed.")
+        raw_id_token = token_resp.json().get("id_token")
+        if not isinstance(raw_id_token, str) or not raw_id_token.strip():
+            raise AuthenticationError("Google response did not include an ID token.")
+
+        jwks = self._jwks_client or _get_doctor_google_jwks_client()
+        try:
+            signing = jwks.get_signing_key_from_jwt(raw_id_token)
+            id_claims: dict[str, Any] = jwt.decode(
+                raw_id_token,
+                key=signing.key,
+                algorithms=["RS256"],
+                audience=self._settings.google_client_id.strip(),
+                options={"require": ["exp", "iss", "aud", "sub"], "verify_exp": True},
+            )
+        except Exception as exc:
+            raise AuthenticationError("Google ID token verification failed.") from exc
+
+        if id_claims.get("iss") not in _GOOGLE_ISSUERS:
+            raise AuthenticationError("Google ID token issuer is invalid.")
+        if id_claims.get("nonce") != expected_nonce:
+            raise AuthenticationError("Google ID token nonce mismatch.")
+        if id_claims.get("email_verified") is not True:
+            raise AuthenticationError("Your Google account email must be verified.")
+
+        google_sub = str(id_claims.get("sub") or "").strip()
+        normalized_email = normalize_email_address(str(id_claims.get("email") or ""))
+        if not google_sub or not normalized_email:
+            raise AuthenticationError("Google ID token is missing required identity claims.")
+        return google_sub, normalized_email
+
+    def handle_google_callback(
+        self,
+        payload: DoctorGoogleOAuthCallbackRequest,
+        *,
+        client_ip: str = "unknown",
+        correlation_id: str | None = None,
+    ) -> DoctorPasswordLoginResponse:
+        """Exchange Google auth code, verify ID token, resolve/onboard Doctor, and issue JWT."""
+        _check_auth_rate_limit(f"doctor_google:{client_ip}", max_requests=20)
+        google_sub, normalized_email = self._verify_google_id_token(payload)
+
+        now = datetime.now(UTC)
+        oauth_link = self._session.execute(
+            select(UserOAuthIdentity).where(
+                UserOAuthIdentity.provider == "Google",
+                UserOAuthIdentity.provider_subject == google_sub,
+            )
+        ).scalar_one_or_none()
+
+        if oauth_link is not None:
+            user = self._session.get(UserAccount, oauth_link.user_id)
+            if user is None:
+                raise AuthorizationError("Linked doctor account was not found.")
+        else:
+            user = self._session.execute(
+                select(UserAccount).where(func.lower(UserAccount.email) == normalized_email)
+            ).scalar_one_or_none()
+            if user is None:
+                raise AuthorizationError(
+                    "No invited or active Doctor account exists for this Google email."
+                )
+            existing_user_google = self._session.execute(
+                select(UserOAuthIdentity).where(
+                    UserOAuthIdentity.user_id == user.user_id,
+                    UserOAuthIdentity.provider == "Google",
+                )
+            ).scalar_one_or_none()
+            if (
+                existing_user_google is not None
+                and existing_user_google.provider_subject != google_sub
+            ):
+                raise AuthorizationError(
+                    "A different Google account is already linked to this doctor."
+                )
+
+            if user.account_status == AccountStatus.PENDING.value:
+                # Controlled onboarding for invited doctors whose invitation allows google_oauth
+                inv = self._session.execute(
+                    select(HospitalAdminInvitation)
+                    .where(
+                        HospitalAdminInvitation.user_id == user.user_id,
+                        HospitalAdminInvitation.revoked_at.is_(None),
+                        HospitalAdminInvitation.invitation_status.in_(("Pending", "Failed")),
+                    )
+                    .order_by(HospitalAdminInvitation.invitation_id.desc())
+                ).scalar_one_or_none()
+                if inv is None or (inv.expires_at.replace(tzinfo=UTC) < now):
+                    raise AuthorizationError(
+                        "No active non-expired doctor invitation was found for this Google account."
+                    )
+                allowed = set(
+                    self._session.execute(
+                        select(DoctorInvitationAuthMethod.auth_method).where(
+                            DoctorInvitationAuthMethod.invitation_id == inv.invitation_id,
+                            DoctorInvitationAuthMethod.is_enabled == True,  # noqa: E712
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if "google_oauth" not in allowed:
+                    raise AuthorizationError(
+                        "Google sign-in is not enabled for this doctor invitation.",
+                        error_code="AUTH_METHOD_NOT_ALLOWED",
+                    )
+                user.account_status = AccountStatus.ACTIVE.value
+                inv.invitation_status = "Accepted"
+                inv.delivery_status = "invitation_redeemed"
+                inv.redeemed_at = now
+                inv.updated_at = now
+                self._session.execute(
+                    update(HospitalMembership)
+                    .where(
+                        HospitalMembership.user_id == user.user_id,
+                        HospitalMembership.hospital_id == inv.hospital_id,
+                    )
+                    .values(is_active=True)
+                )
+                self._session.execute(
+                    update(HospitalDoctor)
+                    .where(
+                        HospitalDoctor.hospital_id == inv.hospital_id,
+                        HospitalDoctor.doctor_id.in_(
+                            select(Doctor.doctor_id).where(Doctor.user_id == user.user_id)
+                        ),
+                        HospitalDoctor.doctor_status == DoctorStatus.PENDING.value,
+                    )
+                    .values(doctor_status=DoctorStatus.ACTIVE.value)
+                )
+            else:
+                self._audit(
+                    actor_user_id=user.user_id,
+                    event_type="DoctorGoogleLoginFailed",
+                    entity_name="UserOAuthIdentity",
+                    entity_id=str(user.user_id),
+                    summary="Rejected silent email-only Google login for unlinked active doctor.",
+                    correlation_id=correlation_id,
+                )
+                self._session.commit()
+                raise AuthorizationError(
+                    "Google sign-in is not linked to this doctor account. Sign in with your "
+                    "existing method and explicitly link Google from account security settings.",
+                    error_code="GOOGLE_LINK_REQUIRED",
+                )
+
+        if user.account_status != AccountStatus.ACTIVE.value:
+            raise AuthorizationError("This doctor account is not active.")
+
+        doctor_role = self._session.execute(
+            select(UserRole)
+            .join(Role, Role.role_id == UserRole.role_id)
+            .where(
+                UserRole.user_id == user.user_id,
+                UserRole.is_active == True,  # noqa: E712
+                Role.role_name == RoleName.DOCTOR.value,
+            )
+        ).scalar_one_or_none()
+        if doctor_role is None:
+            raise AuthorizationError("Doctor role is not active for this account.")
+
+        active_membership = self._session.execute(
+            select(HospitalMembership.membership_id)
+            .join(Role, Role.role_id == HospitalMembership.role_id)
+            .join(Hospital, Hospital.hospital_id == HospitalMembership.hospital_id)
+            .where(
+                HospitalMembership.user_id == user.user_id,
+                Role.role_name == RoleName.DOCTOR.value,
+                HospitalMembership.is_active == True,  # noqa: E712
+                Hospital.hospital_status == HospitalStatus.ACTIVE.value,
+            )
+            .limit(1)
+        ).first()
+        if active_membership is None:
+            raise AuthorizationError(
+                "No active hospital membership was found for your doctor account.",
+                error_code="NO_ACTIVE_MEMBERSHIP",
+            )
+
+        if oauth_link is None:
+            oauth_link = UserOAuthIdentity(
+                user_id=user.user_id,
+                provider="Google",
+                provider_subject=google_sub,
+                verified_email=normalized_email,
+                email_verified_at=now,
+                linked_at=now,
+                last_login_at=now,
+            )
+            self._session.add(oauth_link)
+            try:
+                self._session.commit()
+            except IntegrityError as exc:
+                self._session.rollback()
+                existing_by_sub = self._session.execute(
+                    select(UserOAuthIdentity).where(
+                        UserOAuthIdentity.provider == "Google",
+                        UserOAuthIdentity.provider_subject == google_sub,
+                    )
+                ).scalar_one_or_none()
+                if existing_by_sub is not None and existing_by_sub.user_id == user.user_id:
+                    existing_by_sub.last_login_at = now
+                    self._session.commit()
+                else:
+                    raise AuthorizationError(
+                        "Google identity conflict: already linked to another account."
+                    ) from exc
+        else:
+            oauth_link.last_login_at = now
+
+        self._audit(
+            actor_user_id=user.user_id,
+            event_type="DoctorGoogleLoginSucceeded",
+            entity_name="UserOAuthIdentity",
+            entity_id=str(user.user_id),
+            summary="Doctor signed in with verified Google OAuth identity.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+
+        access_token, expires_in = issue_doctor_local_access_token(
+            self._settings,
+            user_id=user.user_id,
+            email=user.email or normalized_email,
+            display_name=user.display_name,
+            must_change_password=False,
+            auth_method="google_oauth",
+            mfa_verified=False,
+        )
+        return DoctorPasswordLoginResponse(
+            access_token=access_token,
+            expires_in=expires_in,
+            must_change_password=False,
+            user_id=user.user_id,
+            email=user.email or normalized_email,
+            display_name=user.display_name,
+            auth_method="google_oauth",
+            mfa_verified=False,
+            mfa_required=self._settings.doctor_mfa_required,
+        )
+
+    def link_google_account(
+        self,
+        principal: AuthenticatedPrincipal,
+        payload: DoctorGoogleOAuthCallbackRequest,
+        *,
+        correlation_id: str | None = None,
+    ) -> DoctorGoogleLinkResponse:
+        """Explicitly link a verified Google identity to an authenticated, MFA-verified Doctor."""
+        if not principal.has_role(RoleName.DOCTOR):
+            raise AuthorizationError("Doctor role is required to link a Google account.")
+        if self._settings.doctor_mfa_required and not principal.mfa_verified:
+            raise AuthorizationError(
+                "Multi-factor authentication verification is required before linking Google.",
+                error_code="MFA_REQUIRED",
+            )
+
+        google_sub, normalized_email = self._verify_google_id_token(payload)
+        existing_by_sub = self._session.execute(
+            select(UserOAuthIdentity).where(
+                UserOAuthIdentity.provider == "Google",
+                UserOAuthIdentity.provider_subject == google_sub,
+            )
+        ).scalar_one_or_none()
+        if existing_by_sub is not None and existing_by_sub.user_id != principal.user_id:
+            raise ConflictError("This Google account is already linked to another user.")
+
+        existing_for_user = self._session.execute(
+            select(UserOAuthIdentity).where(
+                UserOAuthIdentity.user_id == principal.user_id,
+                UserOAuthIdentity.provider == "Google",
+            )
+        ).scalar_one_or_none()
+        if existing_for_user is not None:
+            if existing_for_user.provider_subject == google_sub:
+                return DoctorGoogleLinkResponse(
+                    email=existing_for_user.verified_email,
+                    message="This Google account is already linked to your Doctor profile.",
+                )
+            raise ConflictError("A different Google account is already linked to your profile.")
+
+        now = datetime.now(UTC)
+        self._session.add(
+            UserOAuthIdentity(
+                user_id=principal.user_id,
+                provider="Google",
+                provider_subject=google_sub,
+                verified_email=normalized_email,
+                email_verified_at=now,
+                linked_at=now,
+            )
+        )
+        self._audit(
+            actor_user_id=principal.user_id,
+            event_type="DoctorGoogleLinked",
+            entity_name="UserOAuthIdentity",
+            entity_id=str(principal.user_id),
+            summary="Explicitly linked verified Google OAuth identity to Doctor account.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        return DoctorGoogleLinkResponse(
+            email=normalized_email,
+            message="Google account linked successfully. You can now sign in with Google.",
+        )
+
+    # ------------------------------------------------------------------
+    # Doctor TOTP MFA Enrollment, Verification & Recovery Codes
+    # ------------------------------------------------------------------
+
+    def get_mfa_status(self, principal: AuthenticatedPrincipal) -> DoctorMfaStatusResponse:
+        """Return current TOTP MFA enrollment and session verification status."""
+        factor = self._session.execute(
+            select(MFAFactor).where(
+                MFAFactor.user_id == principal.user_id,
+                MFAFactor.factor_type == "TOTP",
+            )
+        ).scalar_one_or_none()
+        codes_remaining = int(
+            self._session.execute(
+                select(func.count(MFARecoveryCode.recovery_code_id)).where(
+                    MFARecoveryCode.user_id == principal.user_id,
+                    MFARecoveryCode.used_at.is_(None),
+                )
+            ).scalar_one()
+            or 0
+        )
+        state: Literal["NOT_REQUIRED", "NOT_ENROLLED", "ENROLLMENT_PENDING", "VERIFIED"]
+        if principal.mfa_verified:
+            state = "VERIFIED"
+        elif not self._settings.doctor_mfa_required and factor is None:
+            state = "NOT_REQUIRED"
+        elif factor is None or factor.status == "Disabled":
+            state = "NOT_ENROLLED"
+        elif factor.status == "Pending":
+            state = "ENROLLMENT_PENDING"
+        else:
+            state = "NOT_ENROLLED" if factor.status != "Active" else "ENROLLMENT_PENDING"
+        return DoctorMfaStatusResponse(
+            mfa_state=state,
+            mfa_verified=principal.mfa_verified,
+            totp_enrolled=bool(factor is not None and factor.status == "Active"),
+            recovery_codes_remaining=codes_remaining,
+        )
+
+    def enroll_mfa_totp(
+        self,
+        principal: AuthenticatedPrincipal,
+        *,
+        correlation_id: str | None = None,
+    ) -> DoctorMfaEnrollResponse:
+        """Create or rotate a pending TOTP factor with encrypted secret."""
+        if not self._settings.doctor_mfa_totp_enabled:
+            raise AuthorizationError("TOTP MFA is disabled.")
+        existing = self._session.execute(
+            select(MFAFactor).where(
+                MFAFactor.user_id == principal.user_id,
+                MFAFactor.factor_type == "TOTP",
+            )
+        ).scalar_one_or_none()
+        if existing is not None and existing.status == "Active":
+            raise ConflictError("TOTP MFA is already enrolled and active for this account.")
+
+        raw_secret = generate_totp_secret()
+        encrypted = encrypt_totp_secret(self._settings, raw_secret)
+        if existing is None:
+            existing = MFAFactor(
+                user_id=principal.user_id,
+                factor_type="TOTP",
+                encrypted_secret=encrypted,
+                status="Pending",
+            )
+            self._session.add(existing)
+        else:
+            existing.encrypted_secret = encrypted
+            existing.status = "Pending"
+            existing.verified_at = None
+
+        self._audit(
+            actor_user_id=principal.user_id,
+            event_type="DoctorMfaEnrolled",
+            entity_name="MFAFactor",
+            entity_id=str(principal.user_id),
+            summary="Initiated TOTP MFA enrollment.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        uri = build_totp_provisioning_uri(
+            secret=raw_secret,
+            email=principal.email or f"doctor-{principal.user_id}@mediconnect",
+        )
+        return DoctorMfaEnrollResponse(
+            secret=raw_secret,
+            otpauth_uri=uri,
+            status="ENROLLMENT_PENDING",
+        )
+
+    def verify_mfa_totp(
+        self,
+        principal: AuthenticatedPrincipal,
+        payload: DoctorMfaVerifyRequest,
+        *,
+        client_ip: str = "unknown",
+        correlation_id: str | None = None,
+    ) -> DoctorMfaVerifyResponse:
+        """Verify 6-digit TOTP code, activate factor if pending, and issue MFA-verified JWT."""
+        _check_auth_rate_limit(f"doctor_mfa:{principal.user_id}:{client_ip}", max_requests=10)
+        factor = self._session.execute(
+            select(MFAFactor).where(
+                MFAFactor.user_id == principal.user_id,
+                MFAFactor.factor_type == "TOTP",
+            )
+        ).scalar_one_or_none()
+        if factor is None or factor.status == "Disabled":
+            raise DomainValidationError(
+                "No TOTP authenticator is enrolled for this account.",
+                error_code="MFA_ENROLLMENT_REQUIRED",
+            )
+
+        secret = decrypt_totp_secret(self._settings, factor.encrypted_secret)
+        matched_step = verify_totp_code_with_step(secret, payload.code)
+        if matched_step is None:
+            self._audit(
+                actor_user_id=principal.user_id,
+                event_type="DoctorMfaFailed",
+                entity_name="MFAFactor",
+                entity_id=str(principal.user_id),
+                summary="Rejected invalid TOTP verification code.",
+                correlation_id=correlation_id,
+            )
+            self._session.commit()
+            raise AuthenticationError("Invalid or expired verification code.")
+
+        with _TOTP_REPLAY_LOCK:
+            last_step = _TOTP_LAST_STEP.get(principal.user_id)
+            if last_step is not None and matched_step <= last_step:
+                raise AuthenticationError(
+                    "This verification code has already been used. "
+                    "Wait for the next 30-second code."
+                )
+            _TOTP_LAST_STEP[principal.user_id] = matched_step
+
+        now = datetime.now(UTC)
+        generated_codes: list[str] | None = None
+        if factor.status == "Pending":
+            factor.status = "Active"
+            factor.verified_at = now
+            # Generate 8 single-use hashed recovery codes on initial activation
+            generated_codes = generate_recovery_codes()
+            for code_str in generated_codes:
+                self._session.add(
+                    MFARecoveryCode(
+                        user_id=principal.user_id,
+                        code_hash=hash_recovery_code(code_str),
+                    )
+                )
+
+        self._audit(
+            actor_user_id=principal.user_id,
+            event_type="DoctorMfaVerified",
+            entity_name="MFAFactor",
+            entity_id=str(principal.user_id),
+            summary="Verified TOTP MFA challenge.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+
+        token, expires_in = issue_doctor_local_access_token(
+            self._settings,
+            user_id=principal.user_id,
+            email=principal.email or "",
+            display_name=principal.display_name,
+            must_change_password=principal.must_change_password,
+            auth_method=(
+                principal.auth_method
+                if principal.auth_method in ("local_password", "google_oauth")
+                else "local_password"
+            ),
+            mfa_verified=True,
+        )
+        return DoctorMfaVerifyResponse(
+            access_token=token,
+            expires_in=expires_in,
+            mfa_verified=True,
+            recovery_codes=generated_codes,
+            message="Two-factor authentication verified.",
+        )
+
+    def verify_mfa_recovery_code(
+        self,
+        principal: AuthenticatedPrincipal,
+        payload: DoctorMfaRecoveryRequest,
+        *,
+        client_ip: str = "unknown",
+        correlation_id: str | None = None,
+    ) -> DoctorMfaVerifyResponse:
+        """Consume a single-use MFA recovery code and issue an MFA-verified Doctor JWT."""
+        _check_auth_rate_limit(f"doctor_mfa_rec:{principal.user_id}:{client_ip}", max_requests=5)
+        code_hash = hash_recovery_code(payload.recovery_code)
+        now = datetime.now(UTC)
+        rec = self._session.execute(
+            select(MFARecoveryCode).where(
+                MFARecoveryCode.user_id == principal.user_id,
+                MFARecoveryCode.code_hash == code_hash,
+                MFARecoveryCode.used_at.is_(None),
+            )
+        ).scalar_one_or_none()
+        if rec is None:
+            raise AuthenticationError("Invalid or already-used recovery code.")
+
+        consume_res = self._session.execute(
+            update(MFARecoveryCode)
+            .where(
+                MFARecoveryCode.recovery_code_id == rec.recovery_code_id,
+                MFARecoveryCode.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+        if getattr(consume_res, "rowcount", 0) != 1:
+            self._session.rollback()
+            raise AuthenticationError("Invalid or already-used recovery code.")
+        self._audit(
+            actor_user_id=principal.user_id,
+            event_type="DoctorRecoveryCodeUsed",
+            entity_name="MFARecoveryCode",
+            entity_id=str(rec.recovery_code_id),
+            summary="Consumed single-use MFA recovery code.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+
+        token, expires_in = issue_doctor_local_access_token(
+            self._settings,
+            user_id=principal.user_id,
+            email=principal.email or "",
+            display_name=principal.display_name,
+            must_change_password=principal.must_change_password,
+            auth_method=(
+                principal.auth_method
+                if principal.auth_method in ("local_password", "google_oauth")
+                else "local_password"
+            ),
+            mfa_verified=True,
+        )
+        return DoctorMfaVerifyResponse(
+            access_token=token,
+            expires_in=expires_in,
+            mfa_verified=True,
+            recovery_codes=None,
+            message="Recovery code accepted. Two-factor authentication verified.",
+        )
+
+    def regenerate_recovery_codes(
+        self,
+        principal: AuthenticatedPrincipal,
+        *,
+        correlation_id: str | None = None,
+    ) -> DoctorMfaRecoveryRegenerateResponse:
+        """Invalidate prior unused recovery codes and issue 8 fresh single-use codes."""
+        if not principal.mfa_verified:
+            raise AuthorizationError(
+                "Multi-factor authentication verification is required "
+                "to regenerate recovery codes.",
+                error_code="MFA_REQUIRED",
+            )
+        factor = self._session.execute(
+            select(MFAFactor).where(
+                MFAFactor.user_id == principal.user_id,
+                MFAFactor.factor_type == "TOTP",
+                MFAFactor.status == "Active",
+            )
+        ).scalar_one_or_none()
+        if factor is None:
+            raise DomainValidationError(
+                "Active TOTP MFA enrollment is required before regenerating recovery codes.",
+                error_code="MFA_ENROLLMENT_REQUIRED",
+            )
+
+        now = datetime.now(UTC)
+        self._session.execute(
+            update(MFARecoveryCode)
+            .where(
+                MFARecoveryCode.user_id == principal.user_id,
+                MFARecoveryCode.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+        fresh_codes = generate_recovery_codes()
+        for code_str in fresh_codes:
+            self._session.add(
+                MFARecoveryCode(
+                    user_id=principal.user_id,
+                    code_hash=hash_recovery_code(code_str),
+                )
+            )
+        self._audit(
+            actor_user_id=principal.user_id,
+            event_type="DoctorMfaRecoveryRegenerated",
+            entity_name="MFARecoveryCode",
+            entity_id=str(principal.user_id),
+            summary="Regenerated 8 single-use MFA recovery codes and invalidated prior codes.",
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        return DoctorMfaRecoveryRegenerateResponse(
+            recovery_codes=fresh_codes,
+            message="New recovery codes generated. Previous unused codes are now invalid.",
+        )

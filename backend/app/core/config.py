@@ -486,16 +486,20 @@ class Settings(BaseSettings):
     acs_email_endpoint: str = ""
     acs_email_connection_string: str | None = Field(default=None, repr=False)
 
-    # Application Portal URLs & Google OAuth (HospitalAdmin Authentication)
+    # Application Portal URLs & Google OAuth (HospitalAdmin & Doctor Authentication)
     app_base_url: str = "http://localhost:5175"
     admin_portal_base_url: str = ""
     google_client_id: str = ""
     google_client_secret: str | None = Field(default=None, repr=False)
     google_redirect_uri: str = ""
+    google_doctor_redirect_uri: str = ""
 
-    # Local Doctor Password Authentication, Invitations & Password Lifecycle
+    # Local Doctor Password Authentication, Invitations, MFA & Password Lifecycle
     local_password_auth_enabled: bool = True
     doctor_invitation_enabled: bool = True
+    doctor_mfa_required: bool = False
+    doctor_mfa_totp_enabled: bool = True
+    mfa_encryption_key: str = Field(default="", repr=False)
     doctor_activation_token_ttl_minutes: int = Field(default=1440, ge=5, le=43200)
     password_reset_token_ttl_minutes: int = Field(default=30, ge=5, le=1440)
     password_hash_algorithm: Literal["argon2id"] = "argon2id"  # noqa: S105
@@ -853,6 +857,24 @@ class Settings(BaseSettings):
             self.google_client_id.strip()
             and (self.google_client_secret or "").strip()
             and self.google_redirect_uri.strip()
+        )
+
+    @property
+    def resolved_google_doctor_redirect_uri(self) -> str:
+        """Return the configured Doctor Portal Google OAuth callback URL."""
+        configured = self.google_doctor_redirect_uri.strip()
+        if configured:
+            return configured
+        base = self.doctor_portal_base_url.strip().rstrip("/")
+        return f"{base}/auth/google/callback" if base else ""
+
+    @property
+    def is_doctor_google_oauth_configured(self) -> bool:
+        """Return True when Google OAuth 2.0 is configured for the Doctor Portal."""
+        return bool(
+            self.google_client_id.strip()
+            and (self.google_client_secret or "").strip()
+            and self.resolved_google_doctor_redirect_uri
         )
 
     @property

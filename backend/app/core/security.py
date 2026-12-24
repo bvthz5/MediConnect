@@ -187,7 +187,7 @@ class TokenVerifier:
             roles=roles,
             email=verified.get("email"),
             display_name=verified.get("name"),
-            mfa_verified=False,
+            mfa_verified=bool(verified.get("mfa_verified", False)),
             auth_method=auth_method,
             local_user_id=raw_uid,
             must_change_password=bool(verified.get("must_change_password", False)),

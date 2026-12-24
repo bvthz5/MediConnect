@@ -16,9 +16,19 @@ import type {
   DoctorChangePasswordResponse,
   DoctorForgotPasswordRequest,
   DoctorGenericMessageResponse,
+  DoctorGoogleLinkResponse,
+  DoctorGoogleOAuthAuthorizeResponse,
+  DoctorGoogleOAuthCallbackRequest,
+  DoctorGoogleOAuthConfigResponse,
   DoctorLeaveCreateRequest,
   DoctorLinkLocalPasswordRequest,
   DoctorLinkLocalPasswordResponse,
+  DoctorMfaEnrollResponse,
+  DoctorMfaRecoveryRegenerateResponse,
+  DoctorMfaRecoveryRequest,
+  DoctorMfaStatusResponse,
+  DoctorMfaVerifyRequest,
+  DoctorMfaVerifyResponse,
   DoctorPasswordLoginRequest,
   DoctorPasswordLoginResponse,
   DoctorResetPasswordRequest,
@@ -658,6 +668,22 @@ export interface MediConnectApiClient {
   linkDoctorLocalPassword: (
     payload: DoctorLinkLocalPasswordRequest,
   ) => Promise<DoctorLinkLocalPasswordResponse>;
+  revokeHospitalDoctorInvitation: (doctorId: number) => Promise<HospitalDoctorSummary>;
+  getDoctorGoogleConfig: () => Promise<DoctorGoogleOAuthConfigResponse>;
+  getDoctorGoogleAuthorizeUrl: () => Promise<DoctorGoogleOAuthAuthorizeResponse>;
+  completeDoctorGoogleCallback: (
+    payload: DoctorGoogleOAuthCallbackRequest,
+  ) => Promise<DoctorPasswordLoginResponse>;
+  getDoctorMfaStatus: () => Promise<DoctorMfaStatusResponse>;
+  enrollDoctorMfa: () => Promise<DoctorMfaEnrollResponse>;
+  verifyDoctorMfa: (payload: DoctorMfaVerifyRequest) => Promise<DoctorMfaVerifyResponse>;
+  verifyDoctorMfaRecovery: (
+    payload: DoctorMfaRecoveryRequest,
+  ) => Promise<DoctorMfaVerifyResponse>;
+  linkDoctorGoogleAccount: (
+    payload: DoctorGoogleOAuthCallbackRequest,
+  ) => Promise<DoctorGoogleLinkResponse>;
+  regenerateDoctorMfaRecoveryCodes: () => Promise<DoctorMfaRecoveryRegenerateResponse>;
 }
 
 /**
@@ -2032,6 +2058,76 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.post<DoctorLinkLocalPasswordResponse>(
         "/api/v1/auth/doctor/link-local-password",
         payload,
+      );
+      return response.data;
+    },
+    async revokeHospitalDoctorInvitation(doctorId: number): Promise<HospitalDoctorSummary> {
+      const response = await http.post<HospitalDoctorSummary>(
+        `/api/v1/hospital/doctors/${doctorId}/invitation/revoke`,
+      );
+      return response.data;
+    },
+    async getDoctorGoogleConfig(): Promise<DoctorGoogleOAuthConfigResponse> {
+      const response = await http.get<DoctorGoogleOAuthConfigResponse>(
+        "/api/v1/auth/doctor/google/config",
+      );
+      return response.data;
+    },
+    async getDoctorGoogleAuthorizeUrl(): Promise<DoctorGoogleOAuthAuthorizeResponse> {
+      const response = await http.get<DoctorGoogleOAuthAuthorizeResponse>(
+        "/api/v1/auth/doctor/google/authorize",
+      );
+      return response.data;
+    },
+    async completeDoctorGoogleCallback(
+      payload: DoctorGoogleOAuthCallbackRequest,
+    ): Promise<DoctorPasswordLoginResponse> {
+      const response = await http.post<DoctorPasswordLoginResponse>(
+        "/api/v1/auth/doctor/google/callback",
+        payload,
+      );
+      return response.data;
+    },
+    async getDoctorMfaStatus(): Promise<DoctorMfaStatusResponse> {
+      const response = await http.get<DoctorMfaStatusResponse>(
+        "/api/v1/auth/doctor/mfa/status",
+      );
+      return response.data;
+    },
+    async enrollDoctorMfa(): Promise<DoctorMfaEnrollResponse> {
+      const response = await http.post<DoctorMfaEnrollResponse>(
+        "/api/v1/auth/doctor/mfa/enroll",
+      );
+      return response.data;
+    },
+    async verifyDoctorMfa(payload: DoctorMfaVerifyRequest): Promise<DoctorMfaVerifyResponse> {
+      const response = await http.post<DoctorMfaVerifyResponse>(
+        "/api/v1/auth/doctor/mfa/verify",
+        payload,
+      );
+      return response.data;
+    },
+    async verifyDoctorMfaRecovery(
+      payload: DoctorMfaRecoveryRequest,
+    ): Promise<DoctorMfaVerifyResponse> {
+      const response = await http.post<DoctorMfaVerifyResponse>(
+        "/api/v1/auth/doctor/mfa/recovery",
+        payload,
+      );
+      return response.data;
+    },
+    async linkDoctorGoogleAccount(
+      payload: DoctorGoogleOAuthCallbackRequest,
+    ): Promise<DoctorGoogleLinkResponse> {
+      const response = await http.post<DoctorGoogleLinkResponse>(
+        "/api/v1/auth/doctor/google/link",
+        payload,
+      );
+      return response.data;
+    },
+    async regenerateDoctorMfaRecoveryCodes(): Promise<DoctorMfaRecoveryRegenerateResponse> {
+      const response = await http.post<DoctorMfaRecoveryRegenerateResponse>(
+        "/api/v1/auth/doctor/mfa/recovery/regenerate",
       );
       return response.data;
     },

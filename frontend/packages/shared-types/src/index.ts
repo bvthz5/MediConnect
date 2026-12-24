@@ -120,7 +120,9 @@ export interface DoctorPasswordLoginResponse {
   user_id: number;
   email: string;
   display_name: string;
-  auth_method: "local_password";
+  auth_method: "local_password" | "google_oauth";
+  mfa_verified?: boolean;
+  mfa_required?: boolean;
 }
 
 export type DoctorActivationTokenState =
@@ -136,7 +138,54 @@ export interface DoctorActivationStatusResponse {
   hospital_name: string | null;
   doctor_name: string | null;
   expires_at: string | null;
+  allowed_auth_methods?: string[];
   detail: string;
+}
+
+export interface DoctorGoogleOAuthConfigResponse {
+  enabled: boolean;
+}
+
+export interface DoctorGoogleOAuthAuthorizeResponse {
+  authorize_url: string;
+  state: string;
+}
+
+export interface DoctorGoogleOAuthCallbackRequest {
+  code: string;
+  state: string;
+}
+
+export interface DoctorMfaStatusResponse {
+  mfa_state: "NOT_REQUIRED" | "NOT_ENROLLED" | "ENROLLMENT_PENDING" | "VERIFIED";
+  mfa_verified: boolean;
+  totp_enrolled: boolean;
+  recovery_codes_remaining: number;
+}
+
+export interface DoctorMfaEnrollResponse {
+  factor_type: "TOTP";
+  secret: string;
+  otpauth_uri: string;
+  status: "ENROLLMENT_PENDING" | "VERIFIED";
+}
+
+export interface DoctorMfaVerifyRequest {
+  code: string;
+}
+
+export interface DoctorMfaRecoveryRequest {
+  recovery_code: string;
+}
+
+export interface DoctorMfaVerifyResponse {
+  status: "mfa_verified";
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  mfa_verified: boolean;
+  recovery_codes?: string[] | null;
+  message: string;
 }
 
 export interface DoctorActivateAccountRequest {
@@ -1554,6 +1603,8 @@ export interface HospitalDoctorListResponse {
   total_pages: number;
 }
 
+export type DoctorAuthMethodOption = "local_password" | "google_oauth" | "entra_b2b";
+
 export interface HospitalDoctorCreateRequest {
   first_name: string;
   last_name: string;
@@ -1565,6 +1616,8 @@ export interface HospitalDoctorCreateRequest {
   department_ids?: number[];
   specialization_ids?: number[];
   send_invitation?: boolean;
+  auth_method?: "entra_b2b" | "local_password";
+  auth_methods?: DoctorAuthMethodOption[];
 }
 
 export interface HospitalDoctorUpdateRequest {
@@ -1978,4 +2031,16 @@ export interface PlatformNameChangeRequestListResponse {
 
 export interface NameChangeDecisionRequest {
   decision_reason: string;
+}
+
+export interface DoctorGoogleLinkResponse {
+  status: "google_linked";
+  email: string;
+  message: string;
+}
+
+export interface DoctorMfaRecoveryRegenerateResponse {
+  status: "recovery_codes_regenerated";
+  recovery_codes: string[];
+  message: string;
 }

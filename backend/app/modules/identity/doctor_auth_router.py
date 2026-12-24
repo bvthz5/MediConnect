@@ -19,8 +19,18 @@ from app.modules.identity.doctor_auth_schemas import (
     DoctorChangePasswordResponse,
     DoctorForgotPasswordRequest,
     DoctorGenericMessageResponse,
+    DoctorGoogleLinkResponse,
+    DoctorGoogleOAuthAuthorizeResponse,
+    DoctorGoogleOAuthCallbackRequest,
+    DoctorGoogleOAuthConfigResponse,
     DoctorLinkLocalPasswordRequest,
     DoctorLinkLocalPasswordResponse,
+    DoctorMfaEnrollResponse,
+    DoctorMfaRecoveryRegenerateResponse,
+    DoctorMfaRecoveryRequest,
+    DoctorMfaStatusResponse,
+    DoctorMfaVerifyRequest,
+    DoctorMfaVerifyResponse,
     DoctorPasswordLoginRequest,
     DoctorPasswordLoginResponse,
     DoctorResetPasswordRequest,
@@ -152,3 +162,139 @@ def link_local_password(
         payload,
         correlation_id=correlation_id,
     )
+
+
+@router.get(
+    "/google/config",
+    response_model=DoctorGoogleOAuthConfigResponse,
+    summary="Report whether Google OAuth 2.0 is configured for the Doctor Portal",
+)
+def get_doctor_google_config(
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+) -> DoctorGoogleOAuthConfigResponse:
+    return service.get_google_config()
+
+
+@router.get(
+    "/google/authorize",
+    response_model=DoctorGoogleOAuthAuthorizeResponse,
+    summary="Generate Google OAuth 2.0 authorization URL for Doctor Portal sign-in",
+)
+def authorize_doctor_google(
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+) -> DoctorGoogleOAuthAuthorizeResponse:
+    return service.create_google_authorize_url()
+
+
+@router.post(
+    "/google/callback",
+    response_model=DoctorPasswordLoginResponse,
+    summary="Complete Google OAuth 2.0 login or invited onboarding for Doctor Portal",
+)
+def callback_doctor_google(
+    payload: DoctorGoogleOAuthCallbackRequest,
+    request: Request,
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DoctorPasswordLoginResponse:
+    return service.handle_google_callback(
+        payload,
+        client_ip=_extract_client_ip(request),
+        correlation_id=correlation_id,
+    )
+
+
+@router.post(
+    "/google/link",
+    response_model=DoctorGoogleLinkResponse,
+    summary="Explicitly link a Google identity to an authenticated, MFA-verified Doctor",
+)
+def link_doctor_google_account(
+    payload: DoctorGoogleOAuthCallbackRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DoctorGoogleLinkResponse:
+    return service.link_google_account(
+        principal,
+        payload,
+        correlation_id=correlation_id,
+    )
+
+
+@router.get(
+    "/mfa/status",
+    response_model=DoctorMfaStatusResponse,
+    summary="Inspect TOTP MFA enrollment and session verification status for current Doctor",
+)
+def get_doctor_mfa_status(
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+) -> DoctorMfaStatusResponse:
+    return service.get_mfa_status(principal)
+
+
+@router.post(
+    "/mfa/enroll",
+    response_model=DoctorMfaEnrollResponse,
+    summary="Begin TOTP MFA enrollment for the authenticated Doctor",
+)
+def enroll_doctor_mfa(
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DoctorMfaEnrollResponse:
+    return service.enroll_mfa_totp(principal, correlation_id=correlation_id)
+
+
+@router.post(
+    "/mfa/verify",
+    response_model=DoctorMfaVerifyResponse,
+    summary="Verify a 6-digit TOTP code and issue an MFA-verified Doctor session token",
+)
+def verify_doctor_mfa(
+    payload: DoctorMfaVerifyRequest,
+    request: Request,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DoctorMfaVerifyResponse:
+    return service.verify_mfa_totp(
+        principal,
+        payload,
+        client_ip=_extract_client_ip(request),
+        correlation_id=correlation_id,
+    )
+
+
+@router.post(
+    "/mfa/recovery",
+    response_model=DoctorMfaVerifyResponse,
+    summary="Consume a single-use MFA recovery code and issue an MFA-verified Doctor session token",
+)
+def verify_doctor_mfa_recovery(
+    payload: DoctorMfaRecoveryRequest,
+    request: Request,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DoctorMfaVerifyResponse:
+    return service.verify_mfa_recovery_code(
+        principal,
+        payload,
+        client_ip=_extract_client_ip(request),
+        correlation_id=correlation_id,
+    )
+
+
+@router.post(
+    "/mfa/recovery/regenerate",
+    response_model=DoctorMfaRecoveryRegenerateResponse,
+    summary="Invalidate prior recovery codes and generate 8 new single-use codes",
+)
+def regenerate_doctor_mfa_recovery_codes(
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    service: Annotated[DoctorAuthService, Depends(get_doctor_auth_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DoctorMfaRecoveryRegenerateResponse:
+    return service.regenerate_recovery_codes(principal, correlation_id=correlation_id)

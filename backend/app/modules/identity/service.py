@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.exceptions import AuthorizationError, DomainValidationError, NotFoundError
 from app.core.logging import get_logger
 from app.core.security import AuthenticatedUser
@@ -772,8 +773,14 @@ class IdentityService:
                 error_code="PASSWORD_CHANGE_REQUIRED",
             )
 
+        doctor_local_mfa_enforced = (
+            principal.has_role(RoleName.DOCTOR) and get_settings().doctor_mfa_required
+        )
         if (
-            principal.auth_method not in ("local_password", "google_oauth")
+            (
+                principal.auth_method not in ("local_password", "google_oauth")
+                or doctor_local_mfa_enforced
+            )
             and require_mfa
             and principal.has_any_role(_MFA_REQUIRED_ROLES)
             and not principal.mfa_verified

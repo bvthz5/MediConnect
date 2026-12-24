@@ -2,6 +2,7 @@ import type { SpecializationResponse } from "@mediconnect/shared-types";
 import { StatePanel, StatusBadge, useTenantContext } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
   addSpecialization,
   extractApiErrorMessage,
@@ -711,8 +712,34 @@ export function SpecializationsPage() {
               <div>
                 <p className="block text-sm font-medium text-slate-700">Associate Departments</p>
                 <div className="mt-1.5 flex max-h-36 flex-wrap gap-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                  {activeDepartments.length === 0 ? (
-                    <span className="text-xs text-slate-500">No active departments available.</span>
+                  {departmentsQuery.isLoading ? (
+                    <span className="text-xs text-slate-500">Loading active departments...</span>
+                  ) : departmentsQuery.isError ? (
+                    <div className="flex w-full items-center justify-between gap-2 text-xs text-rose-800">
+                      <span>
+                        {extractApiErrorMessage(
+                          departmentsQuery.error,
+                          "Unable to load active departments.",
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void departmentsQuery.refetch()}
+                        className="rounded bg-rose-700 px-2.5 py-1 font-medium text-white hover:bg-rose-800"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : activeDepartments.length === 0 ? (
+                    <div className="flex w-full items-center justify-between gap-2 text-xs text-slate-600">
+                      <span>No active departments are available for this hospital.</span>
+                      <Link
+                        to="/hospital/departments"
+                        className="font-semibold text-teal-700 hover:underline"
+                      >
+                        Manage Departments
+                      </Link>
+                    </div>
                   ) : (
                     activeDepartments.map((dept) => {
                       const checkboxId = `add-spec-dept-${dept.department_id}`;
@@ -835,8 +862,34 @@ export function SpecializationsPage() {
               <div>
                 <p className="block text-sm font-medium text-slate-700">Associated Departments</p>
                 <div className="mt-1.5 flex max-h-36 flex-wrap gap-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                  {activeDepartments.length === 0 ? (
-                    <span className="text-xs text-slate-500">No active departments available.</span>
+                  {departmentsQuery.isLoading ? (
+                    <span className="text-xs text-slate-500">Loading active departments...</span>
+                  ) : departmentsQuery.isError ? (
+                    <div className="flex w-full items-center justify-between gap-2 text-xs text-rose-800">
+                      <span>
+                        {extractApiErrorMessage(
+                          departmentsQuery.error,
+                          "Unable to load active departments.",
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void departmentsQuery.refetch()}
+                        className="rounded bg-rose-700 px-2.5 py-1 font-medium text-white hover:bg-rose-800"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : activeDepartments.length === 0 ? (
+                    <div className="flex w-full items-center justify-between gap-2 text-xs text-slate-600">
+                      <span>No active departments are available for this hospital.</span>
+                      <Link
+                        to="/hospital/departments"
+                        className="font-semibold text-teal-700 hover:underline"
+                      >
+                        Manage Departments
+                      </Link>
+                    </div>
                   ) : (
                     activeDepartments.map((dept) => {
                       const checkboxId = `local-spec-dept-${dept.department_id}`;
