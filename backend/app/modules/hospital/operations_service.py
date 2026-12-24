@@ -1135,7 +1135,7 @@ class HospitalOperationsService:
                     .join(Role, Role.role_id == UserRole.role_id)
                     .where(
                         UserRole.user_id == user.user_id,
-                        UserRole.is_active.is_(True),
+                        UserRole.is_active == True,  # noqa: E712
                         Role.role_name == RoleName.SUPER_ADMIN.value,
                     )
                 ).scalar_one_or_none()
@@ -1818,7 +1818,7 @@ class HospitalOperationsService:
                 .join(Role, Role.role_id == UserRole.role_id)
                 .where(
                     UserRole.user_id == user.user_id,
-                    UserRole.is_active.is_(True),
+                    UserRole.is_active == True,  # noqa: E712
                     Role.role_name == RoleName.SUPER_ADMIN.value,
                 )
             ).scalar_one_or_none()

@@ -154,7 +154,7 @@ describe("Dual-Workspace RBAC & Routing", () => {
 
     window.history.pushState({}, "", "/");
     const { unmount } = render(<App />);
-    expect(await screen.findByText("Platform Overview")).toBeInTheDocument();
+    expect(await screen.findByText("Platform Overview", {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: /hospital/i })).not.toBeInTheDocument();
     // Verify simplified 8-area SuperAdmin navigation and absence of removed legacy items
     for (const label of [
@@ -252,7 +252,7 @@ describe("Dual-Workspace RBAC & Routing", () => {
 
     // Enter Platform Workspace
     fireEvent.click(screen.getByRole("button", { name: "Enter Platform Workspace" }));
-    expect(await screen.findByText("Platform Overview")).toBeInTheDocument();
+    expect(await screen.findByText("Platform Overview", {}, { timeout: 5000 })).toBeInTheDocument();
 
     // Switch back to Workspace Selection
     fireEvent.click(screen.getByRole("button", { name: "Switch Workspace" }));

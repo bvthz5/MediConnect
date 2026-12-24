@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { completeHospitalAdminGoogleCallback } from "../../auth/hospitalAdminSession";
+import {
+  completeHospitalAdminGoogleCallback,
+  type HospitalAdminAuthLoginResponse,
+} from "../../auth/hospitalAdminSession";
 import { useAdminAuth } from "../../auth/useAdminAuth";
+
+// Deduplicate React StrictMode double-mounts / concurrent renders for the same OAuth callback.
+const inFlightGoogleCallbacks = new Map<string, Promise<HospitalAdminAuthLoginResponse>>();
 
 export function GoogleOAuthCallbackPage() {
   const [searchParams] = useSearchParams();
@@ -13,6 +19,7 @@ export function GoogleOAuthCallbackPage() {
     const code = searchParams.get("code") ?? "";
     const state = searchParams.get("state") ?? "";
     const oauthError = searchParams.get("error");
+
     if (oauthError) {
       setError(`Google Sign-In was cancelled or denied (${oauthError}).`);
       return;
@@ -21,18 +28,33 @@ export function GoogleOAuthCallbackPage() {
       setError("Google OAuth callback is missing required authorization parameters.");
       return;
     }
+
+    const requestKey = `${state}:${code}`;
+    let pending = inFlightGoogleCallbacks.get(requestKey);
+    if (!pending) {
+      pending = completeHospitalAdminGoogleCallback(code, state);
+      inFlightGoogleCallbacks.set(requestKey, pending);
+    }
+
     let cancelled = false;
-    completeHospitalAdminGoogleCallback(code, state)
+    pending
       .then((res) => {
+        if (typeof window !== "undefined" && window.location.search) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
         if (cancelled) return;
         completeLocalAdminLogin?.(res.access_token);
         navigate("/", { replace: true });
       })
       .catch((err) => {
+        if (typeof window !== "undefined" && window.location.search) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Google Sign-In verification failed.");
         }
       });
+
     return () => {
       cancelled = true;
     };

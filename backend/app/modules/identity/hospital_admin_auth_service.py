@@ -14,6 +14,7 @@ import httpx
 import jwt
 from jwt import InvalidTokenError, PyJWKClient
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -63,6 +64,7 @@ from app.shared.constants.statuses import AccountStatus, IdentityProvider
 logger = get_logger(__name__)
 
 _RATE_LOCK = threading.Lock()
+_GOOGLE_STATE_LOCK = threading.Lock()
 _IP_ATTEMPTS: dict[str, list[float]] = {}
 _GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 _GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105
@@ -136,7 +138,7 @@ class HospitalAdminAuthService:
         rows = self._session.execute(
             select(Role.role_name)
             .join(UserRole, UserRole.role_id == Role.role_id)
-            .where(UserRole.user_id == user_id, UserRole.is_active.is_(True))
+            .where(UserRole.user_id == user_id, UserRole.is_active == True)  # noqa: E712
         ).scalars().all()
         return set(rows)
 
@@ -148,7 +150,7 @@ class HospitalAdminAuthService:
             .where(
                 HospitalMembership.user_id == user_id,
                 Role.role_name == RoleName.HOSPITAL_ADMIN.value,
-                HospitalMembership.is_active.is_(True),
+                HospitalMembership.is_active == True,  # noqa: E712
                 Hospital.hospital_status == "Active",
             )
             .limit(1)
@@ -717,15 +719,16 @@ class HospitalAdminAuthService:
         state_jti = str(state_claims.get("jti") or "")
         expected_nonce = str(state_claims.get("nonce") or "")
         revocation_store = get_token_revocation_store()
-        if revocation_store.is_token_revoked(payload.state, jti=state_jti):
-            raise AuthenticationError("Google OAuth state has already been consumed.")
-        revocation_store.revoke_token(
-            payload.state,
-            jti=state_jti,
-            expires_at=(
-                datetime.now(UTC) + timedelta(seconds=_GOOGLE_STATE_TTL_SECONDS)
-            ).timestamp(),
-        )
+        with _GOOGLE_STATE_LOCK:
+            if revocation_store.is_token_revoked(payload.state, jti=state_jti):
+                raise AuthenticationError("Google OAuth state has already been consumed.")
+            revocation_store.revoke_token(
+                payload.state,
+                jti=state_jti,
+                expires_at=(
+                    datetime.now(UTC) + timedelta(seconds=_GOOGLE_STATE_TTL_SECONDS)
+                ).timestamp(),
+            )
 
         # Exchange authorization code for tokens
         client_owned = self._http_client is None
@@ -847,9 +850,30 @@ class HospitalAdminAuthService:
                 last_login_at=now,
             )
             self._session.add(oauth_link)
+            try:
+                self._session.commit()
+            except IntegrityError as exc:
+                self._session.rollback()
+                existing_by_sub = self._session.execute(
+                    select(UserOAuthIdentity).where(
+                        UserOAuthIdentity.provider == "Google",
+                        UserOAuthIdentity.provider_subject == google_sub,
+                    )
+                ).scalar_one_or_none()
+                if existing_by_sub is not None and existing_by_sub.user_id == user.user_id:
+                    existing_by_sub.last_login_at = now
+                    self._session.commit()
+                elif existing_by_sub is not None:
+                    raise AuthorizationError(
+                        "This Google account is already linked to another administrator."
+                    ) from exc
+                else:
+                    raise AuthorizationError(
+                        "A different Google account is already linked to this administrator."
+                    ) from exc
         else:
             oauth_link.last_login_at = now
-        self._session.commit()
+            self._session.commit()
 
         token, expires_in = issue_hospital_admin_local_access_token(
             self._settings,

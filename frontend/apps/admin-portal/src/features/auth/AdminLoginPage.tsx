@@ -205,10 +205,39 @@ export function AdminLoginPage() {
   const [localSubmitting, setLocalSubmitting] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [passkeyHelpOpen, setPasskeyHelpOpen] = useState(false);
 
   const authPanelRef = useRef<HTMLElement | null>(null);
   const authCardRef = useRef<HTMLDivElement | null>(null);
+  const superFaceRef = useRef<HTMLElement | null>(null);
+  const hospitalFaceRef = useRef<HTMLElement | null>(null);
+  const superHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const hospitalEmailInputRef = useRef<HTMLInputElement | null>(null);
   const isBusy = status === "loading" || isSigningIn || localSubmitting || googleLoading;
+
+  useEffect(() => {
+    if (superFaceRef.current) {
+      superFaceRef.current.inert = isHospitalFace;
+    }
+    if (hospitalFaceRef.current) {
+      hospitalFaceRef.current.inert = !isHospitalFace;
+    }
+  }, [isHospitalFace]);
+
+  const switchFace = (nextFace: LoginFace) => {
+    if (nextFace === activeFace) return;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setActiveFace(nextFace);
+    requestAnimationFrame(() => {
+      if (nextFace === "hospital") {
+        hospitalEmailInputRef.current?.focus();
+      } else {
+        superHeadingRef.current?.focus();
+      }
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -555,6 +584,7 @@ export function AdminLoginPage() {
           >
             {/* ==================== FRONT PAGE: SUPER ADMIN (MICROSOFT ENTRA) ==================== */}
             <section
+              ref={superFaceRef}
               aria-labelledby="superadmin-login-heading"
               aria-hidden={isHospitalFace}
               className={`mc-book-face mc-book-face-front flex flex-col rounded-[22px] border border-slate-200/90 bg-white p-6 shadow-[0_24px_55px_-20px_rgba(8,15,35,0.14),0_4px_16px_-2px_rgba(8,15,35,0.05)] sm:p-9 ${
@@ -573,7 +603,7 @@ export function AdminLoginPage() {
                 <button
                   type="button"
                   tabIndex={isHospitalFace ? -1 : 0}
-                  onClick={() => setActiveFace("hospital")}
+                  onClick={() => switchFace("hospital")}
                   aria-label="Switch to Hospital Admin login"
                   className="mc-book-toggle inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-teal-200/90 bg-teal-50/80 px-3 py-1.5 text-[11px] font-semibold text-[#0F4C5C] shadow-sm transition hover:border-teal-300 hover:bg-teal-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C] focus-visible:ring-offset-2"
                 >
@@ -588,8 +618,10 @@ export function AdminLoginPage() {
                   MEDICONNECT / ADMIN PORTAL
                 </p>
                 <h1
+                  ref={superHeadingRef}
+                  tabIndex={-1}
                   id="superadmin-login-heading"
-                  className="mt-2 text-balance text-[23px] font-semibold leading-tight tracking-[-0.015em] text-[#080F23]"
+                  className="mt-2 text-balance text-[23px] font-semibold leading-tight tracking-[-0.015em] text-[#080F23] focus:outline-none"
                 >
                   Welcome to MediConnect
                 </h1>
@@ -703,33 +735,43 @@ export function AdminLoginPage() {
                 <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
                   Passkey, Microsoft Authenticator (number matching), or verification code.
                 </p>
-                <details className="mt-3 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-left text-[11px] leading-relaxed text-slate-600">
-                  <summary
+                <div className="mt-3 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-left text-[11px] leading-relaxed text-slate-600">
+                  <button
+                    type="button"
                     tabIndex={isHospitalFace ? -1 : 0}
-                    className="cursor-pointer font-semibold text-slate-700 hover:text-slate-900"
+                    aria-expanded={passkeyHelpOpen}
+                    aria-controls="passkey-help-panel"
+                    onClick={() => setPasskeyHelpOpen((prev) => !prev)}
+                    className="flex w-full cursor-pointer items-center justify-between text-left font-semibold text-slate-700 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C]"
                   >
-                    Can&apos;t use a passkey on this device?
-                  </summary>
-                  <p className="mt-1.5">
-                    Select <strong className="text-slate-800">&ldquo;Sign in another way&rdquo;</strong>{" "}
-                    on the Microsoft prompt, or manage MFA in{" "}
-                    <a
-                      href="https://mysignins.microsoft.com/security-info"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      tabIndex={isHospitalFace ? -1 : 0}
-                      className="font-semibold text-[#0F4C5C] underline underline-offset-2 hover:text-teal-800"
-                    >
-                      Microsoft Security Info
-                    </a>
-                    .
-                  </p>
-                </details>
+                    <span>Can&apos;t use a passkey on this device?</span>
+                    <span aria-hidden="true" className="ml-2 text-slate-400">
+                      {passkeyHelpOpen ? "−" : "+"}
+                    </span>
+                  </button>
+                  {passkeyHelpOpen && (
+                    <p id="passkey-help-panel" className="mt-1.5">
+                      Select <strong className="text-slate-800">&ldquo;Sign in another way&rdquo;</strong>{" "}
+                      on the Microsoft prompt, or manage MFA in{" "}
+                      <a
+                        href="https://mysignins.microsoft.com/security-info"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        tabIndex={isHospitalFace ? -1 : 0}
+                        className="font-semibold text-[#0F4C5C] underline underline-offset-2 hover:text-teal-800"
+                      >
+                        Microsoft Security Info
+                      </a>
+                      .
+                    </p>
+                  )}
+                </div>
               </div>
             </section>
 
             {/* ==================== BACK PAGE: HOSPITAL ADMIN (EMAIL + PASSWORD + SSO) ==================== */}
             <section
+              ref={hospitalFaceRef}
               aria-labelledby="hospital-admin-login-heading"
               aria-hidden={!isHospitalFace}
               className={`mc-book-face mc-book-face-back flex flex-col rounded-[22px] border border-slate-200/90 bg-white p-6 shadow-[0_24px_55px_-20px_rgba(8,15,35,0.14),0_4px_16px_-2px_rgba(8,15,35,0.05)] sm:p-9 ${
@@ -743,7 +785,7 @@ export function AdminLoginPage() {
                 <button
                   type="button"
                   tabIndex={isHospitalFace ? 0 : -1}
-                  onClick={() => setActiveFace("super")}
+                  onClick={() => switchFace("super")}
                   aria-label="Switch to Super Admin login"
                   className="mc-book-toggle inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#080F23] focus-visible:ring-offset-2"
                 >
@@ -792,11 +834,12 @@ export function AdminLoginPage() {
                     Administrator Email
                   </label>
                   <input
+                    ref={hospitalEmailInputRef}
                     id="admin_login_email"
                     type="email"
                     required
                     tabIndex={isHospitalFace ? 0 : -1}
-                    autoComplete="email"
+                    autoComplete="username"
                     placeholder="admin@hospital.org"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -911,7 +954,7 @@ export function AdminLoginPage() {
           <div className="mt-5 flex items-center justify-center gap-2" aria-label="Login page indicator">
             <button
               type="button"
-              onClick={() => setActiveFace("super")}
+              onClick={() => switchFace("super")}
               aria-label="Show Super Admin login page"
               aria-pressed={!isHospitalFace}
               className={`mc-book-page-dot h-1.5 cursor-pointer rounded-full ${
@@ -920,7 +963,7 @@ export function AdminLoginPage() {
             />
             <button
               type="button"
-              onClick={() => setActiveFace("hospital")}
+              onClick={() => switchFace("hospital")}
               aria-label="Show Hospital Admin login page"
               aria-pressed={isHospitalFace}
               className={`mc-book-page-dot h-1.5 cursor-pointer rounded-full ${
