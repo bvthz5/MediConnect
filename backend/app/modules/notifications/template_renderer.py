@@ -112,14 +112,26 @@ def _clean_text(value: Any, fallback: str = "") -> str:
     return cleaned or fallback
 
 
-def _validate_https_url(url: str | None, *, required: bool) -> str | None:
+def _validate_https_url(
+    url: str | None,
+    *,
+    required: bool,
+    allow_http_localhost: bool = False,
+) -> str | None:
     cleaned = (url or "").strip()
     if not cleaned:
         if required:
             raise ValueError("A real https:// invitation or portal CTA URL is required.")
         return None
     parsed = urlparse(cleaned)
-    if parsed.scheme.lower() != "https" or not parsed.netloc:
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower()
+    is_local_http = (
+        allow_http_localhost
+        and scheme == "http"
+        and hostname in ("localhost", "127.0.0.1")
+    )
+    if (scheme != "https" and not is_local_http) or not parsed.netloc:
         raise ValueError("Email CTA URL must use a valid https:// address.")
     return cleaned
 
@@ -219,6 +231,7 @@ def build_sample_template_context(
     *,
     portal_base_url: str = "https://admin.mediconnect.example",
     support_address: str = "support@mediconnect.example",
+    allow_http_localhost: bool = False,
 ) -> dict[str, Any]:
     """Return safe, clearly labeled sample values for admin template preview only."""
     invite_keys = (
@@ -229,7 +242,12 @@ def build_sample_template_context(
         "invitation_reminder",
     )
     base_url = (
-        _validate_https_url(portal_base_url, required=False) or "https://admin.mediconnect.example"
+        _validate_https_url(
+            portal_base_url,
+            required=False,
+            allow_http_localhost=allow_http_localhost,
+        )
+        or "https://admin.mediconnect.example"
     )
     sample_expiry = datetime.now(UTC) + timedelta(days=7)
     is_doctor = template_key in (
@@ -262,6 +280,7 @@ def render_email_template(
     context: dict[str, Any],
     *,
     is_sample_preview: bool = False,
+    allow_http_localhost: bool = False,
 ) -> RenderedTemplateEmail:
     """Render a responsive MediConnect HTML + plain-text email from disk templates."""
     if template_key not in SUPPORTED_TEMPLATE_METADATA:
@@ -287,6 +306,7 @@ def render_email_template(
     cta_url = _validate_https_url(
         str(context.get("cta_url") or context.get("redeem_url") or ""),
         required=requires_cta,
+        allow_http_localhost=allow_http_localhost,
     )
 
     subject_map: dict[EmailTemplateKey, tuple[str, str, str, str]] = {

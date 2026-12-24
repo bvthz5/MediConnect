@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthorizationError
 from app.core.token_revocation import get_token_revocation_store
+from app.integrations.email.circuit_breaker import clear_in_memory_circuit_breaker
 from app.main import create_app
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.repository import ProvisionPatientResult, UserAccountRecord
@@ -22,6 +23,14 @@ from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AccountStatus, IdentityProvider
 
 get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_in_memory_circuit_breaker() -> None:
+    clear_in_memory_circuit_breaker()
+    store = get_token_revocation_store()
+    store.configure_memory_backend(fail_closed=True)
+    store.clear()
 
 
 @dataclass
@@ -247,11 +256,27 @@ def build_default_synthetic_identity_repo() -> InMemoryIdentityRepository:
 def _reset_token_revocation_store() -> Generator[None, None, None]:
     """Ensure revoked synthetic tokens and cached Settings never leak across test cases."""
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_in_memory_circuit_breaker() -> None:
+    clear_in_memory_circuit_breaker()
+    store = get_token_revocation_store()
+    store.configure_memory_backend(fail_closed=True)
+    store.clear()
     store = get_token_revocation_store()
     store.clear()
     yield
     store.clear()
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_in_memory_circuit_breaker() -> None:
+    clear_in_memory_circuit_breaker()
+    store = get_token_revocation_store()
+    store.configure_memory_backend(fail_closed=True)
+    store.clear()
 
 
 @pytest.fixture()

@@ -338,6 +338,56 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "IsActive",
         "CreatedAt",
     ],
+    "UserLocalCredential": [
+        "CredentialID",
+        "UserID",
+        "PasswordHash",
+        "HashAlgorithm",
+        "IsEnabled",
+        "MustChangePassword",
+        "EmailVerifiedAt",
+        "PasswordUpdatedAt",
+        "FailedLoginAttempts",
+        "LockedUntil",
+        "LastFailedLoginAt",
+        "LastLoginAt",
+        "CreatedAt",
+        "UpdatedAt",
+    ],
+    "AuthActionToken": [
+        "TokenID",
+        "UserID",
+        "HospitalID",
+        "MembershipID",
+        "InvitationID",
+        "TokenType",
+        "TokenHash",
+        "TargetEmail",
+        "Status",
+        "ExpiresAt",
+        "ConsumedAt",
+        "RevokedAt",
+        "CreatedByUserID",
+        "CreatedAt",
+    ],
+    "GraphCircuitBreakerState": [
+        "CircuitID",
+        "Provider",
+        "TenantFingerprint",
+        "Operation",
+        "State",
+        "OpenedAt",
+        "NextProbeAt",
+        "LastFailureCategory",
+        "LastHTTPStatus",
+        "LastGraphRequestID",
+        "ConsecutiveFailures",
+        "ProbeLeaseOwner",
+        "ProbeLeaseExpiresAt",
+        "ResetByUserID",
+        "ResetAt",
+        "UpdatedAt",
+    ],
 }
 
 EXPECTED_INDEXES = {
@@ -369,6 +419,9 @@ EXPECTED_INDEXES = {
     "UX_HospitalNameChangeRequest_ActivePerHospital",
     "IX_DepartmentSpecialization_Hospital_Dept",
     "IX_DepartmentSpecialization_Hospital_Spec",
+    "IX_AuthActionToken_UserID_Type_Status",
+    "IX_AuthActionToken_MembershipID",
+    "IX_AuthActionToken_InvitationID",
 }
 
 EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
@@ -450,19 +503,26 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("DepartmentSpecialization", "SpecializationID", "Specialization", "SpecializationID"),
     ("Specialization", "HospitalID", "Hospital", "HospitalID"),
     ("Specialization", "CreatedByUserID", "UserAccount", "UserID"),
+    ("UserLocalCredential", "UserID", "UserAccount", "UserID"),
+    ("AuthActionToken", "UserID", "UserAccount", "UserID"),
+    ("AuthActionToken", "HospitalID", "Hospital", "HospitalID"),
+    ("AuthActionToken", "MembershipID", "HospitalMembership", "MembershipID"),
+    ("AuthActionToken", "InvitationID", "HospitalAdminInvitation", "InvitationID"),
+    ("AuthActionToken", "CreatedByUserID", "UserAccount", "UserID"),
+    ("GraphCircuitBreakerState", "ResetByUserID", "UserAccount", "UserID"),
 }
 
 
 def test_registry_exports_all_33_models() -> None:
-    assert len(registry.__all__) == 35
+    assert len(registry.__all__) == 38
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
 def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 35
+    assert len(tables) == 38
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 281
+    assert total_columns == 325
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
@@ -483,7 +543,7 @@ def test_exact_70_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 78
+    assert len(actual_fks) == 85
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
@@ -500,8 +560,8 @@ def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
                 assert isinstance(constraint.name, str)
                 check_constraints.append(constraint.name)
 
-    assert len(unique_constraints) == 23
-    assert len(check_constraints) == 33
+    assert len(unique_constraints) == 26
+    assert len(check_constraints) == 39
 
 
 def test_exact_19_secondary_filtered_and_covering_indexes() -> None:

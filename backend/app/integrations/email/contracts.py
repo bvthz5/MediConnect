@@ -68,6 +68,9 @@ class GraphInvitationResult:
     graph_error_code: str | None = None
     error_detail: str | None = None
     retry_after_seconds: int | None = None
+    failure_category: str | None = None
+    circuit_state: str | None = None
+    retryable: bool = False
 
 
 class EntraB2BInvitationProvider(Protocol):

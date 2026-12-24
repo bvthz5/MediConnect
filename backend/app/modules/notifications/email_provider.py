@@ -24,6 +24,8 @@ from typing import Any, Literal, Protocol
 import httpx
 
 from app.core.config import Settings
+from app.core.email_validation import is_non_routable_email_domain, is_valid_email_address
+from app.core.graph_safety import enforce_external_email_dispatch_guard
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -31,21 +33,6 @@ logger = get_logger(__name__)
 BrandedEmailProviderName = Literal["none", "smtp", "resend", "brevo", "sendgrid"]
 EmailSendStatus = Literal["sent", "accepted", "not_configured", "failed"]
 ProviderConnectionStatus = Literal["connected", "configured", "not_configured", "error"]
-
-
-def is_valid_email_address(email: str | None) -> bool:
-    """Validate basic RFC-style email format and block CRLF header injection."""
-    cleaned = (email or "").strip()
-    if not cleaned or len(cleaned) > 254:
-        return False
-    if any(ch in cleaned for ch in ("\r", "\n", " ", "\t")):
-        return False
-    if cleaned.count("@") != 1:
-        return False
-    local, domain = cleaned.split("@", 1)
-    if not local or not domain or "." not in domain:
-        return False
-    return not (domain.startswith(".") or domain.endswith(".") or ".." in domain)
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +133,14 @@ class _BaseEmailProvider:
                 status="failed",
                 error_code="invalid_recipient",
                 error_detail="Recipient email address is invalid.",
+            )
+        if is_non_routable_email_domain(payload.recipient_email):
+            return EmailSendResult(
+                accepted=False,
+                provider=self.provider_name,
+                status="failed",
+                error_code="EMAIL_NON_ROUTABLE",
+                error_detail="Non-routable local email domains cannot be sent externally.",
             )
         if not (payload.subject or "").strip():
             return EmailSendResult(
@@ -259,6 +254,11 @@ class SmtpEmailProvider(_BaseEmailProvider):
         )
 
     def _open_client(self) -> smtplib.SMTP:
+        enforce_external_email_dispatch_guard(
+            provider_name="smtp",
+            settings=self._settings,
+            smtp_factory=self._smtp_factory,
+        )
         host = (self._settings.smtp_host or "").strip()
         port = int(self._settings.smtp_port)
         use_tls = bool(self._settings.smtp_use_tls)
@@ -460,6 +460,11 @@ class ResendEmailProvider(_BaseEmailProvider):
         if payload.reply_to and is_valid_email_address(payload.reply_to):
             body["reply_to"] = payload.reply_to
 
+        enforce_external_email_dispatch_guard(
+            provider_name="resend",
+            settings=self._settings,
+            http_client=self._http_client,
+        )
         client_owned = self._http_client is None
         client = self._http_client or httpx.Client(timeout=15.0)
         try:
@@ -641,6 +646,11 @@ class BrevoEmailProvider(_BaseEmailProvider):
         if payload.html_body:
             body["htmlContent"] = payload.html_body
 
+        enforce_external_email_dispatch_guard(
+            provider_name="brevo",
+            settings=self._settings,
+            http_client=self._http_client,
+        )
         client_owned = self._http_client is None
         client = self._http_client or httpx.Client(timeout=15.0)
         try:
@@ -772,6 +782,11 @@ class SendGridEmailProvider(_BaseEmailProvider):
             "content": content,
         }
 
+        enforce_external_email_dispatch_guard(
+            provider_name="sendgrid",
+            settings=self._settings,
+            http_client=self._http_client,
+        )
         client_owned = self._http_client is None
         client = self._http_client or httpx.Client(timeout=15.0)
         try:

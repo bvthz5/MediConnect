@@ -185,6 +185,27 @@ def upgrade() -> None:
             ["InvitationID"],
         )
 
+    if not context.is_offline_mode():
+        op.execute(
+            """
+            IF EXISTS (
+                SELECT 1 FROM sys.check_constraints
+                WHERE name = N'CK_HospitalAdminInvitation_DeliveryStatus'
+            )
+            ALTER TABLE dbo.HospitalAdminInvitation
+                DROP CONSTRAINT CK_HospitalAdminInvitation_DeliveryStatus;
+
+            ALTER TABLE dbo.HospitalAdminInvitation
+                ADD CONSTRAINT CK_HospitalAdminInvitation_DeliveryStatus CHECK (
+                    DeliveryStatus IN (
+                        N'not_configured', N'graph_request_accepted', N'invitation_created',
+                        N'invitation_redeemed', N'account_provisioned', N'membership_active',
+                        N'delivery_failed', N'local_activation_sent', N'local_activation_pending'
+                    )
+                );
+            """
+        )
+
 
 def downgrade() -> None:
     """Drop AuthActionToken and UserLocalCredential tables idempotently."""
@@ -194,6 +215,27 @@ def downgrade() -> None:
         bind = op.get_bind()
         inspector = sa.inspect(bind)
         existing_tables = set(inspector.get_table_names())
+
+    if not context.is_offline_mode():
+        op.execute(
+            """
+            IF EXISTS (
+                SELECT 1 FROM sys.check_constraints
+                WHERE name = N'CK_HospitalAdminInvitation_DeliveryStatus'
+            )
+            ALTER TABLE dbo.HospitalAdminInvitation
+                DROP CONSTRAINT CK_HospitalAdminInvitation_DeliveryStatus;
+
+            ALTER TABLE dbo.HospitalAdminInvitation
+                ADD CONSTRAINT CK_HospitalAdminInvitation_DeliveryStatus CHECK (
+                    DeliveryStatus IN (
+                        N'not_configured', N'graph_request_accepted', N'invitation_created',
+                        N'invitation_redeemed', N'account_provisioned', N'membership_active',
+                        N'delivery_failed'
+                    )
+                );
+            """
+        )
 
     if "AuthActionToken" in existing_tables:
         op.drop_index("IX_AuthActionToken_InvitationID", table_name="AuthActionToken")

@@ -895,6 +895,22 @@ export interface PlatformEmailProviderStatusResponse {
   available_templates: PlatformEmailTemplateCatalogItem[];
 }
 
+export interface PlatformGraphCircuitBreakerStatusResponse {
+  enabled: boolean;
+  state: "CLOSED" | "OPEN" | "HALF_OPEN";
+  tenant_configured: boolean;
+  opened_at?: string | null;
+  next_probe_at?: string | null;
+  last_failure_category?: string | null;
+  last_http_status?: number | null;
+  last_graph_request_id?: string | null;
+  consecutive_failures: number;
+  probe_in_flight: boolean;
+  reset_at?: string | null;
+  updated_at?: string | null;
+  note?: string | null;
+}
+
 export interface PlatformEmailTemplatePreviewRequest {
   template_key: PlatformEmailTemplateKey;
   recipient_name?: string | null;

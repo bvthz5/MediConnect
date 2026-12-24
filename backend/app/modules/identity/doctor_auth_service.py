@@ -604,7 +604,7 @@ class DoctorAuthService:
         if inv is not None:
             inv.invitation_status = "Accepted"
             inv.redeemed_at = now
-            inv.delivery_status = "activated"
+            inv.delivery_status = "membership_active"
             inv.delivery_detail = "Doctor completed MediConnect account activation."
             inv.updated_at = now
 
@@ -1045,6 +1045,9 @@ class DoctorAuthService:
                 invitation.email_provider_message_id = send_res.message_id
                 invitation.email_delivery_detail = send_res.error_detail
                 invitation.email_last_attempt_at = now
+                if send_res.accepted:
+                    invitation.send_count = int(invitation.send_count or 0) + 1
+                    invitation.last_sent_at = now
                 invitation.delivery_status = (
                     "local_activation_sent" if send_res.accepted else "local_activation_pending"
                 )
@@ -1053,6 +1056,7 @@ class DoctorAuthService:
                     if send_res.accepted
                     else (send_res.error_detail or "Email provider not configured; token issued.")
                 )
+                invitation.updated_at = now
         except Exception as exc:
             logger.warning(
                 "doctor_activation_email_send_failed",
@@ -1060,6 +1064,18 @@ class DoctorAuthService:
                 hospital_id=hospital.hospital_id,
                 exc_type=type(exc).__name__,
             )
+            if invitation is not None:
+                invitation.email_delivery_status = "email_failed"
+                invitation.email_provider = self._email_service.provider_name
+                invitation.email_delivery_detail = (
+                    f"Email dispatch failed ({type(exc).__name__})."
+                )
+                invitation.email_last_attempt_at = now
+                invitation.delivery_status = "local_activation_pending"
+                invitation.delivery_detail = (
+                    "Activation token issued, but email dispatch failed."
+                )
+                invitation.updated_at = now
 
         return raw_token, expires_at
 

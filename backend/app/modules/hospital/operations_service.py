@@ -32,6 +32,9 @@ from app.integrations.email import (
     GraphInvitationRequest,
     MicrosoftGraphInvitationProvider,
 )
+from app.integrations.email.circuit_breaker import (
+    dispatch_graph_invitation_with_circuit_breaker,
+)
 from app.modules.appointment.models import Appointment, WaitingListEntry
 from app.modules.audit.models import AuditEvent
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
@@ -1041,6 +1044,15 @@ class HospitalOperationsService:
         correlation_id: str | None,
     ) -> HospitalDoctorSummary:
         _ensure_hospital_admin_context(context)
+        with _get_staff_invite_email_lock(payload.email):
+            return self._create_doctor_locked(context, payload, correlation_id)
+
+    def _create_doctor_locked(
+        self,
+        context: HospitalContext,
+        payload: HospitalDoctorCreateRequest,
+        correlation_id: str | None,
+    ) -> HospitalDoctorSummary:
         hid = context.hospital_id
         dept_ids = self._validate_hospital_departments(hid, payload.department_ids)
         spec_ids = self._validate_hospital_specializations(
@@ -1082,6 +1094,23 @@ class HospitalOperationsService:
             user = self._session.execute(
                 select(UserAccount).where(UserAccount.user_id == doc.user_id)
             ).scalar_one()
+            if user.email and user.email.strip().lower() != payload.email:
+                raise ConflictError(
+                    "A doctor with this registration number is already registered under a "
+                    "different email address."
+                )
+            if user.account_status == AccountStatus.DEPROVISIONED.value:
+                raise DomainValidationError(
+                    "This user account is deprovisioned. Contact platform administration to "
+                    "restore the account before granting hospital access."
+                )
+            if user.account_status in (
+                AccountStatus.SUSPENDED.value,
+                AccountStatus.DISABLED.value,
+            ):
+                raise DomainValidationError(
+                    "This user account is suspended or disabled."
+                )
         else:
             existing_user = self._session.execute(
                 select(UserAccount).where(
@@ -1101,6 +1130,32 @@ class HospitalOperationsService:
                 self._session.flush()
             else:
                 user = existing_user
+                has_super_admin = self._session.execute(
+                    select(UserRole.user_role_id)
+                    .join(Role, Role.role_id == UserRole.role_id)
+                    .where(
+                        UserRole.user_id == user.user_id,
+                        UserRole.is_active.is_(True),
+                        Role.role_name == RoleName.SUPER_ADMIN.value,
+                    )
+                ).scalar_one_or_none()
+                if has_super_admin is not None:
+                    raise DomainValidationError(
+                        "SuperAdmin accounts cannot be onboarded as Doctor. Keep platform "
+                        "governance and clinical accounts separate."
+                    )
+                if user.account_status == AccountStatus.DEPROVISIONED.value:
+                    raise DomainValidationError(
+                        "This user account is deprovisioned. Contact platform administration "
+                        "to restore the account before granting hospital access."
+                    )
+                if user.account_status in (
+                    AccountStatus.SUSPENDED.value,
+                    AccountStatus.DISABLED.value,
+                ):
+                    raise DomainValidationError(
+                        "This user account is suspended or disabled."
+                    )
                 existing_user_doc = self._session.execute(
                     select(Doctor).where(Doctor.user_id == user.user_id)
                 ).scalar_one_or_none()
@@ -1223,8 +1278,8 @@ class HospitalOperationsService:
                     delivery_status="not_configured",
                     delivery_detail="Issuing MediConnect Doctor activation link.",
                     redirect_url=activation_redirect,
-                    send_count=1,
-                    last_sent_at=now_utc,
+                    send_count=0,
+                    last_sent_at=None,
                     expires_at=expires_at,
                     invited_by_user_id=context.user_id,
                 )
@@ -1268,8 +1323,10 @@ class HospitalOperationsService:
                 doc_reg = doc.professional_registration_no
 
                 try:
-                    graph_res = self.invitation_provider.send_invitation(
-                        GraphInvitationRequest(
+                    graph_res = dispatch_graph_invitation_with_circuit_breaker(
+                        self._session,
+                        provider=self.invitation_provider,
+                        request=GraphInvitationRequest(
                             invited_email=payload.email,
                             display_name=user.display_name,
                             hospital_name=hosp.hospital_name,
@@ -1278,7 +1335,8 @@ class HospitalOperationsService:
                             from_name=settings.email_from_name,
                             expires_at=expires_at,
                             role_label="Doctor",
-                        )
+                        ),
+                        settings=settings,
                     )
                 except Exception:
                     release_invitation_dispatch_slot_if_unfinalized(
@@ -1754,6 +1812,31 @@ class HospitalOperationsService:
             )
             self._session.add(user)
             self._session.flush()
+        else:
+            has_super_admin = self._session.execute(
+                select(UserRole.user_role_id)
+                .join(Role, Role.role_id == UserRole.role_id)
+                .where(
+                    UserRole.user_id == user.user_id,
+                    UserRole.is_active.is_(True),
+                    Role.role_name == RoleName.SUPER_ADMIN.value,
+                )
+            ).scalar_one_or_none()
+            if has_super_admin is not None:
+                raise DomainValidationError(
+                    "SuperAdmin accounts cannot be invited as HospitalAdmin or Doctor. Keep "
+                    "platform governance and hospital operations accounts separate."
+                )
+            if user.account_status == AccountStatus.DEPROVISIONED.value:
+                raise DomainValidationError(
+                    "This user account is deprovisioned. Contact platform administration to "
+                    "restore the account before granting hospital access."
+                )
+            if user.account_status in (
+                AccountStatus.SUSPENDED.value,
+                AccountStatus.DISABLED.value,
+            ):
+                raise DomainValidationError("This user account is suspended or disabled.")
 
         linked = not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
         ur = self._session.execute(
@@ -1832,8 +1915,8 @@ class HospitalOperationsService:
                 delivery_status="not_configured",
                 delivery_detail="Issuing MediConnect Doctor activation link.",
                 redirect_url=activation_redirect,
-                send_count=1,
-                last_sent_at=now,
+                send_count=0,
+                last_sent_at=None,
                 expires_at=expires_at,
                 invited_by_user_id=context.user_id,
             )
@@ -1878,8 +1961,10 @@ class HospitalOperationsService:
             reserved_inv_id = inv_record.invitation_id
 
             try:
-                graph_res = self.invitation_provider.send_invitation(
-                    GraphInvitationRequest(
+                graph_res = dispatch_graph_invitation_with_circuit_breaker(
+                    self._session,
+                    provider=self.invitation_provider,
+                    request=GraphInvitationRequest(
                         invited_email=payload.email,
                         display_name=payload.full_name,
                         hospital_name=hospital_name,
@@ -1888,7 +1973,8 @@ class HospitalOperationsService:
                         from_name=settings.email_from_name,
                         expires_at=expires_at,
                         role_label=payload.role_name,
-                    )
+                    ),
+                    settings=settings,
                 )
             except Exception:
                 release_invitation_dispatch_slot_if_unfinalized(
@@ -2079,7 +2165,8 @@ class HospitalOperationsService:
                     "reached for this invitation. Revoke and issue a fresh invitation if needed."
                 )
             if (
-                latest_inv.delivery_status in ("invitation_created", "invitation_redeemed")
+                latest_inv.delivery_status
+                in ("invitation_created", "invitation_redeemed", "local_activation_sent")
                 and latest_inv.last_sent_at is not None
                 and settings.invitation_resend_cooldown_seconds > 0
             ):
@@ -2104,8 +2191,59 @@ class HospitalOperationsService:
         hospital_code = hosp.hospital_code
         role_name = role.role_name
 
+        is_local_password_invite = (
+            role_name == RoleName.DOCTOR.value
+            and latest_inv is not None
+            and (
+                latest_inv.delivery_status in ("local_activation_sent", "local_activation_pending")
+                or (latest_inv.redirect_url or "").rstrip("/").endswith("/auth/activate")
+            )
+        )
+
         self._session.rollback()
         with acquire_invitation_resend_slot(membership_id):
+            if is_local_password_invite and latest_inv is not None:
+                membership, user, role = self._get_hospital_staff_row(hid, membership_id)
+                latest_inv = select_current_hospital_admin_invitation(
+                    self._session,
+                    membership_id=membership_id,
+                    hospital_id=hid,
+                    lock_for_update=True,
+                )
+                assert latest_inv is not None
+                latest_inv.expires_at = expires_at
+                DoctorAuthService(self._session).create_doctor_activation_token_and_send_email(
+                    user=user,
+                    hospital=hosp,
+                    membership=membership,
+                    invitation=latest_inv,
+                    inviter_name="Hospital Administrator",
+                    invited_by_user_id=context.user_id,
+                    correlation_id=correlation_id,
+                )
+                delivery_note = (
+                    latest_inv.delivery_detail
+                    or "MediConnect Doctor activation link resent."
+                )
+                self._add_audit(
+                    context,
+                    event_type="HospitalStaffInvitationResent",
+                    entity_name="HospitalMembership",
+                    entity_id=str(membership_id),
+                    summary=(
+                        f"Resent Doctor activation link for '{user.email}' "
+                        f"(delivery={latest_inv.delivery_status})."
+                    ),
+                    correlation_id=correlation_id,
+                )
+                self._session.commit()
+                item = self._build_staff_item(membership, user, role, latest_inv)
+                return HospitalStaffInviteResponse(
+                    member=item,
+                    invitation_status=item.invitation_status,
+                    email_delivery_status=item.delivery_status,
+                    email_delivery_note=delivery_note,
+                )
             reserved_inv_id: int | None = None
             lease_token: str | None = None
             if latest_inv is not None:
@@ -2151,8 +2289,10 @@ class HospitalOperationsService:
                     reserved_inv_id = placeholder.invitation_id
 
             try:
-                graph_res = self.invitation_provider.send_invitation(
-                    GraphInvitationRequest(
+                graph_res = dispatch_graph_invitation_with_circuit_breaker(
+                    self._session,
+                    provider=self.invitation_provider,
+                    request=GraphInvitationRequest(
                         invited_email=invited_email,
                         display_name=display_name,
                         hospital_name=hospital_name,
@@ -2161,7 +2301,8 @@ class HospitalOperationsService:
                         from_name=settings.email_from_name,
                         expires_at=expires_at,
                         role_label=role_name,
-                    )
+                    ),
+                    settings=settings,
                 )
             except Exception:
                 if reserved_inv_id is not None and lease_token is not None:

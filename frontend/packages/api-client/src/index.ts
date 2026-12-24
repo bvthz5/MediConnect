@@ -83,6 +83,7 @@ import type {
   PlatformDashboardResponse,
   PlatformDepartmentCreateRequest,
   PlatformDepartmentDetailResponse,
+  PlatformGraphCircuitBreakerStatusResponse,
   PlatformDepartmentItem,
   PlatformDepartmentListResponse,
   PlatformDepartmentUpdateRequest,
@@ -533,6 +534,8 @@ export interface MediConnectApiClient {
     membershipId: number,
   ) => Promise<PlatformHospitalAdminInviteResponse>;
   getPlatformEmailProviderStatus: () => Promise<PlatformEmailProviderStatusResponse>;
+  getPlatformInvitationCircuitBreaker: () => Promise<PlatformGraphCircuitBreakerStatusResponse>;
+  resetPlatformInvitationCircuitBreaker: () => Promise<PlatformGraphCircuitBreakerStatusResponse>;
   previewPlatformEmailTemplate: (
     payload: PlatformEmailTemplatePreviewRequest,
   ) => Promise<PlatformEmailTemplatePreviewResponse>;
@@ -1646,6 +1649,18 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     async getPlatformEmailProviderStatus(): Promise<PlatformEmailProviderStatusResponse> {
       const response = await http.get<PlatformEmailProviderStatusResponse>(
         "/api/v1/platform/email/status",
+      );
+      return response.data;
+    },
+    async getPlatformInvitationCircuitBreaker(): Promise<PlatformGraphCircuitBreakerStatusResponse> {
+      const response = await http.get<PlatformGraphCircuitBreakerStatusResponse>(
+        "/api/v1/platform/invitations/circuit-breaker",
+      );
+      return response.data;
+    },
+    async resetPlatformInvitationCircuitBreaker(): Promise<PlatformGraphCircuitBreakerStatusResponse> {
+      const response = await http.post<PlatformGraphCircuitBreakerStatusResponse>(
+        "/api/v1/platform/invitations/circuit-breaker/reset",
       );
       return response.data;
     },

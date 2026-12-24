@@ -41,6 +41,7 @@ import {
   extractPlatformError,
   fetchPlatformHospitalAdmins,
   fetchPlatformHospitals,
+  fetchPlatformInvitationCircuitBreaker,
   fetchPlatformUserDetail,
   fetchPlatformUserEntraStatus,
   fetchPlatformUsers,
@@ -49,6 +50,7 @@ import {
   reactivatePlatformUser,
   resendPlatformHospitalAdminBrandedEmail,
   resendPlatformHospitalAdminInvitation,
+  resetPlatformInvitationCircuitBreaker,
   restorePlatformUser,
   revokePlatformHospitalAdmin,
   setPlatformHospitalAdminActive,
@@ -781,6 +783,35 @@ export function PlatformPeopleAccessPage() {
         tone: "error",
         title: "Resend branded email failed",
         description: extractPlatformError(err, "Unable to resend branded email."),
+      });
+    },
+  });
+
+  const circuitBreakerQuery = useQuery({
+    queryKey: ["platform", "invitations", "circuit-breaker"],
+    queryFn: () => fetchPlatformInvitationCircuitBreaker(),
+    retry: false,
+  });
+
+  const resetCircuitBreakerMutation = useMutation({
+    mutationFn: () => resetPlatformInvitationCircuitBreaker(),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["platform", "invitations", "circuit-breaker"],
+      });
+      pushToast({
+        tone: "info",
+        title: "Local circuit breaker reset",
+        description:
+          res.note ??
+          "Circuit breaker reset to CLOSED. Microsoft Entra unblock is not confirmed until the next invitation succeeds.",
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        tone: "error",
+        title: "Circuit breaker reset failed",
+        description: extractPlatformError(err, "Unable to reset local circuit breaker."),
       });
     },
   });
@@ -1986,6 +2017,27 @@ export function PlatformPeopleAccessPage() {
                                 ? ` (quote Graph Request ID: ${inv.graph_request_id}).`
                                 : "."}
                             </p>
+                            {circuitBreakerQuery.data &&
+                              circuitBreakerQuery.data.state !== "CLOSED" && (
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-rose-200 pt-2">
+                                  <span className="text-[11px] font-medium text-rose-950">
+                                    Circuit Breaker: <strong>{circuitBreakerQuery.data.state}</strong>
+                                    {circuitBreakerQuery.data.next_probe_at
+                                      ? ` (next probe ${new Date(circuitBreakerQuery.data.next_probe_at).toLocaleString()})`
+                                      : ""}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={resetCircuitBreakerMutation.isPending}
+                                    onClick={() => resetCircuitBreakerMutation.mutate()}
+                                    className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-50"
+                                  >
+                                    {resetCircuitBreakerMutation.isPending
+                                      ? "Resetting..."
+                                      : "Reset Local Circuit Breaker"}
+                                  </button>
+                                </div>
+                              )}
                           </div>
                         )}
 

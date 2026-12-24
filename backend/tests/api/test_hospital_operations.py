@@ -359,6 +359,42 @@ def _create_sqlite_schema(engine) -> None:  # type: ignore[no-untyped-def]
             UNIQUE (HospitalID, DepartmentID, SpecializationID)
         )
         """,
+        """
+        CREATE TABLE UserLocalCredential (
+            CredentialID INTEGER PRIMARY KEY AUTOINCREMENT,
+            UserID INTEGER NOT NULL UNIQUE,
+            PasswordHash TEXT NOT NULL,
+            HashAlgorithm TEXT NOT NULL DEFAULT 'argon2id',
+            IsEnabled INTEGER NOT NULL DEFAULT 1,
+            MustChangePassword INTEGER NOT NULL DEFAULT 0,
+            EmailVerifiedAt TEXT NULL,
+            PasswordUpdatedAt TEXT NULL,
+            FailedLoginAttempts INTEGER NOT NULL DEFAULT 0,
+            LockedUntil TEXT NULL,
+            LastFailedLoginAt TEXT NULL,
+            LastLoginAt TEXT NULL,
+            CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+            UpdatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """,
+        """
+        CREATE TABLE AuthActionToken (
+            TokenID INTEGER PRIMARY KEY AUTOINCREMENT,
+            UserID INTEGER NOT NULL,
+            HospitalID INTEGER NULL,
+            MembershipID INTEGER NULL,
+            InvitationID INTEGER NULL,
+            TokenType TEXT NOT NULL,
+            TokenHash TEXT NOT NULL UNIQUE,
+            TargetEmail TEXT NOT NULL,
+            Status TEXT NOT NULL DEFAULT 'Pending',
+            ExpiresAt TEXT NOT NULL,
+            ConsumedAt TEXT NULL,
+            RevokedAt TEXT NULL,
+            CreatedByUserID INTEGER NULL,
+            CreatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """,
     )
     with engine.begin() as conn:
         for ddl in ddl_statements:

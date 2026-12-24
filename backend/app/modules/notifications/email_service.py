@@ -120,7 +120,12 @@ class MediConnectEmailService:
         if recipient_name:
             merged_context.setdefault("recipient_name", recipient_name)
 
-        rendered = render_email_template(template_key, merged_context, is_sample_preview=False)
+        rendered = render_email_template(
+            template_key,
+            merged_context,
+            is_sample_preview=False,
+            allow_http_localhost=self._settings.environment in ("local", "development", "test"),
+        )
         result = self.send_html_email(
             recipient_email=recipient_email,
             recipient_name=recipient_name or str(merged_context.get("recipient_name") or ""),
@@ -138,6 +143,7 @@ class MediConnectEmailService:
         overrides: dict[str, Any] | None = None,
     ) -> RenderedTemplateEmail:
         """Render a safe administrator preview using sample values only (never sends emails)."""
+        allow_localhost = self._settings.environment in ("local", "development", "test")
         sample = build_sample_template_context(
             template_key,
             portal_base_url=(
@@ -148,6 +154,7 @@ class MediConnectEmailService:
                 (self._settings.email_support_address or "").strip()
                 or "support@mediconnect.example"
             ),
+            allow_http_localhost=allow_localhost,
         )
         sample["brand_name"] = self._settings.email_from_name or "MediConnect"
         if overrides:
@@ -160,7 +167,12 @@ class MediConnectEmailService:
             ):
                 if overrides.get(allowed):
                     sample[allowed] = overrides[allowed]
-        return render_email_template(template_key, sample, is_sample_preview=True)
+        return render_email_template(
+            template_key,
+            sample,
+            is_sample_preview=True,
+            allow_http_localhost=allow_localhost,
+        )
 
     def send_test_email(
         self,

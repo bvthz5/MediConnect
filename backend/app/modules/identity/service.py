@@ -981,15 +981,23 @@ class IdentityService:
     ) -> None:
         """Audit explicit sign-out and emit structured security telemetry."""
         role_list = ", ".join(sorted(r.value for r in principal.roles)) or "Unassigned"
-        self._repository.record_audit_event(
-            actor_user_id=principal.user_id,
-            event_type="UserSignedOut",
-            entity_name="UserAccount",
-            entity_id=str(principal.user_id) if principal.user_id is not None else None,
-            event_summary=f"Signed out and revoked active access token (roles={role_list}).",
-            correlation_id=correlation_id,
-            hospital_id=None,
-        )
+        try:
+            self._repository.record_audit_event(
+                actor_user_id=principal.user_id,
+                event_type="UserSignedOut",
+                entity_name="UserAccount",
+                entity_id=str(principal.user_id) if principal.user_id is not None else None,
+                event_summary=f"Signed out and revoked active access token (roles={role_list}).",
+                correlation_id=correlation_id,
+                hospital_id=None,
+            )
+        except Exception as exc:
+            # Never block explicit user sign-out if global audit stored proc is behind migration
+            logger.warning(
+                "logout_audit_record_skipped",
+                user_id=principal.user_id,
+                exc_type=type(exc).__name__,
+            )
         emit_security_event(
             SecurityEventName.SESSION_SIGNED_OUT,
             severity="INFO",

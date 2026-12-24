@@ -19,6 +19,9 @@ _POST_INITIAL_TABLES = frozenset(
         "HospitalAdminInvitation",
         "HospitalNameChangeRequest",
         "DepartmentSpecialization",
+        "UserLocalCredential",
+        "AuthActionToken",
+        "GraphCircuitBreakerState",
     }
 )
 _POST_INITIAL_INDEXES = frozenset(
@@ -37,6 +40,9 @@ _POST_INITIAL_INDEXES = frozenset(
         "IX_DepartmentSpecialization_Hospital_Spec",
         "UX_Specialization_Global_NormalizedName",
         "UX_Specialization_HospitalLocal_NormalizedName",
+        "IX_AuthActionToken_UserID_Type_Status",
+        "IX_AuthActionToken_MembershipID",
+        "IX_AuthActionToken_InvitationID",
     }
 )
 _INITIAL_TABLES = frozenset(EXPECTED_TABLE_COLUMNS.keys()) - _POST_INITIAL_TABLES

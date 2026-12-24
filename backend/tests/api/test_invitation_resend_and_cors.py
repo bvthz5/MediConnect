@@ -205,6 +205,15 @@ def test_resend_handles_graph_403_401_429_500_concurrency_and_auth_failures(
         assert inv_after_403.graph_error_code == "Authorization_RequestDenied"
         assert inv_after_403.delivery_status == "delivery_failed"
 
+    # Reset local circuit breaker before testing Graph 401
+    assert (
+        client.post(
+            "/api/v1/platform/invitations/circuit-breaker/reset",
+            headers=sa_headers,
+        ).status_code
+        == 200
+    )
+
     # 2. Graph 401
     fake_graph.next_result = GraphInvitationResult(
         outcome="permission_denied",

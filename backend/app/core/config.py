@@ -472,6 +472,11 @@ class Settings(BaseSettings):
     invitation_expiry_days: int = Field(default=7, ge=1, le=90)
     invitation_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
     invitation_max_send_count: int = Field(default=10, ge=1, le=50)
+    graph_invitation_circuit_breaker_enabled: bool = True
+    graph_invitation_block_cooldown_seconds: int = Field(default=3600, ge=60, le=86400)
+    graph_invitation_half_open_lease_seconds: int = Field(default=120, ge=15, le=1800)
+    graph_invitation_max_transient_attempts: int = Field(default=2, ge=1, le=5)
+    graph_invitation_max_inline_retry_after_seconds: int = Field(default=2, ge=0, le=10)
     email_branded_html_invitations: bool = False
     email_branded_provider: BrandedEmailProviderSetting = "auto"
     email_html_transport: EmailHtmlTransport = "auto"
@@ -505,6 +510,12 @@ class Settings(BaseSettings):
     def validate_security_invariants(self) -> Settings:
         """Prevent unsafe settings or non-Azure SQL fallbacks from ever activating."""
         is_local = self.environment in ("local", "development")
+
+        if (
+            "local_password_auth_enabled" not in self.model_fields_set
+            and self.environment in ("staging", "production")
+        ):
+            self.local_password_auth_enabled = False
 
         if self.auth_mode == "dev_mock" and (
             not is_local or not self.dev_auth_allow_insecure_local

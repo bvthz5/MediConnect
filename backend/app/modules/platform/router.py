@@ -33,6 +33,7 @@ from app.modules.platform.schemas import (
     PlatformEmailTestSendRequest,
     PlatformEmailTestSendResponse,
     PlatformEntraUserStatusResponse,
+    PlatformGraphCircuitBreakerStatusResponse,
     PlatformHospitalAdminInviteRequest,
     PlatformHospitalAdminInviteResponse,
     PlatformHospitalAdminListResponse,
@@ -577,6 +578,29 @@ def get_platform_email_provider_status(
     service: Annotated[PlatformService, Depends(get_platform_service)],
 ) -> PlatformEmailProviderStatusResponse:
     return service.get_email_provider_status(principal)
+
+
+@router.get(
+    "/invitations/circuit-breaker",
+    response_model=PlatformGraphCircuitBreakerStatusResponse,
+)
+def get_platform_invitation_circuit_breaker(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+) -> PlatformGraphCircuitBreakerStatusResponse:
+    return service.get_invitation_circuit_breaker_status(principal)
+
+
+@router.post(
+    "/invitations/circuit-breaker/reset",
+    response_model=PlatformGraphCircuitBreakerStatusResponse,
+)
+def reset_platform_invitation_circuit_breaker(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
+    service: Annotated[PlatformService, Depends(get_platform_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> PlatformGraphCircuitBreakerStatusResponse:
+    return service.reset_invitation_circuit_breaker(principal, correlation_id)
 
 
 @router.post("/email/preview", response_model=PlatformEmailTemplatePreviewResponse)

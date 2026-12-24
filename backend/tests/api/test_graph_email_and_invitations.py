@@ -1703,7 +1703,23 @@ def test_invitation_duplicate_prevention_403_resubmission_and_staff_safeguards(
     assert dup_resp.status_code == 409
     assert len(fake_graph.calls) == 1
 
-    # 2. Explicitly authorized retry after restriction is lifted succeeds, redemption still pending
+    # Without resetting the local circuit breaker, resend is blocked (0 extra Graph calls)
+    blocked_resubmit = client.post(
+        f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",
+        headers=sa_headers,
+    )
+    assert blocked_resubmit.status_code == 502
+    assert blocked_resubmit.json()["error"] == "tenant_invitations_blocked"
+    assert len(fake_graph.calls) == 1
+
+    # 2. SuperAdmin resets local circuit breaker after restriction is lifted, then retry succeeds
+    reset_resp = client.post(
+        "/api/v1/platform/invitations/circuit-breaker/reset",
+        headers=sa_headers,
+    )
+    assert reset_resp.status_code == 200
+    assert reset_resp.json()["state"] == "CLOSED"
+
     fake_graph.oid_by_email["oid-unblocked-001@mediconnect.local"] = "oid-unblocked-001"
     resubmit_resp = client.post(
         f"/api/v1/platform/hospital-admins/memberships/{m_id}/resend-invitation",

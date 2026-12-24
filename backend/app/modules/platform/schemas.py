@@ -928,3 +928,19 @@ class PlatformEmailTestSendResponse(BaseModel):
     submission_status: Literal["accepted", "sent", "not_configured", "failed"]
     provider_message_id: str | None = None
     detail: str
+
+
+class PlatformGraphCircuitBreakerStatusResponse(BaseModel):
+    enabled: bool
+    state: Literal["CLOSED", "OPEN", "HALF_OPEN"]
+    tenant_configured: bool
+    opened_at: datetime | None = None
+    next_probe_at: datetime | None = None
+    last_failure_category: str | None = None
+    last_http_status: int | None = None
+    last_graph_request_id: str | None = None
+    consecutive_failures: int = 0
+    probe_in_flight: bool = False
+    reset_at: datetime | None = None
+    updated_at: datetime | None = None
+    note: str | None = None

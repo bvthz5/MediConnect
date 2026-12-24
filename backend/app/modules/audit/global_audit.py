@@ -20,6 +20,7 @@ GLOBAL_AUDIT_EVENT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("PatientProfileUpdated", "Patient"),
         ("PatientConsentUpdated", "PatientConsent"),
         ("StaffAccountProvisioned", "UserAccount"),
+        ("UserSignedOut", "UserAccount"),
     }
 )
 

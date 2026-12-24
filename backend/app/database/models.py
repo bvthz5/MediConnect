@@ -24,6 +24,7 @@ from app.modules.documents.models import MedicalDocument
 from app.modules.hospital.models import (
     Department,
     DepartmentSpecialization,
+    GraphCircuitBreakerState,
     Hospital,
     HospitalAdminInvitation,
     HospitalConfiguration,
@@ -76,6 +77,7 @@ __all__ = [
     "DoctorLeave",
     "DoctorSpecialization",
     "DoctorWorkingHour",
+    "GraphCircuitBreakerState",
     "Hospital",
     "HospitalAdminInvitation",
     "HospitalConfiguration",

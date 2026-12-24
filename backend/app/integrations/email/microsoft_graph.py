@@ -25,6 +25,11 @@ from app.integrations.email.contracts import (
     TransactionalEmailMessage,
     TransactionalEmailProvider,
 )
+from app.integrations.email.graph_errors import (
+    GraphFailureCategory,
+    classify_graph_exception,
+    classify_graph_response,
+)
 from app.integrations.email.graph_guard import (
     LiveGraphBlockedInTestError,
     enforce_graph_provider_guard,
@@ -335,65 +340,97 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
             "Content-Type": "application/json",
         }
 
-        max_attempts = 2
+        max_attempts = max(1, int(self._settings.graph_invitation_max_transient_attempts))
+        max_inline_wait = max(
+            0, int(self._settings.graph_invitation_max_inline_retry_after_seconds)
+        )
         client_owned = self._http_client is None
         client = self._http_client or httpx.Client(timeout=15.0)
         try:
             for attempt in range(1, max_attempts + 1):
                 try:
                     resp = client.post(endpoint, headers=headers, json=body)
-                except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as exc:
-                    # Only pre-submission connection failures are guaranteed not to have
-                    # created an invitation in Microsoft Graph.
-                    logger.warning(
-                        "graph_invitation_connect_error",
-                        attempt=attempt,
-                        exc_type=type(exc).__name__,
-                        retryable=attempt < max_attempts,
-                    )
-                    if attempt < max_attempts:
-                        time.sleep(0.5 * attempt)
-                        continue
-                    return GraphInvitationResult(
-                        outcome="delivery_failed",
-                        email_delivery_status="not_sent",
-                        error_code="graph_network_error",
-                        error_detail=f"Microsoft Graph connection failed ({type(exc).__name__}).",
-                    )
-                except httpx.TimeoutException as exc:
-                    # Ambiguous post-submission timeout: Graph may have already created the
-                    # invitation. Never automatically retry and risk a duplicate invitation.
-                    logger.warning(
-                        "graph_invitation_timeout_ambiguous",
-                        attempt=attempt,
-                        exc_type=type(exc).__name__,
-                        retryable=False,
-                    )
-                    return GraphInvitationResult(
-                        outcome="delivery_failed",
-                        email_delivery_status="not_sent",
-                        error_code="graph_timeout_ambiguous",
-                        error_detail=(
-                            f"Microsoft Graph request timed out ({type(exc).__name__}); "
-                            "check existing invitation state before retrying."
-                        ),
-                    )
                 except httpx.HTTPError as exc:
+                    err_info = classify_graph_exception(exc)
+                    if err_info.category == GraphFailureCategory.NETWORK_CONNECT_FAILURE:
+                        logger.warning(
+                            "graph_invitation_connect_error",
+                            attempt=attempt,
+                            exc_type=type(exc).__name__,
+                            failure_category=err_info.category.value,
+                            retryable=attempt < max_attempts,
+                        )
+                        if attempt < max_attempts:
+                            time.sleep(0.5 * attempt)
+                            continue
+                        return GraphInvitationResult(
+                            outcome="delivery_failed",
+                            email_delivery_status="not_sent",
+                            error_code="graph_network_error",
+                            error_detail=err_info.message,
+                            failure_category=err_info.category.value,
+                            retryable=False,
+                        )
+                    if err_info.category == GraphFailureCategory.NETWORK_TIMEOUT_AMBIGUOUS:
+                        logger.warning(
+                            "graph_invitation_timeout_ambiguous",
+                            attempt=attempt,
+                            exc_type=type(exc).__name__,
+                            failure_category=err_info.category.value,
+                            retryable=False,
+                        )
+                        return GraphInvitationResult(
+                            outcome="delivery_failed",
+                            email_delivery_status="not_sent",
+                            error_code="graph_timeout_ambiguous",
+                            error_detail=err_info.message,
+                            failure_category=err_info.category.value,
+                            retryable=False,
+                        )
                     logger.warning(
                         "graph_invitation_http_error",
                         attempt=attempt,
                         exc_type=type(exc).__name__,
+                        failure_category=err_info.category.value,
                         retryable=False,
                     )
                     return GraphInvitationResult(
                         outcome="delivery_failed",
                         email_delivery_status="not_sent",
                         error_code="graph_network_error",
-                        error_detail=f"Microsoft Graph request failed ({type(exc).__name__}).",
+                        error_detail=err_info.message,
+                        failure_category=err_info.category.value,
+                        retryable=False,
                     )
 
                 if resp.status_code in (200, 201):
-                    data = resp.json()
+                    try:
+                        data = resp.json()
+                        if not isinstance(data, dict):
+                            raise ValueError("Graph response JSON is not an object.")
+                    except Exception:
+                        graph_req_id = resp.headers.get("request-id")
+                        graph_corr_id = resp.headers.get("client-request-id")
+                        logger.warning(
+                            "graph_invitation_malformed_response",
+                            status_code=resp.status_code,
+                            graph_request_id=graph_req_id,
+                            failure_category=GraphFailureCategory.MALFORMED_RESPONSE.value,
+                        )
+                        return GraphInvitationResult(
+                            outcome="delivery_failed",
+                            http_status=resp.status_code,
+                            graph_request_id=graph_req_id,
+                            graph_correlation_id=graph_corr_id,
+                            email_delivery_status="not_sent",
+                            error_code="graph_malformed_response",
+                            error_detail=(
+                                "Microsoft Graph returned an unexpected non-JSON success response; "
+                                "reconcile invitation state before retrying."
+                            ),
+                            failure_category=GraphFailureCategory.MALFORMED_RESPONSE.value,
+                            retryable=False,
+                        )
                     invited_user = data.get("invitedUser") or {}
                     graph_status = str(data.get("status") or "PendingAcceptance")
                     redeem_url = data.get("inviteRedeemUrl")
@@ -609,36 +646,41 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                         email_delivery_detail=email_detail,
                     )
 
-                if resp.status_code in (401, 403):
-                    # Never retry HTTP 401/403 (especially tenant-wide anti-abuse blocks)
-                    raw_err_code = _extract_graph_error_code(resp)
-                    err_code = raw_err_code or "graph_permission_denied"
-                    raw_msg = _extract_graph_error_message(resp)
-                    graph_req_id, graph_corr_id = _extract_graph_diagnostic_ids(resp)
-                    lower_msg = (raw_msg or "").lower()
+                err_info = classify_graph_response(resp)
+                if err_info.category in (
+                    GraphFailureCategory.TENANT_INVITATIONS_BLOCKED,
+                    GraphFailureCategory.INVALID_CREDENTIALS,
+                    GraphFailureCategory.INSUFFICIENT_PERMISSIONS,
+                ):
                     is_tenant_blocked = (
-                        raw_err_code == "tenant_invitations_blocked"
-                        or "suspicious activity" in lower_msg
-                        or "blocked for this directory" in lower_msg
+                        err_info.category == GraphFailureCategory.TENANT_INVITATIONS_BLOCKED
                     )
+                    raw_err_code = err_info.graph_error_code or err_info.category.value
+                    raw_msg = err_info.message
                     logger.warning(
                         "graph_invitation_permission_denied",
                         status_code=resp.status_code,
-                        error_code="tenant_invitations_blocked" if is_tenant_blocked else err_code,
+                        failure_category=err_info.category.value,
+                        error_code=err_info.category.value,
                         graph_error_code=raw_err_code,
                         tenant_blocked=is_tenant_blocked,
-                        graph_request_id=graph_req_id,
-                        graph_correlation_id=graph_corr_id,
+                        graph_request_id=err_info.request_id,
+                        graph_correlation_id=err_info.client_request_id,
                     )
                     if is_tenant_blocked:
                         detail = (
                             f"{TENANT_INVITATIONS_BLOCKED_MESSAGE} "
-                            f"(Graph 403 {err_code}: {raw_msg})"
+                            f"(Graph {resp.status_code} {raw_err_code}: {raw_msg})"
                         )
                         normalized_code = "tenant_invitations_blocked"
+                    elif err_info.category == GraphFailureCategory.INVALID_CREDENTIALS:
+                        detail = (
+                            f"Microsoft Graph rejected the application token ({raw_err_code})."
+                        )
+                        normalized_code = "graph_auth_failed"
                     else:
                         detail = (
-                            f"Microsoft Graph rejected the invitation ({err_code}): {raw_msg}"
+                            f"Microsoft Graph rejected the invitation ({raw_err_code}): {raw_msg}"
                             if raw_msg
                             else (
                                 "Microsoft Graph rejected the invitation request due to missing "
@@ -646,34 +688,40 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                                 "tenant external collaboration permissions)."
                             )
                         )
-                        normalized_code = err_code
+                        normalized_code = raw_err_code
                     return GraphInvitationResult(
                         outcome="permission_denied",
                         http_status=resp.status_code,
-                        graph_request_id=graph_req_id,
-                        graph_correlation_id=graph_corr_id,
+                        graph_request_id=err_info.request_id,
+                        graph_correlation_id=err_info.client_request_id,
                         tenant_invitations_blocked=is_tenant_blocked,
                         email_delivery_status="not_sent",
                         error_code=normalized_code,
-                        graph_error_code=raw_err_code or err_code,
+                        graph_error_code=raw_err_code,
                         error_detail=detail[:480],
+                        failure_category=err_info.category.value,
+                        retryable=False,
                     )
 
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-                    graph_req_id, graph_corr_id = _extract_graph_diagnostic_ids(resp)
-                    raw_err_code = _extract_graph_error_code(resp)
-                    err_code = raw_err_code or f"graph_http_{resp.status_code}"
+                if err_info.category in (
+                    GraphFailureCategory.RATE_LIMITED,
+                    GraphFailureCategory.TRANSIENT_SERVICE_ERROR,
+                ):
+                    retry_after = err_info.retry_after_seconds
+                    err_code = err_info.graph_error_code or f"graph_http_{resp.status_code}"
                     logger.warning(
                         "graph_invitation_throttled_or_unavailable",
                         status_code=resp.status_code,
+                        failure_category=err_info.category.value,
                         error_code=err_code,
                         attempt=attempt,
                         retry_after=retry_after,
-                        graph_request_id=graph_req_id,
-                        graph_correlation_id=graph_corr_id,
+                        graph_request_id=err_info.request_id,
+                        graph_correlation_id=err_info.client_request_id,
                     )
-                    if attempt < max_attempts and (retry_after is None or retry_after <= 2):
+                    if attempt < max_attempts and (
+                        retry_after is None or retry_after <= max_inline_wait
+                    ):
                         delay = float(retry_after) if retry_after is not None else 0.5 * attempt
                         if delay > 0:
                             time.sleep(delay)
@@ -681,37 +729,40 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                     return GraphInvitationResult(
                         outcome="throttled" if resp.status_code == 429 else "delivery_failed",
                         http_status=resp.status_code,
-                        graph_request_id=graph_req_id,
-                        graph_correlation_id=graph_corr_id,
+                        graph_request_id=err_info.request_id,
+                        graph_correlation_id=err_info.client_request_id,
                         email_delivery_status="not_sent",
                         error_code=err_code,
-                        graph_error_code=raw_err_code,
+                        graph_error_code=err_info.graph_error_code,
                         error_detail=(
                             "Microsoft Graph throttled or temporarily rejected the request."
                         ),
                         retry_after_seconds=retry_after,
+                        failure_category=err_info.category.value,
+                        retryable=True,
                     )
 
-                raw_err_code = _extract_graph_error_code(resp)
-                err_code = raw_err_code or f"graph_http_{resp.status_code}"
-                err_msg = _extract_graph_error_message(resp) or "Microsoft Graph rejected request."
-                graph_req_id, graph_corr_id = _extract_graph_diagnostic_ids(resp)
+                err_code = err_info.graph_error_code or f"graph_http_{resp.status_code}"
+                err_msg = err_info.message or "Microsoft Graph rejected request."
                 logger.warning(
                     "graph_invitation_rejected",
                     status_code=resp.status_code,
+                    failure_category=err_info.category.value,
                     error_code=err_code,
-                    graph_request_id=graph_req_id,
-                    graph_correlation_id=graph_corr_id,
+                    graph_request_id=err_info.request_id,
+                    graph_correlation_id=err_info.client_request_id,
                 )
                 return GraphInvitationResult(
                     outcome="delivery_failed",
                     http_status=resp.status_code,
-                    graph_request_id=graph_req_id,
-                    graph_correlation_id=graph_corr_id,
+                    graph_request_id=err_info.request_id,
+                    graph_correlation_id=err_info.client_request_id,
                     email_delivery_status="not_sent",
                     error_code=err_code,
-                    graph_error_code=raw_err_code,
+                    graph_error_code=err_info.graph_error_code,
                     error_detail=err_msg[:480],
+                    failure_category=err_info.category.value,
+                    retryable=False,
                 )
         finally:
             if client_owned:

@@ -44,6 +44,15 @@ from app.integrations.email import (
     MicrosoftGraphDirectoryProvider,
     MicrosoftGraphInvitationProvider,
 )
+from app.integrations.email.circuit_breaker import (
+    admin_reset as reset_graph_circuit_breaker,
+)
+from app.integrations.email.circuit_breaker import (
+    dispatch_graph_invitation_with_circuit_breaker,
+)
+from app.integrations.email.circuit_breaker import (
+    get_status as get_graph_circuit_breaker_status,
+)
 from app.integrations.email.microsoft_graph import TENANT_INVITATIONS_BLOCKED_MESSAGE
 from app.modules.appointment.models import Appointment, WaitingListEntry
 from app.modules.audit.models import AuditEvent, PatientRecordAccessLog
@@ -97,6 +106,7 @@ from app.modules.platform.schemas import (
     PlatformEmailTestSendRequest,
     PlatformEmailTestSendResponse,
     PlatformEntraUserStatusResponse,
+    PlatformGraphCircuitBreakerStatusResponse,
     PlatformHealthSnapshot,
     PlatformHospitalAdminInviteRequest,
     PlatformHospitalAdminInviteResponse,
@@ -3949,8 +3959,10 @@ class PlatformService:
             reserved_inv_id = inv_record.invitation_id
 
             try:
-                graph_res: GraphInvitationResult = self.invitation_provider.send_invitation(
-                    GraphInvitationRequest(
+                graph_res: GraphInvitationResult = dispatch_graph_invitation_with_circuit_breaker(
+                    self.repository.session,
+                    provider=self.invitation_provider,
+                    request=GraphInvitationRequest(
                         invited_email=payload.work_email,
                         display_name=payload.full_name,
                         hospital_name=hospital_name,
@@ -3958,7 +3970,8 @@ class PlatformService:
                         redirect_url=redirect_url,
                         from_name=settings.email_from_name,
                         expires_at=expires_at,
-                    )
+                    ),
+                    settings=settings,
                 )
             except Exception:
                 release_invitation_dispatch_slot_if_unfinalized(
@@ -4278,8 +4291,10 @@ class PlatformService:
                     reserved_inv_id = placeholder.invitation_id
 
             try:
-                graph_res = self.invitation_provider.send_invitation(
-                    GraphInvitationRequest(
+                graph_res = dispatch_graph_invitation_with_circuit_breaker(
+                    self.repository.session,
+                    provider=self.invitation_provider,
+                    request=GraphInvitationRequest(
                         invited_email=invited_email,
                         display_name=display_name,
                         hospital_name=hospital_name,
@@ -4288,7 +4303,8 @@ class PlatformService:
                         from_name=settings.email_from_name,
                         expires_at=expires_at,
                         role_label=role_name,
-                    )
+                    ),
+                    settings=settings,
                 )
             except Exception:
                 if reserved_inv_id is not None and lease_token is not None:
@@ -4683,6 +4699,81 @@ class PlatformService:
             ),
         )
 
+    def get_invitation_circuit_breaker_status(
+        self, principal: AuthenticatedPrincipal
+    ) -> PlatformGraphCircuitBreakerStatusResponse:
+        _require_super_admin(principal)
+        settings = get_settings()
+        snap = get_graph_circuit_breaker_status(
+            self.repository.session,
+            tenant_id=settings.resolved_graph_tenant_id,
+            enabled=settings.graph_invitation_circuit_breaker_enabled,
+        )
+        return PlatformGraphCircuitBreakerStatusResponse(
+            enabled=snap.enabled,
+            state=snap.state,
+            tenant_configured=snap.tenant_configured,
+            opened_at=snap.opened_at,
+            next_probe_at=snap.next_probe_at,
+            last_failure_category=snap.last_failure_category,
+            last_http_status=snap.last_http_status,
+            last_graph_request_id=snap.last_graph_request_id,
+            consecutive_failures=snap.consecutive_failures,
+            probe_in_flight=snap.probe_in_flight,
+            reset_at=snap.reset_at,
+            updated_at=snap.updated_at,
+            note=(
+                "Circuit breaker is OPEN due to a Microsoft Entra tenant invitation block. "
+                "Confirm Microsoft Support has lifted the hold before resetting."
+                if snap.state == "OPEN"
+                else None
+            ),
+        )
+
+    def reset_invitation_circuit_breaker(
+        self,
+        principal: AuthenticatedPrincipal,
+        correlation_id: str | None,
+    ) -> PlatformGraphCircuitBreakerStatusResponse:
+        _require_super_admin(principal)
+        settings = get_settings()
+        snap = reset_graph_circuit_breaker(
+            self.repository.session,
+            tenant_id=settings.resolved_graph_tenant_id,
+            actor_user_id=principal.user_id,
+        )
+        self.repository.add_audit(
+            actor_user_id=principal.user_id,
+            event_type="GraphCircuitBreakerReset",
+            entity_name="GraphCircuitBreakerState",
+            entity_id=None,
+            summary=(
+                "SuperAdmin reset local Microsoft Graph invitation circuit breaker "
+                "(does not confirm Microsoft unblock until the next real invitation succeeds)."
+            ),
+            correlation_id=correlation_id,
+            hospital_id=None,
+        )
+        self.repository.commit()
+        return PlatformGraphCircuitBreakerStatusResponse(
+            enabled=snap.enabled,
+            state=snap.state,
+            tenant_configured=snap.tenant_configured,
+            opened_at=snap.opened_at,
+            next_probe_at=snap.next_probe_at,
+            last_failure_category=snap.last_failure_category,
+            last_http_status=snap.last_http_status,
+            last_graph_request_id=snap.last_graph_request_id,
+            consecutive_failures=snap.consecutive_failures,
+            probe_in_flight=snap.probe_in_flight,
+            reset_at=snap.reset_at,
+            updated_at=snap.updated_at,
+            note=(
+                "Local circuit breaker reset to CLOSED. Microsoft Entra unblock is NOT confirmed "
+                "until the next authorized invitation succeeds."
+            ),
+        )
+
     def get_email_provider_status(
         self,
         principal: AuthenticatedPrincipal,
@@ -4879,8 +4970,10 @@ class PlatformService:
             reserved_inv_id = new_inv.invitation_id
 
             try:
-                graph_res = self.invitation_provider.send_invitation(
-                    GraphInvitationRequest(
+                graph_res = dispatch_graph_invitation_with_circuit_breaker(
+                    self.repository.session,
+                    provider=self.invitation_provider,
+                    request=GraphInvitationRequest(
                         invited_email=invited_email,
                         display_name=display_name,
                         hospital_name=hospital_name,
@@ -4888,7 +4981,8 @@ class PlatformService:
                         redirect_url=redirect_url,
                         from_name=settings.email_from_name,
                         expires_at=expires_at,
-                    )
+                    ),
+                    settings=settings,
                 )
             except Exception:
                 release_invitation_dispatch_slot_if_unfinalized(

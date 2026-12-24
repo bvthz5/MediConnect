@@ -575,7 +575,7 @@ def test_admin_template_preview_and_confirmed_test_email_endpoints(
     assert status_data["configured"] is True
     assert status_data["provider"] == "resend"
     assert "re_test_secret_key_never_logged" not in status_resp.text
-    assert len(status_data["available_templates"]) == 7
+    assert len(status_data["available_templates"]) == 10
 
     for key in (
         "hospital_admin_invitation",
@@ -798,7 +798,7 @@ def test_email_providers_missing_config_invalid_recipient_timeout_and_auth_failu
         smtp_use_tls=True,
         email_from_address="noreply@mediconnect.health",
     )
-    smtp_provider = SmtpEmailProvider(smtp_cfg)
+    smtp_provider = SmtpEmailProvider(smtp_cfg, smtp_factory=_FakeSmtpAuthFail)
     smtp_res = smtp_provider.send_email(msg)
     assert smtp_res.status == "failed"
     assert smtp_res.error_code == "smtp_auth_failed"

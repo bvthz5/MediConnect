@@ -57,7 +57,11 @@ TEST_STRIPPED_DOTENV_KEYS: frozenset[str] = frozenset(
 _TRUTHY_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 
 
-class LiveGraphBlockedInTestError(RuntimeError):
+class ExternalDispatchBlockedError(RuntimeError):
+    """Fail-closed exception raised when live external email/identity dispatch is attempted."""
+
+
+class LiveGraphBlockedInTestError(ExternalDispatchBlockedError):
     """Fail-closed exception raised when live Microsoft Graph access is attempted in tests."""
 
 
@@ -155,4 +159,30 @@ def enforce_graph_token_acquisition_guard(
         raise LiveGraphBlockedInTestError(
             f"Live Microsoft Graph token acquisition via {provider_name} is strictly blocked "
             "in test environments. Inject an explicit token_provider or fake provider."
+        )
+
+
+def enforce_external_email_dispatch_guard(
+    *,
+    provider_name: str,
+    settings: Any | None = None,
+    http_client: httpx.Client | None = None,
+    smtp_factory: Any | None = None,
+) -> None:
+    """Block live SMTP or HTTPS transactional email dispatch in test environments."""
+    if not is_test_execution_context(settings):
+        return
+    if provider_name == "smtp":
+        if smtp_factory is not None:
+            return
+        logger.warning("external_dispatch_blocked", provider=provider_name)
+        raise ExternalDispatchBlockedError(
+            "Live SMTP email dispatch is strictly blocked in test environments. "
+            "Inject a fake EmailProvider or smtp_factory."
+        )
+    if not is_mocked_http_client(http_client):
+        logger.warning("external_dispatch_blocked", provider=provider_name)
+        raise ExternalDispatchBlockedError(
+            f"Live transactional email dispatch via '{provider_name}' is strictly blocked "
+            "in test environments. Inject a fake EmailProvider or mocked httpx.Client."
         )

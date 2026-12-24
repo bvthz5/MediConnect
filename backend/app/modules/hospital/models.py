@@ -444,7 +444,7 @@ class HospitalAdminInvitation(Base):
             "DeliveryStatus IN ("
             "N'not_configured', N'graph_request_accepted', N'invitation_created', "
             "N'invitation_redeemed', N'account_provisioned', N'membership_active', "
-            "N'delivery_failed')",
+            "N'delivery_failed', N'local_activation_sent', N'local_activation_pending')",
             name="CK_HospitalAdminInvitation_DeliveryStatus",
         ),
         Index("IX_HospitalAdminInvitation_MembershipID", "MembershipID"),
@@ -707,4 +707,80 @@ class DepartmentSpecialization(Base):
     department: Mapped["Department"] = relationship("Department", passive_deletes=True)
     specialization: Mapped["Specialization"] = relationship(
         "Specialization", passive_deletes=True
+    )
+
+
+class GraphCircuitBreakerState(Base):
+    """Durable, tenant-scoped circuit breaker state for Microsoft Graph B2B invitations."""
+
+    __tablename__ = "GraphCircuitBreakerState"
+    __table_args__ = (
+        UniqueConstraint(
+            "Provider",
+            "TenantFingerprint",
+            "Operation",
+            name="UQ_GraphCircuitBreakerState_Key",
+        ),
+        CheckConstraint(
+            "State IN (N'CLOSED', N'OPEN', N'HALF_OPEN')",
+            name="CK_GraphCircuitBreakerState_State",
+        ),
+        CheckConstraint(
+            "ConsecutiveFailures >= 0",
+            name="CK_GraphCircuitBreakerState_ConsecutiveFailures",
+        ),
+    )
+
+    circuit_id: Mapped[int] = mapped_column(
+        "CircuitID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column("Provider", NVARCHAR(40), nullable=False)
+    tenant_fingerprint: Mapped[str] = mapped_column(
+        "TenantFingerprint", NVARCHAR(64), nullable=False
+    )
+    operation: Mapped[str] = mapped_column("Operation", NVARCHAR(60), nullable=False)
+    state: Mapped[str] = mapped_column(
+        "State",
+        NVARCHAR(20),
+        nullable=False,
+        server_default=text("N'CLOSED'"),
+    )
+    opened_at: Mapped[datetime | None] = mapped_column(
+        "OpenedAt", DATETIME2(precision=3), nullable=True
+    )
+    next_probe_at: Mapped[datetime | None] = mapped_column(
+        "NextProbeAt", DATETIME2(precision=3), nullable=True
+    )
+    last_failure_category: Mapped[str | None] = mapped_column(
+        "LastFailureCategory", NVARCHAR(60), nullable=True
+    )
+    last_http_status: Mapped[int | None] = mapped_column(
+        "LastHTTPStatus", Integer, nullable=True
+    )
+    last_graph_request_id: Mapped[str | None] = mapped_column(
+        "LastGraphRequestID", NVARCHAR(120), nullable=True
+    )
+    consecutive_failures: Mapped[int] = mapped_column(
+        "ConsecutiveFailures", Integer, nullable=False, server_default=text("0")
+    )
+    probe_lease_owner: Mapped[str | None] = mapped_column(
+        "ProbeLeaseOwner", NVARCHAR(120), nullable=True
+    )
+    probe_lease_expires_at: Mapped[datetime | None] = mapped_column(
+        "ProbeLeaseExpiresAt", DATETIME2(precision=3), nullable=True
+    )
+    reset_by_user_id: Mapped[int | None] = mapped_column(
+        "ResetByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    reset_at: Mapped[datetime | None] = mapped_column(
+        "ResetAt", DATETIME2(precision=3), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        "UpdatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
     )
