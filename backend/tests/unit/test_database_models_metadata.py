@@ -89,6 +89,16 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "UpdatedAt",
         "HospitalID",
     ],
+    "UserOAuthIdentity": [
+        "OAuthIdentityID",
+        "UserID",
+        "Provider",
+        "ProviderSubject",
+        "VerifiedEmail",
+        "EmailVerifiedAt",
+        "LinkedAt",
+        "LastLoginAt",
+    ],
     "HospitalAdminInvitation": [
         "InvitationID",
         "HospitalID",
@@ -474,6 +484,7 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("PrescriptionItem", "PrescriptionID", "Prescription", "PrescriptionID"),
     ("TelehealthSession", "AppointmentID", "Appointment", "AppointmentID"),
     ("Patient", "UserID", "UserAccount", "UserID"),
+    ("UserOAuthIdentity", "UserID", "UserAccount", "UserID"),
     ("PatientConsent", "PatientID", "Patient", "PatientID"),
     ("Appointment", "PatientID", "Patient", "PatientID"),
     ("Appointment", "DoctorID", "Doctor", "DoctorID"),
@@ -514,15 +525,15 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
 
 
 def test_registry_exports_all_33_models() -> None:
-    assert len(registry.__all__) == 38
+    assert len(registry.__all__) == 39
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
 def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 38
+    assert len(tables) == 39
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 325
+    assert total_columns == 333
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
@@ -543,7 +554,7 @@ def test_exact_70_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 85
+    assert len(actual_fks) == 86
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
@@ -560,8 +571,8 @@ def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
                 assert isinstance(constraint.name, str)
                 check_constraints.append(constraint.name)
 
-    assert len(unique_constraints) == 26
-    assert len(check_constraints) == 39
+    assert len(unique_constraints) == 28
+    assert len(check_constraints) == 40
 
 
 def test_exact_19_secondary_filtered_and_covering_indexes() -> None:

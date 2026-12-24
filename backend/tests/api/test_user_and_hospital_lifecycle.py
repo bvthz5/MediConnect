@@ -136,6 +136,7 @@ def test_accepted_user_deprovision_with_entra_success_failure_and_active_list_re
             "hospital_id": 1,
             "full_name": "Redeemed Admin",
             "email": "redeemed.admin@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv.status_code == 201
@@ -253,6 +254,7 @@ def test_delete_pending_invitation_permanently_and_reject_accepted_or_superadmin
             "hospital_id": 1,
             "full_name": "Pending Delete Admin",
             "email": "pending.delete@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv.status_code == 201
@@ -401,6 +403,7 @@ def test_delete_pending_hospital_admin_and_reinvite_same_email_with_graph_retry(
             "hospital_id": 1,
             "full_name": "Tiss",
             "email": "tissofficial00@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv1.status_code == 201
@@ -439,6 +442,7 @@ def test_delete_pending_hospital_admin_and_reinvite_same_email_with_graph_retry(
             "hospital_id": 1,
             "full_name": "Tiss",
             "email": "tissofficial00@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv2.status_code == 201
@@ -577,6 +581,7 @@ def test_entra_directory_disabled_and_restore_states(
             "hospital_id": 1,
             "full_name": "Disabled Entra Admin",
             "email": "disabled.entra@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv.status_code == 201

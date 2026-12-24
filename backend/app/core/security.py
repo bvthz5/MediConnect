@@ -18,7 +18,11 @@ from jwt import InvalidTokenError
 
 from app.core.config import Settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
-from app.core.local_jwt import LOCAL_JWT_ISSUER, verify_doctor_local_access_token
+from app.core.local_jwt import (
+    LOCAL_ADMIN_JWT_AUDIENCE,
+    LOCAL_JWT_ISSUER,
+    verify_local_access_token,
+)
 from app.core.logging import get_logger
 from app.core.telemetry import SecurityEventName, emit_security_event
 from app.core.token_revocation import (
@@ -46,7 +50,7 @@ class AuthenticatedUser:
     email: str | None = None
     display_name: str | None = None
     mfa_verified: bool = False
-    auth_method: Literal["entra", "dev_mock", "local_password"] = "entra"
+    auth_method: Literal["entra", "dev_mock", "local_password", "google_oauth"] = "entra"
     local_user_id: int | None = None
     must_change_password: bool = False
     raw_claims: dict[str, Any] = field(default_factory=dict)
@@ -135,11 +139,22 @@ class TokenVerifier:
         return await self._verify_entra_jwt(token)
 
     def _verify_local_password_jwt(self, token: str) -> AuthenticatedUser:
-        """Validate a MediConnect local-password Doctor JWT and check revocation state."""
-        verified = verify_doctor_local_access_token(self._settings, token)
+        """Validate a MediConnect local-password or Google OAuth JWT and check revocation."""
+        verified = verify_local_access_token(self._settings, token)
         raw_uid = verified.get("uid")
         if not isinstance(raw_uid, int):
             raise AuthenticationError("Local session token is missing valid user identifier.")
+
+        raw_auth_method = str(verified.get("auth_method") or "local_password")
+        auth_method: Literal["local_password", "google_oauth"] = (
+            "google_oauth" if raw_auth_method == "google_oauth" else "local_password"
+        )
+        audience = str(verified.get("aud") or "")
+        roles = (
+            frozenset({RoleName.HOSPITAL_ADMIN})
+            if audience == LOCAL_ADMIN_JWT_AUDIENCE
+            else frozenset({RoleName.DOCTOR})
+        )
 
         subject = f"local-user:{raw_uid}"
         raw_jti = verified.get("jti")
@@ -162,18 +177,18 @@ class TokenVerifier:
                 severity="HIGH",
                 outcome="DENIED",
                 reason_code="TOKEN_REVOKED",
-                metadata={"auth_method": "local_password"},
+                metadata={"auth_method": auth_method},
             )
             raise AuthenticationError("Session token has been revoked. Please sign in again.")
 
         return AuthenticatedUser(
             subject_id=subject,
             identity_provider=IdentityProvider.ENTRA_ID,
-            roles=frozenset({RoleName.DOCTOR}),
+            roles=roles,
             email=verified.get("email"),
             display_name=verified.get("name"),
             mfa_verified=False,
-            auth_method="local_password",
+            auth_method=auth_method,
             local_user_id=raw_uid,
             must_change_password=bool(verified.get("must_change_password", False)),
             raw_claims=verified,

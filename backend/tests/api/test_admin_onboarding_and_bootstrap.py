@@ -230,6 +230,7 @@ def test_hospital_admin_invitation_link_resend_and_rbac(
             "hospital_id": HOSPITAL_A,
             "full_name": "Priya Nair",
             "work_email": "priya.nair@alpha.mediconnect.org",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv.status_code == 201
@@ -248,6 +249,7 @@ def test_hospital_admin_invitation_link_resend_and_rbac(
             "hospital_id": HOSPITAL_A,
             "full_name": "Priya Nair",
             "work_email": "priya.nair@alpha.mediconnect.org",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert dup.status_code == 409
@@ -260,6 +262,7 @@ def test_hospital_admin_invitation_link_resend_and_rbac(
             "hospital_id": 9999,
             "full_name": "Other User",
             "work_email": "other@alpha.mediconnect.org",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert bad_hosp.status_code == 404
@@ -296,6 +299,7 @@ def test_hospital_admin_invitation_link_resend_and_rbac(
                 "hospital_id": HOSPITAL_A,
                 "full_name": "Unauthorized",
                 "work_email": "unauth@alpha.mediconnect.org",
+                "auth_method": "microsoft_graph_b2b",
             },
         ).status_code
         == 403

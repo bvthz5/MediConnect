@@ -40,6 +40,7 @@ def test_invitation_selector_handles_multiple_historical_and_duplicate_active_ro
             "hospital_id": 1,
             "full_name": "Multi History Admin",
             "email": "multi.history@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv_resp.status_code == 201
@@ -161,6 +162,7 @@ def test_resend_handles_graph_403_401_429_500_concurrency_and_auth_failures(
             "hospital_id": 1,
             "full_name": "Graph Error Admin",
             "email": "graph.errors@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv_resp.status_code == 201

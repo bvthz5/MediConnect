@@ -221,7 +221,7 @@ def test_offline_alembic_sql_generation_and_single_head() -> None:
     assert heads_proc.returncode == 0, heads_proc.stderr
     head_lines = [ln for ln in heads_proc.stdout.splitlines() if "(head)" in ln]
     assert len(head_lines) == 1
-    assert "f7a8b9c0d1e2 (head)" in heads_proc.stdout
+    assert "a1b2c3d4e5f6 (head)" in heads_proc.stdout
 
     up_proc = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "c4a9e2b17f30:d7e4b2a91c03", "--sql"],

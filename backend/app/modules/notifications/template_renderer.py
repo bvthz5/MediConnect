@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 EmailTemplateKey = Literal[
     "hospital_admin_invitation",
+    "hospital_admin_local_activation",
     "doctor_invitation",
     "doctor_local_activation",
     "password_reset",
@@ -37,6 +38,12 @@ SUPPORTED_TEMPLATE_METADATA: dict[EmailTemplateKey, dict[str, str]] = {
         "label": "Hospital Administrator Invitation",
         "eyebrow": "Admin Onboarding",
         "file": "hospital_admin_invitation.html",
+        "requires_cta_url": "true",
+    },
+    "hospital_admin_local_activation": {
+        "label": "Hospital Administrator Account Activation",
+        "eyebrow": "Admin Portal Activation",
+        "file": "hospital_admin_local_activation.html",
         "requires_cta_url": "true",
     },
     "doctor_invitation": {
@@ -315,6 +322,12 @@ def render_email_template(
             f"Invitation to administer {hospital_name}",
             f"Accept your Microsoft Entra ID invitation for {hospital_name} on {brand_name}.",
             "Accept Invitation & Sign In",
+        ),
+        "hospital_admin_local_activation": (
+            f"Activate your {brand_name} Hospital Administrator account for {hospital_name}",
+            f"Activate your {brand_name} Admin account",
+            f"Complete your Hospital Administrator account setup for {hospital_name}.",
+            "Activate Account & Set Password",
         ),
         "doctor_invitation": (
             f"Invitation to join {hospital_name} as Doctor on {brand_name}",

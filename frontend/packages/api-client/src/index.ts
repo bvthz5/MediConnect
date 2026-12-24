@@ -94,11 +94,6 @@ import type {
   PlatformDoctorListResponse,
   PlatformDoctorSummary,
   PlatformDoctorUpdateRequest,
-  PlatformEmailProviderStatusResponse,
-  PlatformEmailTemplatePreviewRequest,
-  PlatformEmailTemplatePreviewResponse,
-  PlatformEmailTestSendRequest,
-  PlatformEmailTestSendResponse,
   PlatformHospitalAdminInviteRequest,
   PlatformHospitalAdminInviteResponse,
   PlatformHospitalAdminListResponse,
@@ -533,15 +528,8 @@ export interface MediConnectApiClient {
   createNewPlatformHospitalAdminInvitation: (
     membershipId: number,
   ) => Promise<PlatformHospitalAdminInviteResponse>;
-  getPlatformEmailProviderStatus: () => Promise<PlatformEmailProviderStatusResponse>;
   getPlatformInvitationCircuitBreaker: () => Promise<PlatformGraphCircuitBreakerStatusResponse>;
   resetPlatformInvitationCircuitBreaker: () => Promise<PlatformGraphCircuitBreakerStatusResponse>;
-  previewPlatformEmailTemplate: (
-    payload: PlatformEmailTemplatePreviewRequest,
-  ) => Promise<PlatformEmailTemplatePreviewResponse>;
-  sendPlatformTestEmail: (
-    payload: PlatformEmailTestSendRequest,
-  ) => Promise<PlatformEmailTestSendResponse>;
   activatePlatformHospitalAdminMembership: (
     membershipId: number,
     payload?: PlatformUserActionReasonRequest,
@@ -1646,12 +1634,6 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
-    async getPlatformEmailProviderStatus(): Promise<PlatformEmailProviderStatusResponse> {
-      const response = await http.get<PlatformEmailProviderStatusResponse>(
-        "/api/v1/platform/email/status",
-      );
-      return response.data;
-    },
     async getPlatformInvitationCircuitBreaker(): Promise<PlatformGraphCircuitBreakerStatusResponse> {
       const response = await http.get<PlatformGraphCircuitBreakerStatusResponse>(
         "/api/v1/platform/invitations/circuit-breaker",
@@ -1661,24 +1643,6 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     async resetPlatformInvitationCircuitBreaker(): Promise<PlatformGraphCircuitBreakerStatusResponse> {
       const response = await http.post<PlatformGraphCircuitBreakerStatusResponse>(
         "/api/v1/platform/invitations/circuit-breaker/reset",
-      );
-      return response.data;
-    },
-    async previewPlatformEmailTemplate(
-      payload: PlatformEmailTemplatePreviewRequest,
-    ): Promise<PlatformEmailTemplatePreviewResponse> {
-      const response = await http.post<PlatformEmailTemplatePreviewResponse>(
-        "/api/v1/platform/email/preview",
-        payload,
-      );
-      return response.data;
-    },
-    async sendPlatformTestEmail(
-      payload: PlatformEmailTestSendRequest,
-    ): Promise<PlatformEmailTestSendResponse> {
-      const response = await http.post<PlatformEmailTestSendResponse>(
-        "/api/v1/platform/email/test-send",
-        payload,
       );
       return response.data;
     },

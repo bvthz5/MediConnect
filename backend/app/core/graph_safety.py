@@ -34,12 +34,7 @@ logger = structlog.get_logger(__name__)
 TEST_STRIPPED_DOTENV_KEYS: frozenset[str] = frozenset(
     {
         "email_provider",
-        "email_branded_provider",
-        "email_branded_html_invitations",
-        "email_html_transport",
         "email_from_address",
-        "email_api_key",
-        "email_api_base_url",
         "smtp_host",
         "smtp_username",
         "smtp_password",

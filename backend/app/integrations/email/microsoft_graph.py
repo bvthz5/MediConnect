@@ -265,23 +265,6 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                 error_detail=redirect_error[:480],
             )
 
-        if (
-            self._settings.email_branded_html_invitations
-            and self._settings.resolved_branded_html_transport is None
-            and self._transactional_email_provider is None
-        ):
-            logger.warning("graph_invitation_branded_email_provider_not_configured")
-            return GraphInvitationResult(
-                outcome="not_configured",
-                error_code="branded_email_provider_not_configured",
-                error_detail=(
-                    "Branded HTML invitations are enabled (EMAIL_BRANDED_HTML_INVITATIONS=true), "
-                    "but no HTML email provider is configured. Configure ACS_EMAIL_ENDPOINT and "
-                    "EMAIL_FROM_ADDRESS (for Azure Communication Services Email), or configure "
-                    "EMAIL_FROM_ADDRESS with Graph Mail.Send permission."
-                ),
-            )
-
         try:
             access_token = self._acquire_access_token()
         except LiveGraphBlockedInTestError:
@@ -307,13 +290,7 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                 error_detail=permission_error,
             )
 
-        use_branded_html = bool(
-            self._settings.email_branded_html_invitations
-            and (
-                self._settings.resolved_branded_html_transport is not None
-                or self._transactional_email_provider is not None
-            )
-        )
+        use_branded_html = bool(self._transactional_email_provider is not None)
         body: dict[str, Any] = {
             "invitedUserEmailAddress": request.invited_email,
             "invitedUserDisplayName": request.display_name,
@@ -468,7 +445,11 @@ class MicrosoftGraphInvitationProvider(EntraB2BInvitationProvider):
                                     "Graph invitation created without inviteRedeemUrl."
                                 ),
                             )
-                        transport_kind = self._settings.resolved_branded_html_transport
+                        transport_kind = (
+                            "branded_provider"
+                            if self._transactional_email_provider
+                            else None
+                        )
                         if self._transactional_email_provider is not None:
                             rendered = render_hospital_admin_invitation_email(
                                 display_name=request.display_name,

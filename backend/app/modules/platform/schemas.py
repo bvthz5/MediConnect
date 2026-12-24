@@ -572,6 +572,10 @@ class PlatformHospitalAdminInviteRequest(BaseModel):
         max_length=254,
         validation_alias=AliasChoices("email", "work_email"),
     )
+    phone_number: str | None = Field(default=None, max_length=32)
+    auth_method: Literal["local_password_google", "microsoft_graph_b2b"] = (
+        "local_password_google"
+    )
 
     @field_validator("full_name")
     @classmethod
@@ -581,10 +585,9 @@ class PlatformHospitalAdminInviteRequest(BaseModel):
     @field_validator("work_email")
     @classmethod
     def normalize_email(cls, value: str) -> str:
-        cleaned = value.strip().lower()
-        if "@" not in cleaned or "." not in cleaned.split("@", 1)[-1]:
-            raise ValueError("Enter a valid email address.")
-        return cleaned
+        from app.core.email_validation import validate_email_address
+
+        return validate_email_address(value, block_non_routable=False)
 
 
 class PlatformHospitalAdminInviteResponse(BaseModel):

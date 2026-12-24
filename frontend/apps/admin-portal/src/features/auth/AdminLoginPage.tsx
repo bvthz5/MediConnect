@@ -3,10 +3,18 @@ import {
   useEffect,
   useRef,
   useState,
+  type FormEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
 import { Link, Navigate } from "react-router-dom";
+import {
+  getHospitalAdminGoogleAuthorizeUrl,
+  getHospitalAdminGoogleConfig,
+  getRememberedAdminEmail,
+  loginHospitalAdminWithPassword,
+  setRememberedAdminEmail,
+} from "../../auth/hospitalAdminSession";
 import { useAdminAuth } from "../../auth/useAdminAuth";
 import { HospitalCommandVisual } from "./HospitalCommandVisual";
 
@@ -113,15 +121,65 @@ export function AdminLoginPage() {
     hasMultipleCachedAccounts,
     isSigningIn,
     signIn,
+    completeLocalAdminLogin,
     switchAccount,
     clearAuthError,
     signOut,
     retryVerification,
   } = useAdminAuth();
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [email, setEmail] = useState(() => getRememberedAdminEmail());
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberEmail, setRememberEmail] = useState(() => Boolean(getRememberedAdminEmail()));
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localSubmitting, setLocalSubmitting] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const authPanelRef = useRef<HTMLElement | null>(null);
   const authCardRef = useRef<HTMLElement | null>(null);
-  const isBusy = status === "loading" || isSigningIn;
+  const isBusy = status === "loading" || isSigningIn || localSubmitting || googleLoading;
+
+  useEffect(() => {
+    let cancelled = false;
+    getHospitalAdminGoogleConfig()
+      .then((res) => {
+        if (!cancelled) setGoogleEnabled(Boolean(res.enabled));
+      })
+      .catch(() => {
+        if (!cancelled) setGoogleEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLocalLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setLocalSubmitting(true);
+    try {
+      setRememberedAdminEmail(email, rememberEmail);
+      const res = await loginHospitalAdminWithPassword(email.trim(), password);
+      completeLocalAdminLogin?.(res.access_token);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Invalid email address or password.");
+    } finally {
+      setLocalSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setLocalError(null);
+    setGoogleLoading(true);
+    try {
+      const { authorize_url } = await getHospitalAdminGoogleAuthorizeUrl();
+      window.location.assign(authorize_url);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Unable to start Google Sign-In.");
+      setGoogleLoading(false);
+    }
+  };
 
   const handleAuthPanelPointerMove = useCallback((event: PointerEvent<HTMLElement>) => {
     if (event.pointerType === "touch") {
@@ -306,8 +364,124 @@ export function AdminLoginPage() {
             Sign in to access your hospital administration workspace.
           </p>
 
+          {/* HospitalAdmin Local Email + Password & Google OAuth Sign-In */}
+          <form onSubmit={handleLocalLogin} className="mt-6 space-y-3.5">
+            {localError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"
+              >
+                {localError}
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="admin_login_email" className="block text-xs font-semibold text-slate-700">
+                Administrator Email
+              </label>
+              <input
+                id="admin_login_email"
+                type="email"
+                required
+                autoComplete="email"
+                placeholder="admin@hospital.org"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F4C5C] focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]/20"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="admin_login_password"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Password
+                </label>
+                <Link
+                  to="/forgot-password"
+                  className="text-xs font-medium text-[#0F4C5C] hover:underline"
+                >
+                  Forgot password?
+                </Link>
+              </div>
+              <div className="relative mt-1">
+                <input
+                  id="admin_login_password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 pr-14 text-sm text-slate-900 focus:border-[#0F4C5C] focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-3 top-2.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+                >
+                  {showPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={rememberEmail}
+                onChange={(e) => setRememberEmail(e.target.checked)}
+                className="rounded border-slate-300 text-[#0F4C5C] focus:ring-[#0F4C5C]"
+              />
+              <span>Remember email on this device</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="flex h-11 w-full cursor-pointer items-center justify-center rounded-xl bg-[#0F4C5C] px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-900 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {localSubmitting ? "Signing in..." : "Sign In as HospitalAdmin"}
+            </button>
+
+            {googleEnabled && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleGoogleSignIn()}
+                className="flex h-11 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>{googleLoading ? "Redirecting to Google..." : "Continue with Google"}</span>
+              </button>
+            )}
+          </form>
+
+          <div className="my-5 flex items-center gap-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+            <span className="h-px flex-1 bg-slate-200" />
+            <span>Platform SuperAdmin &amp; Entra SSO</span>
+            <span className="h-px flex-1 bg-slate-200" />
+          </div>
+
           {/* Security Information Section */}
-          <dl className="mt-7 divide-y divide-slate-200/75 rounded-xl border border-slate-200/85 bg-slate-50/70 px-4">
+          <dl className="divide-y divide-slate-200/75 rounded-xl border border-slate-200/85 bg-slate-50/70 px-4">
             {SECURITY_ROWS.map((row) => (
               <div key={row.label} className="flex items-center gap-3.5 py-3.5">
                 <span

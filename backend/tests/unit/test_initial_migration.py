@@ -20,6 +20,7 @@ _POST_INITIAL_TABLES = frozenset(
         "HospitalNameChangeRequest",
         "DepartmentSpecialization",
         "UserLocalCredential",
+        "UserOAuthIdentity",
         "AuthActionToken",
         "GraphCircuitBreakerState",
     }

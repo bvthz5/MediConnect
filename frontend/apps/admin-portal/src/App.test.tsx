@@ -288,10 +288,11 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
       screen.getByRole("img", { name: /MediConnect modern hospital facility/i }),
     ).toBeInTheDocument();
 
-    // Ensure no forbidden local password / checkbox / email fields exist
-    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    // HospitalAdmin local password form + Microsoft Entra SSO are both rendered
+    expect(screen.getByLabelText(/Administrator Email/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Password$/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sign In as HospitalAdmin/i })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Continue with Microsoft/i }));
     expect(msalAuthState.loginRedirect).toHaveBeenCalledTimes(1);

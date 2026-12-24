@@ -251,9 +251,8 @@ def test_real_dotenv_graph_credentials_are_never_loaded_in_test_mode(tmp_path: P
             [
                 "ENVIRONMENT=local",
                 "EMAIL_PROVIDER=microsoft_graph",
-                "EMAIL_BRANDED_PROVIDER=resend",
                 "EMAIL_FROM_ADDRESS=real.admin@contoso.onmicrosoft.com",
-                "EMAIL_API_KEY=re_live_should_never_load",
+                "SMTP_PASSWORD=live-smtp-must-never-load",
                 "GRAPH_TENANT_ID=0fce2308-ea37-48d6-9489-e2f6db9686ca",
                 "GRAPH_CLIENT_ID=d567ba58-9dfa-472c-87da-00e47199fb4b",
                 "GRAPH_AUTH_MODE=client_secret",
@@ -270,7 +269,7 @@ def test_real_dotenv_graph_credentials_are_never_loaded_in_test_mode(tmp_path: P
     assert loaded.graph_tenant_id == ""
     assert loaded.graph_client_id == ""
     assert loaded.graph_client_secret is None
-    assert loaded.email_api_key is None
+    assert loaded.smtp_password is None
     assert loaded.acs_email_connection_string is None
 
     # Default get_settings() during pytest also never inherits real .env Graph credentials

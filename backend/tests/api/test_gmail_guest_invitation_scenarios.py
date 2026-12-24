@@ -364,7 +364,12 @@ def _invite_admin(
     resp = client.post(
         "/api/v1/platform/hospital-admins/invitations",
         headers={"Authorization": "Bearer tok-superadmin"},
-        json={"hospital_id": hospital_id, "email": email, "full_name": display_name},
+        json={
+            "hospital_id": hospital_id,
+            "email": email,
+            "full_name": display_name,
+            "auth_method": "microsoft_graph_b2b",
+        },
     )
     assert resp.status_code == 201, resp.text
     membership_id = int(resp.json()["membership"]["membership_id"])

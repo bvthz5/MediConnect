@@ -395,6 +395,20 @@ def _create_sqlite_schema(engine) -> None:  # type: ignore[no-untyped-def]
             CreatedAt TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """,
+        """
+        CREATE TABLE UserOAuthIdentity (
+            OAuthIdentityID INTEGER PRIMARY KEY AUTOINCREMENT,
+            UserID INTEGER NOT NULL,
+            Provider TEXT NOT NULL,
+            ProviderSubject TEXT NOT NULL,
+            VerifiedEmail TEXT NOT NULL,
+            EmailVerifiedAt TEXT NULL,
+            LinkedAt TEXT NOT NULL DEFAULT (datetime('now')),
+            LastLoginAt TEXT NULL,
+            UNIQUE (Provider, ProviderSubject),
+            UNIQUE (UserID, Provider)
+        )
+        """,
     )
     with engine.begin() as conn:
         for ddl in ddl_statements:

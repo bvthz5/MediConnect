@@ -16,6 +16,26 @@ const InvitationAcceptancePage = lazy(() =>
     default: m.InvitationAcceptancePage,
   })),
 );
+const HospitalAdminActivatePage = lazy(() =>
+  import("./features/auth/HospitalAdminActivatePage").then((m) => ({
+    default: m.HospitalAdminActivatePage,
+  })),
+);
+const HospitalAdminForgotPasswordPage = lazy(() =>
+  import("./features/auth/HospitalAdminForgotPasswordPage").then((m) => ({
+    default: m.HospitalAdminForgotPasswordPage,
+  })),
+);
+const HospitalAdminResetPasswordPage = lazy(() =>
+  import("./features/auth/HospitalAdminResetPasswordPage").then((m) => ({
+    default: m.HospitalAdminResetPasswordPage,
+  })),
+);
+const GoogleOAuthCallbackPage = lazy(() =>
+  import("./features/auth/GoogleOAuthCallbackPage").then((m) => ({
+    default: m.GoogleOAuthCallbackPage,
+  })),
+);
 
 // SuperAdmin Platform Control Plane — lazy-loaded pages
 const PlatformDashboardPage = lazy(() =>
@@ -175,6 +195,10 @@ export function App({ msal = msalInstance }: AppProps) {
             <Suspense fallback={<RouteLoadingFallback />}>
               <Routes>
                 <Route path="/login" element={<AdminLoginPage />} />
+                <Route path="/activate-admin" element={<HospitalAdminActivatePage />} />
+                <Route path="/forgot-password" element={<HospitalAdminForgotPasswordPage />} />
+                <Route path="/reset-password" element={<HospitalAdminResetPasswordPage />} />
+                <Route path="/auth/google/callback" element={<GoogleOAuthCallbackPage />} />
                 <Route path="/onboarding/invitation" element={<InvitationAcceptancePage />} />
                 <Route path="/" element={<WorkspaceSelectionPage />} />
 

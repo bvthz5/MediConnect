@@ -27,11 +27,6 @@ from app.modules.platform.schemas import (
     NameChangeDecisionRequest,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
-    PlatformEmailProviderStatusResponse,
-    PlatformEmailTemplatePreviewRequest,
-    PlatformEmailTemplatePreviewResponse,
-    PlatformEmailTestSendRequest,
-    PlatformEmailTestSendResponse,
     PlatformEntraUserStatusResponse,
     PlatformGraphCircuitBreakerStatusResponse,
     PlatformHospitalAdminInviteRequest,
@@ -572,14 +567,6 @@ def check_platform_hospital_admin_redemption(
     return service.check_hospital_admin_redemption_status(principal, membership_id, correlation_id)
 
 
-@router.get("/email/status", response_model=PlatformEmailProviderStatusResponse)
-def get_platform_email_provider_status(
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
-    service: Annotated[PlatformService, Depends(get_platform_service)],
-) -> PlatformEmailProviderStatusResponse:
-    return service.get_email_provider_status(principal)
-
-
 @router.get(
     "/invitations/circuit-breaker",
     response_model=PlatformGraphCircuitBreakerStatusResponse,
@@ -601,25 +588,6 @@ def reset_platform_invitation_circuit_breaker(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> PlatformGraphCircuitBreakerStatusResponse:
     return service.reset_invitation_circuit_breaker(principal, correlation_id)
-
-
-@router.post("/email/preview", response_model=PlatformEmailTemplatePreviewResponse)
-def preview_platform_email_template(
-    payload: PlatformEmailTemplatePreviewRequest,
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
-    service: Annotated[PlatformService, Depends(get_platform_service)],
-) -> PlatformEmailTemplatePreviewResponse:
-    return service.preview_email_template(principal, payload)
-
-
-@router.post("/email/test-send", response_model=PlatformEmailTestSendResponse)
-def send_platform_test_email(
-    payload: PlatformEmailTestSendRequest,
-    principal: Annotated[AuthenticatedPrincipal, Depends(require_super_admin_mfa)],
-    service: Annotated[PlatformService, Depends(get_platform_service)],
-    correlation_id: Annotated[str, Depends(get_correlation_id)],
-) -> PlatformEmailTestSendResponse:
-    return service.send_test_email(principal, payload, correlation_id)
 
 
 @router.post(

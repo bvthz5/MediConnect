@@ -16,11 +16,6 @@ import type {
   PlatformDoctorListResponse,
   PlatformDoctorSummary,
   PlatformDoctorUpdateRequest,
-  PlatformEmailProviderStatusResponse,
-  PlatformEmailTemplatePreviewRequest,
-  PlatformEmailTemplatePreviewResponse,
-  PlatformEmailTestSendRequest,
-  PlatformEmailTestSendResponse,
   PlatformGraphCircuitBreakerStatusResponse,
   PlatformHospitalAdminInviteRequest,
   PlatformHospitalAdminInviteResponse,
@@ -306,28 +301,12 @@ export function createNewPlatformHospitalAdminInvitation(
   return adminApiClient.createNewPlatformHospitalAdminInvitation(membershipId);
 }
 
-export function fetchPlatformEmailProviderStatus(): Promise<PlatformEmailProviderStatusResponse> {
-  return adminApiClient.getPlatformEmailProviderStatus();
-}
-
 export function fetchPlatformInvitationCircuitBreaker(): Promise<PlatformGraphCircuitBreakerStatusResponse> {
   return adminApiClient.getPlatformInvitationCircuitBreaker();
 }
 
 export function resetPlatformInvitationCircuitBreaker(): Promise<PlatformGraphCircuitBreakerStatusResponse> {
   return adminApiClient.resetPlatformInvitationCircuitBreaker();
-}
-
-export function previewPlatformEmailTemplate(
-  payload: PlatformEmailTemplatePreviewRequest,
-): Promise<PlatformEmailTemplatePreviewResponse> {
-  return adminApiClient.previewPlatformEmailTemplate(payload);
-}
-
-export function sendPlatformTestEmail(
-  payload: PlatformEmailTestSendRequest,
-): Promise<PlatformEmailTestSendResponse> {
-  return adminApiClient.sendPlatformTestEmail(payload);
 }
 
 export function setPlatformHospitalAdminActive(

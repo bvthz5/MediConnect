@@ -114,7 +114,6 @@ def build_disposable_azure_sql_settings(
         db_auto_seed=True,
         mediconnect_bootstrap_admin_enabled=False,
         email_provider="none",
-        email_branded_provider="none",
     )
 
 

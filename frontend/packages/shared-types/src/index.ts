@@ -952,6 +952,8 @@ export interface PlatformHospitalAdminInviteRequest {
   full_name: string;
   email?: string;
   work_email?: string;
+  phone_number?: string;
+  auth_method?: "local_password_google" | "microsoft_graph_b2b";
 }
 
 export interface PlatformHospitalAdminInviteResponse {

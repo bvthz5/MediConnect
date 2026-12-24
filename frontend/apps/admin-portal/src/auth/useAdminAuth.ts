@@ -30,6 +30,7 @@ export interface AdminAuthContextValue {
   hasMultipleCachedAccounts: boolean;
   isSigningIn: boolean;
   signIn: () => Promise<void>;
+  completeLocalAdminLogin?: (token: string) => void;
   switchAccount: () => Promise<void>;
   clearAuthError: () => void;
   signOut: (reason?: string) => Promise<void>;

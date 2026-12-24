@@ -219,6 +219,7 @@ def test_disallowed_superadmin_role_in_invitation_and_cross_hospital_isolation(
             "hospital_id": 1,
             "full_name": "External Guest Admin",
             "email": f"{ha_oid}@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv.status_code == 201

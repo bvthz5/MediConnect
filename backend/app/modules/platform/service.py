@@ -25,6 +25,7 @@ from app.core.exceptions import (
     DomainValidationError,
     NotFoundError,
 )
+from app.core.password_hashing import generate_secure_token, hash_action_token
 from app.core.token_revocation import get_token_revocation_store
 from app.database.bootstrap import (
     CANONICAL_ROLES,
@@ -83,7 +84,7 @@ from app.modules.hospital.models import (
     HospitalSpecialization,
     Specialization,
 )
-from app.modules.identity.models import Role, UserAccount, UserRole
+from app.modules.identity.models import AuthActionToken, Role, UserAccount, UserRole
 from app.modules.identity.schemas import AuthenticatedPrincipal
 from app.modules.notifications.email_service import MediConnectEmailService
 from app.modules.patient.models import Patient
@@ -99,12 +100,6 @@ from app.modules.platform.schemas import (
     InvitationRecordStatusValue,
     PlatformAssignHospitalAdminRequest,
     PlatformDashboardResponse,
-    PlatformEmailProviderStatusResponse,
-    PlatformEmailTemplateCatalogItem,
-    PlatformEmailTemplatePreviewRequest,
-    PlatformEmailTemplatePreviewResponse,
-    PlatformEmailTestSendRequest,
-    PlatformEmailTestSendResponse,
     PlatformEntraUserStatusResponse,
     PlatformGraphCircuitBreakerStatusResponse,
     PlatformHealthSnapshot,
@@ -3794,6 +3789,10 @@ class PlatformService:
         )
 
         hospital = self.repository.get_hospital(payload.hospital_id)
+        if hospital.hospital_status != "Active":
+            raise DomainValidationError(
+                "Cannot invite a HospitalAdmin to an inactive hospital."
+            )
         role = self.repository.session.execute(
             select(Role).where(Role.role_name == RoleName.HOSPITAL_ADMIN.value)
         ).scalar_one_or_none()
@@ -3907,6 +3906,7 @@ class PlatformService:
         now = datetime.now(UTC)
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
+
         graph_http_status: int | None = None
 
         if membership_active:
@@ -3931,6 +3931,117 @@ class PlatformService:
                 "membership activated."
             )
             self.repository.session.add(inv_record)
+            self.repository.session.flush()
+        elif payload.auth_method == "local_password_google":
+            activation_expires_at = now + timedelta(
+                minutes=settings.doctor_activation_token_ttl_minutes
+            )
+            activation_base_url = f"{settings.resolved_admin_portal_base_url}/activate-admin"
+            raw_token = generate_secure_token()
+            token_hash = hash_action_token(raw_token)
+            hospital_id = hospital.hospital_id
+            hospital_name = hospital.hospital_name
+            hospital_code = hospital.hospital_code
+            membership_id = membership.membership_id
+
+            inv_record = HospitalAdminInvitation(
+                hospital_id=hospital_id,
+                membership_id=membership_id,
+                user_id=user.user_id,
+                invited_email=payload.work_email,
+                display_name=payload.full_name,
+                invitation_status="Pending",
+                delivery_status="local_activation_pending",
+                delivery_detail="Preparing HospitalAdmin SMTP activation email.",
+                redirect_url=activation_base_url,
+                send_count=0,
+                expires_at=activation_expires_at,
+                invited_by_user_id=principal.user_id,
+            )
+            self.repository.session.add(inv_record)
+            self.repository.session.flush()
+            reserved_inv_id = inv_record.invitation_id
+
+            self.repository.session.add(
+                AuthActionToken(
+                    user_id=user.user_id,
+                    hospital_id=hospital_id,
+                    membership_id=membership_id,
+                    invitation_id=reserved_inv_id,
+                    token_type="HospitalAdminActivation",  # noqa: S106
+                    token_hash=token_hash,
+                    target_email=payload.work_email,
+                    status="Pending",
+                    expires_at=activation_expires_at,
+                    created_by_user_id=principal.user_id,
+                )
+            )
+            self.repository.commit()
+
+            activation_url = f"{activation_base_url}?token={raw_token}"
+            _rendered, send_res = self.email_service.send_template_email(
+                template_key="hospital_admin_local_activation",
+                recipient_email=payload.work_email,
+                recipient_name=payload.full_name,
+                context={
+                    "recipient_name": payload.full_name,
+                    "recipient_email": payload.work_email,
+                    "hospital_name": hospital_name,
+                    "hospital_code": hospital_code,
+                    "role_name": "HospitalAdmin",
+                    "inviter_name": principal.display_name or settings.email_from_name,
+                    "cta_url": activation_url,
+                    "expires_at": activation_expires_at,
+                    "portal_base_url": settings.resolved_admin_portal_base_url,
+                },
+                idempotency_key=f"ha-act-{reserved_inv_id}-{int(now.timestamp())}",
+            )
+
+            inv_record = self.repository.session.execute(
+                select(HospitalAdminInvitation).where(
+                    HospitalAdminInvitation.invitation_id == reserved_inv_id
+                )
+            ).scalar_one()
+            membership = self.repository.session.execute(
+                select(HospitalMembership).where(
+                    HospitalMembership.membership_id == membership_id
+                )
+            ).scalar_one()
+            hospital = self.repository.get_hospital(hospital_id)
+            user = self.repository.session.execute(
+                select(UserAccount).where(UserAccount.user_id == inv_record.user_id)
+            ).scalar_one()
+
+            if send_res.accepted:
+                inv_record.invitation_status = "Pending"
+                inv_record.delivery_status = "local_activation_sent"
+                inv_record.email_delivery_status = "sent"
+                inv_record.send_count = 1
+                inv_record.last_sent_at = now
+                delivery_note = (
+                    f"Activation email sent via {send_res.provider} to {payload.work_email}. "
+                    "Account will activate once the recipient sets their password."
+                )
+            elif send_res.status == "not_configured":
+                inv_record.invitation_status = "Pending"
+                inv_record.delivery_status = "not_configured"
+                inv_record.email_delivery_status = "not_configured"
+                delivery_note = (
+                    "Invitation recorded locally only. SMTP email delivery is not configured "
+                    "in this environment; no email was sent."
+                )
+            else:
+                inv_record.invitation_status = "Failed"
+                inv_record.delivery_status = "delivery_failed"
+                inv_record.email_delivery_status = "email_failed"
+                delivery_note = send_res.error_detail or "SMTP activation email delivery failed."
+
+            inv_record.email_provider = send_res.provider
+            inv_record.email_provider_message_id = send_res.message_id
+            inv_record.email_delivery_detail = (send_res.error_detail or delivery_note)[:500]
+            inv_record.delivery_detail = delivery_note[:500]
+            inv_record.email_last_attempt_at = now
+            inv_record.updated_at = now
             self.repository.session.flush()
         else:
             # Commit atomic DB reservation BEFORE calling Microsoft Graph so concurrent workers
@@ -4216,7 +4327,8 @@ class PlatformService:
                     "reached for this invitation. Revoke and issue a fresh invitation if needed."
                 )
             if (
-                latest_inv.delivery_status in ("invitation_created", "invitation_redeemed")
+                latest_inv.delivery_status
+                in ("invitation_created", "invitation_redeemed", "local_activation_sent")
                 and latest_inv.last_sent_at is not None
                 and settings.invitation_resend_cooldown_seconds > 0
             ):
@@ -4242,6 +4354,140 @@ class PlatformService:
         role_name = role.role_name
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
+
+        is_local_invite = latest_inv is not None and (
+            latest_inv.delivery_status in ("local_activation_sent", "local_activation_pending")
+            or (latest_inv.redirect_url or "").endswith("/activate-admin")
+        )
+        if is_local_invite and latest_inv is not None:
+            with acquire_invitation_resend_slot(membership_id):
+                activation_expires_at = now + timedelta(
+                    minutes=settings.doctor_activation_token_ttl_minutes
+                )
+                activation_base_url = f"{settings.resolved_admin_portal_base_url}/activate-admin"
+                prior_tokens = self.repository.session.execute(
+                    select(AuthActionToken).where(
+                        AuthActionToken.membership_id == membership_id,
+                        AuthActionToken.token_type == "HospitalAdminActivation",  # noqa: S105
+                        AuthActionToken.status == "Pending",
+                    )
+                ).scalars().all()
+                for tok in prior_tokens:
+                    tok.status = "Revoked"
+                    tok.revoked_at = now
+
+                raw_token = generate_secure_token()
+                self.repository.session.add(
+                    AuthActionToken(
+                        user_id=user_id,
+                        hospital_id=hospital_id,
+                        membership_id=membership_id,
+                        invitation_id=latest_inv.invitation_id,
+                        token_type="HospitalAdminActivation",  # noqa: S106
+                        token_hash=hash_action_token(raw_token),
+                        target_email=invited_email,
+                        status="Pending",
+                        expires_at=activation_expires_at,
+                        created_by_user_id=principal.user_id,
+                    )
+                )
+                latest_inv.expires_at = activation_expires_at
+                latest_inv.updated_at = now
+                self.repository.commit()
+
+                activation_url = f"{activation_base_url}?token={raw_token}"
+                _rendered, send_res = self.email_service.send_template_email(
+                    template_key="hospital_admin_local_activation",
+                    recipient_email=invited_email,
+                    recipient_name=display_name,
+                    context={
+                        "recipient_name": display_name,
+                        "recipient_email": invited_email,
+                        "hospital_name": hospital_name,
+                        "hospital_code": hospital_code,
+                        "role_name": role_name,
+                        "inviter_name": principal.display_name or settings.email_from_name,
+                        "cta_url": activation_url,
+                        "expires_at": activation_expires_at,
+                        "portal_base_url": settings.resolved_admin_portal_base_url,
+                    },
+                    idempotency_key=(
+                        f"ha-resend-{latest_inv.invitation_id}-{int(now.timestamp())}"
+                    ),
+                )
+
+                inv_record = self.repository.session.execute(
+                    select(HospitalAdminInvitation).where(
+                        HospitalAdminInvitation.invitation_id == latest_inv.invitation_id
+                    )
+                ).scalar_one()
+                membership = self.repository.session.execute(
+                    select(HospitalMembership).where(
+                        HospitalMembership.membership_id == membership_id
+                    )
+                ).scalar_one()
+                hospital = self.repository.get_hospital(hospital_id)
+                user = self.repository.session.execute(
+                    select(UserAccount).where(UserAccount.user_id == user_id)
+                ).scalar_one()
+
+                if send_res.accepted:
+                    inv_record.invitation_status = "Pending"
+                    inv_record.delivery_status = "local_activation_sent"
+                    inv_record.email_delivery_status = "sent"
+                    inv_record.send_count = int(inv_record.send_count or 0) + 1
+                    inv_record.last_sent_at = now
+                    delivery_note = (
+                        f"Activation email resent via {send_res.provider} to {invited_email}."
+                    )
+                elif send_res.status == "not_configured":
+                    inv_record.invitation_status = "Pending"
+                    inv_record.delivery_status = "not_configured"
+                    inv_record.email_delivery_status = "not_configured"
+                    delivery_note = (
+                        "SMTP email delivery is not configured; no activation email was sent."
+                    )
+                else:
+                    inv_record.invitation_status = "Failed"
+                    inv_record.delivery_status = "delivery_failed"
+                    inv_record.email_delivery_status = "email_failed"
+                    delivery_note = send_res.error_detail or "SMTP activation resend failed."
+
+                inv_record.email_provider = send_res.provider
+                inv_record.email_provider_message_id = send_res.message_id
+                inv_record.email_delivery_detail = (send_res.error_detail or delivery_note)[:500]
+                inv_record.delivery_detail = delivery_note[:500]
+                inv_record.email_last_attempt_at = now
+                inv_record.updated_at = now
+                self.repository.session.flush()
+
+                item = _build_admin_membership_item(membership, hospital, user, inv_record)
+                self.repository.add_audit(
+                    actor_user_id=principal.user_id,
+                    event_type=(
+                        "HospitalAdminInvitationResendFailed"
+                        if inv_record.invitation_status == "Failed"
+                        else "HospitalAdminInvitationResent"
+                    ),
+                    entity_name="HospitalMembership",
+                    entity_id=str(membership.membership_id),
+                    summary=(
+                        f"Resent HospitalAdmin activation email for '{invited_email}' at "
+                        f"'{hospital.hospital_code}' (delivery={item.delivery_status})."
+                    ),
+                    correlation_id=correlation_id,
+                    hospital_id=hospital.hospital_id,
+                )
+                self.repository.commit()
+                self.repository.session.refresh(membership)
+                return PlatformHospitalAdminInviteResponse(
+                    membership=item,
+                    invitation_status=item.invitation_status,
+                    lifecycle_stage=item.lifecycle_stage,
+                    email_delivery_status=item.delivery_status,
+                    email_delivery_note=delivery_note,
+                    graph_http_status=None,
+                )
 
         # Release any read transaction before claiming the DB-backed dispatch slot
         self.repository.session.rollback()
@@ -4774,107 +5020,6 @@ class PlatformService:
             ),
         )
 
-    def get_email_provider_status(
-        self,
-        principal: AuthenticatedPrincipal,
-    ) -> PlatformEmailProviderStatusResponse:
-        """Return secret-free branded email provider status and template catalog."""
-        _require_super_admin(principal)
-        settings = get_settings()
-        ver = self.email_service.verify_provider()
-        catalog = [
-            PlatformEmailTemplateCatalogItem(
-                template_key=entry["template_key"],  # type: ignore[arg-type]
-                label=entry["label"],
-                eyebrow=entry["eyebrow"],
-            )
-            for entry in self.email_service.list_available_templates()
-        ]
-        return PlatformEmailProviderStatusResponse(
-            provider=ver.provider,
-            configured=ver.configured,
-            branded_html_enabled=settings.email_branded_html_invitations,
-            sender_name=ver.sender_name,
-            sender_address=ver.sender_address,
-            connection_status=ver.connection_status,
-            detail=ver.detail,
-            available_templates=catalog,
-        )
-
-    def preview_email_template(
-        self,
-        principal: AuthenticatedPrincipal,
-        payload: PlatformEmailTemplatePreviewRequest,
-    ) -> PlatformEmailTemplatePreviewResponse:
-        """Render a safe HTML + plain-text preview using sample data only (never sends)."""
-        _require_super_admin(principal)
-        rendered = self.email_service.preview_template(
-            payload.template_key,
-            overrides={
-                "recipient_name": payload.recipient_name,
-                "hospital_name": payload.hospital_name,
-                "hospital_code": payload.hospital_code,
-                "role_name": payload.role_name,
-                "inviter_name": payload.inviter_name,
-            },
-        )
-        return PlatformEmailTemplatePreviewResponse(
-            template_key=rendered.template_key,
-            subject=rendered.subject,
-            html_body=rendered.html_body,
-            plain_body=rendered.plain_body,
-            is_sample_preview=True,
-            rendering_status="rendered",
-        )
-
-    def send_test_email(
-        self,
-        principal: AuthenticatedPrincipal,
-        payload: PlatformEmailTestSendRequest,
-        correlation_id: str | None,
-    ) -> PlatformEmailTestSendResponse:
-        """Send an explicitly confirmed sample test email through the configured provider."""
-        _require_super_admin(principal)
-        ver = self.email_service.verify_provider()
-        test_key = f"mc-test-email-{payload.template_key}-{correlation_id or int(time.time())}"
-        rendered, res = self.email_service.send_test_email(
-            template_key=payload.template_key,
-            recipient_email=payload.recipient_email,
-            confirmed=payload.confirm_send,
-            idempotency_key=test_key,
-        )
-        self.repository.add_audit(
-            actor_user_id=principal.user_id,
-            event_type="PlatformTestEmailSubmitted",
-            entity_name="EmailProvider",
-            entity_id=ver.provider,
-            summary=(
-                f"Admin test email template='{payload.template_key}' "
-                f"provider='{res.provider}' status='{res.status}'."
-            ),
-            correlation_id=correlation_id,
-            hospital_id=None,
-        )
-        self.repository.commit()
-        return PlatformEmailTestSendResponse(
-            template_key=payload.template_key,
-            provider=res.provider,
-            provider_configured=ver.configured,
-            sender_address=ver.sender_address,
-            connection_status=ver.connection_status,
-            rendering_status="rendered" if rendered is not None else "not_rendered",
-            submission_status=res.status,
-            provider_message_id=res.message_id,
-            detail=(
-                res.error_detail
-                or (
-                    f"Test email accepted by {res.provider}."
-                    if res.accepted
-                    else "Test email was not sent."
-                )
-            ),
-        )
-
     def create_new_hospital_admin_invitation(
         self,
         principal: AuthenticatedPrincipal,
@@ -4931,6 +5076,7 @@ class PlatformService:
         now = datetime.now(UTC)
         expires_at = now + timedelta(days=settings.invitation_expiry_days)
         redirect_url = settings.mediconnect_invitation_redirect_url.strip()
+
 
         # Release any read transaction and reserve a new invitation row in DB BEFORE Graph call
         self.repository.session.rollback()

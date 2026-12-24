@@ -40,6 +40,7 @@ from app.modules.identity.models import (
     Role,
     UserAccount,
     UserLocalCredential,
+    UserOAuthIdentity,
     UserRole,
 )
 
@@ -100,6 +101,7 @@ __all__ = [
     "TelehealthSession",
     "UserAccount",
     "UserLocalCredential",
+    "UserOAuthIdentity",
     "UserRole",
     "WaitingListEntry",
 ]

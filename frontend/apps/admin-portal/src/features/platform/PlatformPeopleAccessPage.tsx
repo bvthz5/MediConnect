@@ -14,7 +14,6 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAdminAuth } from "../../auth/useAdminAuth";
 import { AdminIcon } from "../../components/AdminIcon";
-import { EmailTemplatesPreviewPanel } from "./components/EmailTemplatesPreviewPanel";
 import {
   ConfirmDialog,
   DetailDrawer,
@@ -57,7 +56,7 @@ import {
   suspendPlatformUser,
 } from "./platformApi";
 
-type PeopleTab = "users" | "admins" | "templates";
+type PeopleTab = "users" | "admins";
 type UserLifecycleAction = "reactivate" | "suspend" | "deprovision";
 
 const TENANT_BLOCKED_UI_MESSAGE =
@@ -383,8 +382,7 @@ export function PlatformPeopleAccessPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const tabParam = searchParams.get("tab");
-  const initialTab: PeopleTab =
-    tabParam === "admins" ? "admins" : tabParam === "templates" ? "templates" : "users";
+  const initialTab: PeopleTab = tabParam === "admins" ? "admins" : "users";
   const [activeTab, setActiveTab] = useState<PeopleTab>(initialTab);
 
   // All Users filters
@@ -413,6 +411,10 @@ export function PlatformPeopleAccessPage() {
 
   // Invite HospitalAdmin modal
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [invitePhone, setInvitePhone] = useState("");
+  const [inviteAuthMethod, setInviteAuthMethod] = useState<
+    "local_password_google" | "microsoft_graph_b2b"
+  >("local_password_google");
   const [inviteHospitalId, setInviteHospitalId] = useState("");
   const [inviteName, setInviteName] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
@@ -704,6 +706,8 @@ export function PlatformPeopleAccessPage() {
         hospital_id: Number(inviteHospitalId),
         full_name: inviteName.trim(),
         email: inviteEmail.trim(),
+        phone_number: invitePhone.trim() || undefined,
+        auth_method: inviteAuthMethod,
       }),
     onSuccess: async (res) => {
       await invalidatePeople(res.membership.user_id);
@@ -711,15 +715,20 @@ export function PlatformPeopleAccessPage() {
       setInviteHospitalId("");
       setInviteName("");
       setInviteEmail("");
+      setInvitePhone("");
+      setInviteAuthMethod("local_password_google");
       const failed = res.email_delivery_status === "delivery_failed";
       const notConfigured = res.email_delivery_status === "not_configured";
+      const isLocal = inviteAuthMethod === "local_password_google";
       pushToast({
         tone: failed ? "error" : notConfigured ? "warning" : "success",
         title: failed
           ? "Invitation submission failed"
           : notConfigured
-            ? "Invitation saved locally (Graph not configured)"
-            : "Invitation submitted to Microsoft Entra",
+            ? "Invitation saved locally (email provider not configured)"
+            : isLocal
+              ? "HospitalAdmin activation email sent via SMTP"
+              : "Invitation submitted to Microsoft Entra",
         description: `${res.membership.display_name} (${res.membership.hospital_name}): ${res.email_delivery_note}`,
       });
       setSelectedUserId(res.membership.user_id);
@@ -951,11 +960,6 @@ export function PlatformPeopleAccessPage() {
             label: "Hospital Administrators & Onboarding",
             count: adminsQuery.data?.total,
             icon: "userCheck",
-          },
-          {
-            id: "templates",
-            label: "Email Templates & Delivery",
-            icon: "bell",
           },
         ]}
         activeTab={activeTab}
@@ -1646,9 +1650,6 @@ export function PlatformPeopleAccessPage() {
         </div>
       )}
 
-      {/* TAB 3: EMAIL TEMPLATES & DELIVERY (SuperAdmin Only) */}
-      {activeTab === "templates" && <EmailTemplatesPreviewPanel />}
-
       {/* User & Invitation Details Drawer */}
       <DetailDrawer
         open={selectedUserId !== null}
@@ -2293,7 +2294,7 @@ export function PlatformPeopleAccessPage() {
       <FormModal
         open={inviteOpen}
         title="Invite Hospital Administrator"
-        description="Creates a Microsoft Entra ID B2B guest invitation fixed to the HospitalAdmin role for the selected hospital."
+        description="Creates a HospitalAdmin onboarding invitation fixed to the selected hospital."
         errorMessage={
           inviteMutation.isError
             ? extractPlatformError(inviteMutation.error, "Unable to invite administrator.")
@@ -2339,9 +2340,43 @@ export function PlatformPeopleAccessPage() {
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
             />
             <p className="mt-1 text-[11px] text-slate-500">
-              Personal and official email addresses are supported according to Microsoft Entra
-              tenant external collaboration policy.
+              Normalized case-insensitively to prevent duplicate invitations or memberships.
             </p>
+          </div>
+          <div>
+            <label htmlFor="people_inv_phone" className="block text-xs font-semibold text-slate-700">
+              Phone Number (Optional)
+            </label>
+            <input
+              id="people_inv_phone"
+              type="tel"
+              placeholder="+91 98765 43210"
+              value={invitePhone}
+              onChange={(e) => setInvitePhone(e.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="people_inv_auth" className="block text-xs font-semibold text-slate-700">
+              Onboarding &amp; Sign-In Method
+            </label>
+            <select
+              id="people_inv_auth"
+              value={inviteAuthMethod}
+              onChange={(e) =>
+                setInviteAuthMethod(
+                  e.target.value as "local_password_google" | "microsoft_graph_b2b",
+                )
+              }
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="local_password_google">
+                MediConnect Password + Google OAuth (SMTP Activation)
+              </option>
+              <option value="microsoft_graph_b2b">
+                Microsoft Entra B2B Guest Invitation (Optional)
+              </option>
+            </select>
           </div>
           <div>
             <label htmlFor="people_inv_hosp" className="block text-xs font-semibold text-slate-700">
@@ -2370,9 +2405,9 @@ export function PlatformPeopleAccessPage() {
               </SemanticBadge>
             </div>
             <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">
-              Microsoft Graph dispatches the B2B invitation email through Microsoft Entra ID.
-              MediConnect never generates or emails passwords; HospitalAdmin access activates
-              automatically after Entra redemption and MFA sign-in.
+              {inviteAuthMethod === "local_password_google"
+                ? "MediConnect sends a single-use activation link via SMTP. The recipient sets their own Argon2id password and may also sign in with Google OAuth once activated."
+                : "Microsoft Graph dispatches a B2B invitation email through Microsoft Entra ID. HospitalAdmin access activates after Entra redemption and MFA sign-in."}
             </p>
           </div>
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">

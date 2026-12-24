@@ -37,13 +37,8 @@ EmailProviderName = Literal[
     "none",
     "microsoft_graph",
     "smtp",
-    "resend",
-    "brevo",
-    "sendgrid",
     "azure_communication_services",
 ]
-BrandedEmailProviderSetting = Literal["auto", "none", "smtp", "resend", "brevo", "sendgrid"]
-EmailHtmlTransport = Literal["auto", "branded_provider", "acs", "graph_mail"]
 GraphAuthMode = Literal["managed_identity", "certificate", "client_secret"]
 TokenRevocationBackend = Literal["auto", "memory", "database", "redis"]
 
@@ -477,20 +472,22 @@ class Settings(BaseSettings):
     graph_invitation_half_open_lease_seconds: int = Field(default=120, ge=15, le=1800)
     graph_invitation_max_transient_attempts: int = Field(default=2, ge=1, le=5)
     graph_invitation_max_inline_retry_after_seconds: int = Field(default=2, ge=0, le=10)
-    email_branded_html_invitations: bool = False
-    email_branded_provider: BrandedEmailProviderSetting = "auto"
-    email_html_transport: EmailHtmlTransport = "auto"
     smtp_host: str = ""
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_username: str = ""
     smtp_password: str | None = Field(default=None, repr=False)
     smtp_use_tls: bool = True
-    email_api_key: str | None = Field(default=None, repr=False)
-    email_api_base_url: str = ""
     email_template_base_url: str = ""
     email_support_address: str = ""
     acs_email_endpoint: str = ""
     acs_email_connection_string: str | None = Field(default=None, repr=False)
+
+    # Application Portal URLs & Google OAuth (HospitalAdmin Authentication)
+    app_base_url: str = "http://localhost:5175"
+    admin_portal_base_url: str = ""
+    google_client_id: str = ""
+    google_client_secret: str | None = Field(default=None, repr=False)
+    google_redirect_uri: str = ""
 
     # Local Doctor Password Authentication, Invitations & Password Lifecycle
     local_password_auth_enabled: bool = True
@@ -832,30 +829,23 @@ class Settings(BaseSettings):
         return create_email_provider(self).verify_provider().configured
 
     @property
-    def resolved_branded_html_transport(
-        self,
-    ) -> Literal["branded_provider", "acs", "graph_mail"] | None:
-        """Select the active HTML delivery transport when branded invitations are enabled."""
-        if not self.email_branded_html_invitations:
-            return None
-        if self.email_html_transport == "branded_provider":
-            return "branded_provider" if self.is_branded_email_provider_configured else None
-        if self.email_html_transport == "acs":
-            return "acs" if self.is_acs_email_configured else None
-        if self.email_html_transport == "graph_mail":
-            return "graph_mail" if self.is_graph_mail_configured else None
-        if self.is_branded_email_provider_configured:
-            return "branded_provider"
-        if self.is_acs_email_configured:
-            return "acs"
-        if self.is_graph_mail_configured:
-            return "graph_mail"
-        return None
+    def resolved_admin_portal_base_url(self) -> str:
+        """Return the base URL for the Admin Portal (activation & reset links)."""
+        return (
+            self.admin_portal_base_url.strip()
+            or self.email_template_base_url.strip()
+            or self.app_base_url.strip()
+            or "http://localhost:5175"
+        ).rstrip("/")
 
     @property
-    def use_branded_html_invitations(self) -> bool:
-        """True when custom MediConnect HTML invitations dispatch via ACS or Graph Mail."""
-        return self.resolved_branded_html_transport is not None
+    def is_google_oauth_configured(self) -> bool:
+        """True when Google OAuth 2.0 credentials and redirect URI are configured."""
+        return bool(
+            self.google_client_id.strip()
+            and (self.google_client_secret or "").strip()
+            and self.google_redirect_uri.strip()
+        )
 
     @property
     def is_local(self) -> bool:

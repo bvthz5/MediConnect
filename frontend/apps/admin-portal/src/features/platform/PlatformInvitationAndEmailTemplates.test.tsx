@@ -55,9 +55,6 @@ const mocks = vi.hoisted(() => ({
   resendPlatformHospitalAdminInvitation: vi.fn(),
   resendPlatformHospitalAdminBrandedEmail: vi.fn(),
   checkPlatformHospitalAdminRedemption: vi.fn(),
-  getPlatformEmailProviderStatus: vi.fn(),
-  previewPlatformEmailTemplate: vi.fn(),
-  sendPlatformTestEmail: vi.fn(),
 }));
 
 vi.mock("../../lib/api", () => ({
@@ -274,80 +271,5 @@ describe("People & Access Entra B2B Diagnostics and Branded Email Templates", ()
     await waitFor(() => {
       expect(mocks.checkPlatformHospitalAdminRedemption).toHaveBeenCalledWith(9);
     });
-  });
-
-  it("renders SuperAdmin Email Templates & Delivery preview with HTML/Plain Text toggle, provider not configured status, and confirmed test send", async () => {
-    mocks.getPlatformEmailProviderStatus.mockResolvedValue({
-      provider: "none",
-      configured: false,
-      branded_html_enabled: true,
-      sender_name: "MediConnect",
-      sender_address: null,
-      connection_status: "not_configured",
-      detail: "No transactional email provider configured.",
-      available_templates: [
-        {
-          template_key: "hospital_admin_invitation",
-          label: "Hospital Administrator Invitation",
-          eyebrow: "Hospital Governance Invitation",
-        },
-        {
-          template_key: "doctor_invitation",
-          label: "Doctor Invitation",
-          eyebrow: "Clinician Onboarding",
-        },
-      ],
-    });
-    mocks.previewPlatformEmailTemplate.mockResolvedValue({
-      template_key: "hospital_admin_invitation",
-      subject: "MediConnect Invitation: HospitalAdmin at Apollo Medical Centre",
-      html_body: "<html><body><h1>MediConnect Sample Preview</h1></body></html>",
-      plain_body: "MediConnect Sample Plain Text Body",
-      is_sample_preview: true,
-      rendering_status: "rendered",
-    });
-    mocks.sendPlatformTestEmail.mockResolvedValue({
-      template_key: "hospital_admin_invitation",
-      provider: "none",
-      provider_configured: false,
-      sender_address: null,
-      connection_status: "not_configured",
-      rendering_status: "rendered",
-      submission_status: "not_configured",
-      provider_message_id: null,
-      detail: "Branded email provider is not configured.",
-    });
-
-    renderPage("/platform/people?tab=templates");
-
-    expect(await screen.findByText("Provider Not Configured")).toBeInTheDocument();
-    expect(
-      await screen.findByText("MediConnect Invitation: HospitalAdmin at Apollo Medical Centre"),
-    ).toBeInTheDocument();
-    expect(screen.getByTitle("MediConnect email HTML preview")).toBeInTheDocument();
-
-    // Switch to Plain Text view
-    fireEvent.click(screen.getByRole("button", { name: "Plain Text" }));
-    expect(await screen.findByText("MediConnect Sample Plain Text Body")).toBeInTheDocument();
-
-    // Test email button stays disabled until recipient AND confirmation checkbox are set
-    const sendBtn = screen.getByRole("button", { name: "Send Sample Test Email" });
-    expect(sendBtn).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Recipient Email Address"), {
-      target: { value: "reviewer@hospital.org" },
-    });
-    expect(sendBtn).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox"));
-    expect(sendBtn).not.toBeDisabled();
-
-    fireEvent.click(sendBtn);
-    await waitFor(() => {
-      expect(mocks.sendPlatformTestEmail).toHaveBeenCalledWith({
-        template_key: "hospital_admin_invitation",
-        recipient_email: "reviewer@hospital.org",
-        confirm_send: true,
-      });
-    });
-    expect(await screen.findByText("Last Test Email Result")).toBeInTheDocument();
   });
 });

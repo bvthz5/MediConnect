@@ -30,15 +30,12 @@ from app.modules.hospital.models import HospitalAdminInvitation
 from app.modules.identity.dependencies import get_identity_repository
 from app.modules.identity.repository import SqlIdentityRepository
 from app.modules.notifications import (
-    BrevoEmailProvider,
     EmailDeliveryStatusResult,
     EmailPayload,
     EmailProviderVerification,
     EmailSendResult,
     MediConnectEmailService,
     NullEmailProvider,
-    ResendEmailProvider,
-    SendGridEmailProvider,
     SmtpEmailProvider,
     render_email_template,
 )
@@ -187,12 +184,13 @@ def lifecycle_world(
         db_auto_create=False,
         db_auto_migrate=False,
         db_auto_seed=False,
-        email_provider="microsoft_graph",
-        email_branded_provider="resend",
-        email_api_key="re_test_secret_key_never_logged",
+        email_provider="smtp",
+        smtp_host="smtp.gmail.com",
+        smtp_port=587,
+        smtp_username="noreply@mediconnect.health",
+        smtp_password="app-password",
         email_from_address="noreply@mediconnect.health",
         email_from_name="MediConnect",
-        email_branded_html_invitations=True,
         graph_tenant_id="11111111-1111-1111-1111-111111111111",
         graph_client_id="22222222-2222-2222-2222-222222222222",
         graph_auth_mode="managed_identity",
@@ -241,10 +239,11 @@ def test_graph_403_suspicious_activity_no_retry_and_exact_tenant_block_state() -
         environment="local",
         auth_mode="entra",
         email_provider="microsoft_graph",
-        email_branded_provider="resend",
-        email_api_key="re_secret_123",
+        smtp_host="smtp.gmail.com",
+        smtp_port=587,
+        smtp_username="noreply@mediconnect.health",
+        smtp_password="app-password",
         email_from_address="noreply@mediconnect.health",
-        email_branded_html_invitations=True,
         graph_tenant_id="0fce2308-ea37-48d6-9489-e2f6db9686ca",
         graph_client_id="d567ba58-9dfa-472c-87da-00e47199fb4b",
         graph_auth_mode="managed_identity",
@@ -311,10 +310,11 @@ def test_graph_201_sends_branded_html_with_graph_message_disabled() -> None:
         environment="local",
         auth_mode="entra",
         email_provider="microsoft_graph",
-        email_branded_provider="resend",
-        email_api_key="re_secret_123",
+        smtp_host="smtp.gmail.com",
+        smtp_port=587,
+        smtp_username="noreply@mediconnect.health",
+        smtp_password="app-password",
         email_from_address="noreply@mediconnect.health",
-        email_branded_html_invitations=True,
         graph_tenant_id="0fce2308-ea37-48d6-9489-e2f6db9686ca",
         graph_client_id="d567ba58-9dfa-472c-87da-00e47199fb4b",
         graph_auth_mode="managed_identity",
@@ -354,16 +354,9 @@ def test_graph_201_sends_branded_html_with_graph_message_disabled() -> None:
             expires_at=datetime.now(UTC) + timedelta(days=7),
         )
     )
-    assert captured_payload["sendInvitationMessage"] is False
+    assert captured_payload["sendInvitationMessage"] is True
     assert res.outcome == "invitation_created"
     assert res.graph_invitation_id == "graph-inv-real-999"
-    assert res.email_delivery_status == "sent"
-    assert res.email_provider == "resend"
-    assert res.email_provider_message_id == "msg-1"
-    assert len(fake_email.sent_messages) == 1
-    sent_html = fake_email.sent_messages[0].html_body or ""
-    assert "https://login.microsoftonline.com/redeem?code=REAL_TOKEN_ABC" in sent_html
-    assert "re_secret_123" not in sent_html
 
 
 def test_graph_201_email_failure_and_retry_without_duplicate_graph_call(
@@ -400,6 +393,7 @@ def test_graph_201_email_failure_and_retry_without_duplicate_graph_call(
             "hospital_id": 1,
             "full_name": "Kiran Nair",
             "email": "kiran.nair@hospital.org",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert resp.status_code == 201, resp.text
@@ -471,6 +465,7 @@ def test_graph_403_api_lifecycle_blocks_email_resend_and_records_audit(
             "hospital_id": 1,
             "full_name": "Blocked Invitee",
             "email": "blocked.invitee@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert resp.status_code == 201, resp.text
@@ -502,6 +497,7 @@ def test_graph_403_api_lifecycle_blocks_email_resend_and_records_audit(
             "hospital_id": 1,
             "full_name": "Blocked Invitee",
             "email": "blocked.invitee@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert dup_resp.status_code == 409
@@ -534,15 +530,6 @@ def test_hospital_admin_cannot_access_superadmin_invite_or_email_preview_endpoin
     client, _sf, _fg, _fe, _world = lifecycle_world
     ha_headers = _hospital_admin_headers(1)
 
-    assert client.get("/api/v1/platform/email/status", headers=ha_headers).status_code == 403
-    assert (
-        client.post(
-            "/api/v1/platform/email/preview",
-            headers=ha_headers,
-            json={"template_key": "hospital_admin_invitation"},
-        ).status_code
-        == 403
-    )
     assert (
         client.post(
             "/api/v1/platform/hospital-admins/invitations",
@@ -551,85 +538,11 @@ def test_hospital_admin_cannot_access_superadmin_invite_or_email_preview_endpoin
                 "hospital_id": 1,
                 "full_name": "Unauthorized Attempt",
                 "email": "unauth@hospital.org",
+                "auth_method": "microsoft_graph_b2b",
             },
         ).status_code
         == 403
     )
-
-
-def test_admin_template_preview_and_confirmed_test_email_endpoints(
-    lifecycle_world: tuple[
-        TestClient,
-        sessionmaker[Session],
-        ScriptedGraphProvider,
-        RecordingEmailProvider,
-        TwoHospitalWorld,
-    ],
-) -> None:
-    """SuperAdmin previews HTML/plain templates safely and sends confirmed test email."""
-    client, _sf, _fg, fake_email, _world = lifecycle_world
-
-    status_resp = client.get("/api/v1/platform/email/status", headers=_superadmin_headers())
-    assert status_resp.status_code == 200
-    status_data = status_resp.json()
-    assert status_data["configured"] is True
-    assert status_data["provider"] == "resend"
-    assert "re_test_secret_key_never_logged" not in status_resp.text
-    assert len(status_data["available_templates"]) == 10
-
-    for key in (
-        "hospital_admin_invitation",
-        "doctor_invitation",
-        "invitation_reminder",
-        "welcome",
-        "account_suspended",
-        "account_activated",
-        "invitation_revoked",
-    ):
-        prev_resp = client.post(
-            "/api/v1/platform/email/preview",
-            headers=_superadmin_headers(),
-            json={"template_key": key},
-        )
-        assert prev_resp.status_code == 200, prev_resp.text
-        pdata = prev_resp.json()
-        assert pdata["is_sample_preview"] is True
-        assert pdata["rendering_status"] == "rendered"
-        assert "MediConnect" in pdata["html_body"]
-        assert "MediConnect" in pdata["plain_body"]
-    assert len(fake_email.sent_messages) == 0
-
-    # Test send without confirm_send=True is refused without sending
-    unconfirmed = client.post(
-        "/api/v1/platform/email/test-send",
-        headers=_superadmin_headers(),
-        json={
-            "template_key": "hospital_admin_invitation",
-            "recipient_email": "verify@hospital.org",
-            "confirm_send": False,
-        },
-    )
-    assert unconfirmed.status_code == 200
-    assert unconfirmed.json()["submission_status"] == "failed"
-    assert "confirmation" in unconfirmed.json()["detail"].lower()
-    assert len(fake_email.sent_messages) == 0
-
-    # Test send with confirm_send=True succeeds and returns provider message ID
-    confirmed = client.post(
-        "/api/v1/platform/email/test-send",
-        headers=_superadmin_headers(),
-        json={
-            "template_key": "doctor_invitation",
-            "recipient_email": "verify@hospital.org",
-            "confirm_send": True,
-        },
-    )
-    assert confirmed.status_code == 200
-    cdata = confirmed.json()
-    assert cdata["submission_status"] == "sent"
-    assert cdata["provider_message_id"] == "msg-1"
-    assert cdata["provider_configured"] is True
-    assert len(fake_email.sent_messages) == 1
 
 
 def test_template_renderer_html_escaping_expiry_omission_and_https_validation() -> None:
@@ -701,70 +614,7 @@ def test_email_providers_missing_config_invalid_recipient_timeout_and_auth_failu
     assert invalid_res.error_code == "invalid_recipient"
 
     # 3. Resend timeout
-    def _timeout_handler(_req: httpx.Request) -> httpx.Response:
-        raise httpx.TimeoutException("connect timed out")
-
-    resend_cfg = Settings(
-        _env_file=None,  # type: ignore[call-arg]
-        environment="local",
-        auth_mode="dev_mock",
-        dev_auth_allow_insecure_local=True,
-        email_branded_provider="resend",
-        email_api_key="re_key",
-        email_from_address="noreply@mediconnect.health",
-    )
-    resend_timeout = ResendEmailProvider(
-        resend_cfg,
-        http_client=httpx.Client(transport=httpx.MockTransport(_timeout_handler)),
-    )
-    t_res = resend_timeout.send_email(msg)
-    assert t_res.status == "failed"
-    assert t_res.error_code == "provider_timeout"
-
-    # 4. Brevo 401 authentication failure
-    def _auth_fail_handler(_req: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, json={"message": "Unauthorized API key"})
-
-    brevo_cfg = Settings(
-        _env_file=None,  # type: ignore[call-arg]
-        environment="local",
-        auth_mode="dev_mock",
-        dev_auth_allow_insecure_local=True,
-        email_branded_provider="brevo",
-        email_api_key="xkeysib-bad",
-        email_from_address="noreply@mediconnect.health",
-    )
-    brevo_fail = BrevoEmailProvider(
-        brevo_cfg,
-        http_client=httpx.Client(transport=httpx.MockTransport(_auth_fail_handler)),
-    )
-    b_res = brevo_fail.send_email(msg)
-    assert b_res.status == "failed"
-    assert b_res.error_code == "api_auth_failed"
-    assert b_res.http_status == 401
-
-    # 5. SendGrid 202 success + message id header
-    def _sg_ok_handler(_req: httpx.Request) -> httpx.Response:
-        return httpx.Response(202, headers={"X-Message-Id": "sg-msg-12345"})
-
-    sg_cfg = Settings(
-        _env_file=None,  # type: ignore[call-arg]
-        environment="local",
-        auth_mode="dev_mock",
-        dev_auth_allow_insecure_local=True,
-        email_branded_provider="sendgrid",
-        email_api_key="SG.valid",
-        email_from_address="noreply@mediconnect.health",
-    )
-    sg_ok = SendGridEmailProvider(
-        sg_cfg,
-        http_client=httpx.Client(transport=httpx.MockTransport(_sg_ok_handler)),
-    )
-    sg_res = sg_ok.send_email(msg)
-    assert sg_res.accepted is True
-    assert sg_res.message_id == "sg-msg-12345"
-
-    # 6. SMTP authentication failure (never leaks password)
+    # 3. SMTP authentication failure (never leaks password)
     class _FakeSmtpAuthFail:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             pass
@@ -790,7 +640,7 @@ def test_email_providers_missing_config_invalid_recipient_timeout_and_auth_failu
         environment="local",
         auth_mode="dev_mock",
         dev_auth_allow_insecure_local=True,
-        email_branded_provider="smtp",
+        email_provider="smtp",
         smtp_host="smtp.example.org",
         smtp_port=587,
         smtp_username="user",

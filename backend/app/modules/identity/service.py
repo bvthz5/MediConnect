@@ -519,6 +519,20 @@ class IdentityService:
                     "Local password authentication is not enabled for this account."
                 )
             must_change_password = cred_state[1]
+        elif token_user.auth_method == "google_oauth":
+            if token_user.local_user_id is None or self._session is None:
+                raise AuthorizationError("Invalid Google OAuth authentication principal.")
+            from app.modules.identity.models import UserOAuthIdentity
+
+            account = self._repository.get_user_by_id(user_id=token_user.local_user_id)
+            oauth_link = self._session.execute(
+                select(UserOAuthIdentity).where(
+                    UserOAuthIdentity.user_id == token_user.local_user_id,
+                    UserOAuthIdentity.provider == "Google",
+                )
+            ).scalar_one_or_none()
+            if account is None or oauth_link is None:
+                raise AuthorizationError("Google identity is not linked to this account.")
         else:
             account = self._repository.get_user_by_external_identity(
                 identity_provider=token_user.identity_provider.value,
@@ -624,6 +638,14 @@ class IdentityService:
             raise AuthorizationError("User account is not active.")
 
         db_roles = frozenset(self._repository.get_active_roles_for_user(user_id=account.user_id))
+        if (
+            token_user.auth_method in ("local_password", "google_oauth")
+            and RoleName.SUPER_ADMIN in db_roles
+        ):
+            raise AuthorizationError(
+                "Platform SuperAdmin accounts must authenticate with Microsoft Entra ID and MFA.",
+                error_code="SUPERADMIN_ENTRA_REQUIRED",
+            )
         if not db_roles:
             logger.warning(
                 "identity_no_active_roles",
@@ -751,7 +773,7 @@ class IdentityService:
             )
 
         if (
-            principal.auth_method != "local_password"
+            principal.auth_method not in ("local_password", "google_oauth")
             and require_mfa
             and principal.has_any_role(_MFA_REQUIRED_ROLES)
             and not principal.mfa_verified

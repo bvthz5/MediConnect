@@ -2,15 +2,12 @@
 
 from app.modules.notifications.email_provider import (
     BrandedEmailProviderName,
-    BrevoEmailProvider,
     EmailDeliveryStatusResult,
     EmailPayload,
     EmailProvider,
     EmailProviderVerification,
     EmailSendResult,
     NullEmailProvider,
-    ResendEmailProvider,
-    SendGridEmailProvider,
     SmtpEmailProvider,
     create_email_provider,
     is_valid_email_address,
@@ -28,7 +25,6 @@ from app.modules.notifications.template_renderer import (
 __all__ = [
     "SUPPORTED_TEMPLATE_METADATA",
     "BrandedEmailProviderName",
-    "BrevoEmailProvider",
     "EmailDeliveryStatusResult",
     "EmailPayload",
     "EmailProvider",
@@ -38,8 +34,6 @@ __all__ = [
     "MediConnectEmailService",
     "NullEmailProvider",
     "RenderedTemplateEmail",
-    "ResendEmailProvider",
-    "SendGridEmailProvider",
     "SmtpEmailProvider",
     "build_sample_template_context",
     "create_email_provider",

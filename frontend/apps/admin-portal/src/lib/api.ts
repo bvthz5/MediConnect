@@ -1,4 +1,5 @@
 import { createApiClient } from "@mediconnect/api-client";
+import { getHospitalAdminSessionToken } from "../auth/hospitalAdminSession";
 import { acquireAdminApiAccessToken } from "../auth/msalConfig";
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
@@ -16,8 +17,9 @@ export function registerAdminHospitalIdProvider(provider: (() => number | null) 
 
 export const adminApiClient = createApiClient({
   baseUrl: apiBaseUrl,
-  getAccessToken: () => acquireAdminApiAccessToken(),
-  refreshAccessToken: () => acquireAdminApiAccessToken({ forceRefresh: true }),
+  getAccessToken: async () => getHospitalAdminSessionToken() ?? (await acquireAdminApiAccessToken()),
+  refreshAccessToken: async () =>
+    getHospitalAdminSessionToken() ?? (await acquireAdminApiAccessToken({ forceRefresh: true })),
   getHospitalId: () => hospitalIdProvider?.() ?? null,
   onUnauthorized: () => {
     unauthorizedHandler?.();

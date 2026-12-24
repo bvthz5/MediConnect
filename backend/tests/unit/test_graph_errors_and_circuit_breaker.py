@@ -42,7 +42,6 @@ from app.integrations.email.graph_errors import (
 from app.modules.hospital.models import GraphCircuitBreakerState
 from app.modules.notifications.email_provider import (
     EmailPayload,
-    ResendEmailProvider,
     SmtpEmailProvider,
 )
 
@@ -57,7 +56,6 @@ def _settings(**overrides: object) -> Settings:
         ),
         "graph_tenant_id": "0fce2308-ea37-48d6-9489-e2f6db9686ca",
         "email_from_address": "noreply@mediconnect.example",
-        "email_api_key": "re_test_key_123",
         "smtp_host": "smtp.example.com",
     }
     base.update(overrides)
@@ -268,8 +266,6 @@ def test_external_email_dispatch_blocked_in_test_mode() -> None:
         subject="Test",
         plain_body="Body",
     )
-    with pytest.raises(ExternalDispatchBlockedError):
-        ResendEmailProvider(cfg).send_email(payload)
     with pytest.raises(ExternalDispatchBlockedError):
         SmtpEmailProvider(cfg).send_email(payload)
 

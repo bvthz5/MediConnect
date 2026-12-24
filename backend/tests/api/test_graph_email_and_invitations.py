@@ -369,6 +369,7 @@ def test_gmail_official_duplicate_failure_resend_cooldown_and_audit_visibility(
             "full_name": "Spoofed OID Admin",
             "email": "spoof@gmail.com",
             "external_subject_id": "11111111-2222-3333-4444-555555555555",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert spoof_oid.status_code == 422
@@ -382,6 +383,7 @@ def test_gmail_official_duplicate_failure_resend_cooldown_and_audit_visibility(
             "hospital_id": 1,
             "full_name": "Personal Email Admin",
             "email": "dr.personal@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert r1.status_code == 201
@@ -419,6 +421,7 @@ def test_gmail_official_duplicate_failure_resend_cooldown_and_audit_visibility(
             "hospital_id": 1,
             "full_name": "Official Guest Admin",
             "email": "admin@hospital-network.org",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert r2.status_code == 201
@@ -434,6 +437,7 @@ def test_gmail_official_duplicate_failure_resend_cooldown_and_audit_visibility(
             "hospital_id": 1,
             "full_name": "Personal Email Admin",
             "email": "dr.personal@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert dup.status_code == 409
@@ -446,6 +450,7 @@ def test_gmail_official_duplicate_failure_resend_cooldown_and_audit_visibility(
             "hospital_id": 1,
             "full_name": "Bad Email",
             "email": "not-an-email",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert bad_email.status_code == 422
@@ -489,6 +494,7 @@ def test_gmail_official_duplicate_failure_resend_cooldown_and_audit_visibility(
             "hospital_id": 1,
             "full_name": "Failed Delivery Admin",
             "email": "failed.invite@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert fail_inv.status_code == 201
@@ -526,6 +532,7 @@ def test_oid_matching_mfa_email_only_rejection_manual_link_block_and_role_govern
             "hospital_id": 1,
             "full_name": "Outlook HospitalAdmin",
             "email": "oid-verified-invitee-111@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv_resp.status_code == 201
@@ -611,6 +618,7 @@ def test_oid_matching_mfa_email_only_rejection_manual_link_block_and_role_govern
             "hospital_id": 1,
             "full_name": "Email Only Test",
             "email": "oid-emailonly-555@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert unbound_inv.status_code == 201
@@ -667,6 +675,7 @@ def test_oid_matching_mfa_email_only_rejection_manual_link_block_and_role_govern
             "hospital_id": 1,
             "full_name": "SuperAdmin",
             "email": "super@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert sa_as_ha.status_code == 422
@@ -694,7 +703,12 @@ def test_oid_matching_mfa_email_only_rejection_manual_link_block_and_role_govern
     rev_inv = client.post(
         "/api/v1/platform/hospital-admins/invitations",
         headers=sa_headers,
-        json={"hospital_id": 1, "full_name": "Revoked Admin", "email": "revoked@gmail.com"},
+        json={
+            "hospital_id": 1,
+            "full_name": "Revoked Admin",
+            "email": "revoked@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
+        },
     )
     rev_m_id = rev_inv.json()["membership"]["membership_id"]
     assert (
@@ -724,7 +738,12 @@ def test_oid_matching_mfa_email_only_rejection_manual_link_block_and_role_govern
     exp_inv = client.post(
         "/api/v1/platform/hospital-admins/invitations",
         headers=sa_headers,
-        json={"hospital_id": 1, "full_name": "Expired Admin", "email": "expired@gmail.com"},
+        json={
+            "hospital_id": 1,
+            "full_name": "Expired Admin",
+            "email": "expired@gmail.com",
+            "auth_method": "microsoft_graph_b2b",
+        },
     )
     exp_m_id = exp_inv.json()["membership"]["membership_id"]
     with session_factory() as db:
@@ -840,7 +859,6 @@ def test_professional_email_templates_xss_safety_and_branded_html_dispatch() -> 
         environment="local",
         auth_mode="entra",
         email_provider="microsoft_graph",
-        email_branded_html_invitations=True,
         email_from_address="donotreply@mediconnect.example",
         acs_email_endpoint="https://acs-mediconnect.communication.azure.com",
         graph_tenant_id="11111111-1111-1111-1111-111111111111",
@@ -935,15 +953,11 @@ def test_professional_email_templates_xss_safety_and_branded_html_dispatch() -> 
         auth_mode="entra",
         email_provider="microsoft_graph",
         email_from_address="mediconnect.admin@obnimmygmail.onmicrosoft.com",
-        email_branded_html_invitations=True,
-        email_html_transport="graph_mail",
         graph_tenant_id="11111111-1111-1111-1111-111111111111",
         graph_client_id="22222222-2222-2222-2222-222222222222",
         graph_auth_mode="client_secret",
         graph_client_secret="test-secret-not-real",
     )
-    assert graph_mail_cfg.resolved_branded_html_transport == "graph_mail"
-    assert graph_mail_cfg.use_branded_html_invitations is True
 
     token_invite_only = jwt.encode(
         {"aud": "https://graph.microsoft.com", "roles": ["User.Invite.All"]},
@@ -997,10 +1011,16 @@ def test_professional_email_templates_xss_safety_and_branded_html_dispatch() -> 
             return httpx.Response(202, headers={"request-id": "graph-mail-req-1"})
         return httpx.Response(404)
 
+    graph_mail_client = httpx.Client(transport=httpx.MockTransport(_e2e_graph_handler))
     graph_mail_inv_provider = MicrosoftGraphInvitationProvider(
         graph_mail_cfg,
-        http_client=httpx.Client(transport=httpx.MockTransport(_e2e_graph_handler)),
+        http_client=graph_mail_client,
         token_provider=lambda: token_invite_and_mail,
+        transactional_email_provider=MicrosoftGraphMailProvider(
+            graph_mail_cfg,
+            http_client=graph_mail_client,
+            token_provider=lambda: token_invite_and_mail,
+        ),
     )
     gm_res = graph_mail_inv_provider.send_invitation(
         GraphInvitationRequest(
@@ -1260,40 +1280,6 @@ def test_redirect_url_environment_validation_and_missing_branded_provider() -> N
     )
     assert local_cfg.mediconnect_invitation_redirect_url.startswith("https://")
 
-    # 4. Branded HTML enabled without ACS or Graph Mail fails closed (no silent fallback)
-    missing_provider_cfg = Settings(
-        _env_file=None,  # type: ignore[call-arg]
-        environment="local",
-        auth_mode="entra",
-        email_provider="microsoft_graph",
-        email_branded_html_invitations=True,
-        email_from_address="",
-        acs_email_endpoint="",
-        graph_tenant_id="11111111-1111-1111-1111-111111111111",
-        graph_auth_mode="managed_identity",
-        mediconnect_invitation_redirect_url="https://admin.mediconnect.example/onboarding/invitation",
-    )
-    def _forbid_missing_provider_http(request: httpx.Request) -> httpx.Response:
-        raise AssertionError(f"Unexpected HTTP call: {request.url}")
-
-    provider = MicrosoftGraphInvitationProvider(
-        missing_provider_cfg,
-        http_client=httpx.Client(transport=httpx.MockTransport(_forbid_missing_provider_http)),
-        token_provider=lambda: "mock-token",
-    )
-    res = provider.send_invitation(
-        GraphInvitationRequest(
-            invited_email="admin@hospital.org",
-            display_name="Hospital Admin",
-            hospital_name="Apollo Medical Centre",
-            hospital_code="MC_APOLLO",
-            redirect_url="https://admin.mediconnect.example/onboarding/invitation",
-        )
-    )
-    assert res.outcome == "not_configured"
-    assert res.error_code == "branded_email_provider_not_configured"
-    assert "ACS_EMAIL_ENDPOINT" in (res.error_detail or "")
-
 
 def test_native_graph_b2b_invitation_works_without_exchange_online_or_mail_send() -> None:
     """Native Graph B2B works with User.Invite.All only, no Mail.Send, no Exchange mailbox."""
@@ -1302,8 +1288,6 @@ def test_native_graph_b2b_invitation_works_without_exchange_online_or_mail_send(
         environment="local",
         auth_mode="entra",
         email_provider="microsoft_graph",
-        email_branded_html_invitations=False,
-        email_html_transport="auto",
         email_from_address="",
         acs_email_endpoint="",
         graph_tenant_id="11111111-1111-1111-1111-111111111111",
@@ -1313,8 +1297,6 @@ def test_native_graph_b2b_invitation_works_without_exchange_online_or_mail_send(
         mediconnect_invitation_redirect_url="https://myapplications.microsoft.com",
     )
     assert native_cfg.is_graph_invitation_configured is True
-    assert native_cfg.use_branded_html_invitations is False
-    assert native_cfg.resolved_branded_html_transport is None
 
     # Token has ONLY User.Invite.All — Mail.Send is intentionally absent
     invite_only_token = jwt.encode(
@@ -1385,6 +1367,7 @@ def test_bound_invitation_me_guidance_resend_preservation_and_redemption(
             "hospital_id": 1,
             "full_name": "Bound Invitee",
             "email": "oid-bound-invitee-777@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv_resp.status_code == 201
@@ -1679,6 +1662,7 @@ def test_invitation_duplicate_prevention_403_resubmission_and_staff_safeguards(
             "hospital_id": 1,
             "full_name": "Blocked Admin",
             "email": "oid-unblocked-001@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert invite_resp.status_code == 201
@@ -1698,6 +1682,7 @@ def test_invitation_duplicate_prevention_403_resubmission_and_staff_safeguards(
             "hospital_id": 1,
             "full_name": "Blocked Admin",
             "email": "oid-unblocked-001@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert dup_resp.status_code == 409
@@ -2022,6 +2007,7 @@ def test_multi_worker_db_backed_invitation_concurrency_and_lease_recovery(
                         hospital_id=1,
                         full_name="Concurrent Admin",
                         email="concurrent.admin@hospital.org",
+                        auth_method="microsoft_graph_b2b",
                     ),
                     correlation_id="corr-mw-1",
                 )
@@ -2492,6 +2478,7 @@ def test_cross_workflow_identity_and_membership_concurrency(
                     hospital_id=1,
                     full_name="Maya Rao",
                     email="maya.rao@hospital.org",
+                    auth_method="microsoft_graph_b2b",
                 ),
                 correlation_id="cw-adm-1",
             )
@@ -2608,6 +2595,7 @@ def test_cross_workflow_identity_and_membership_concurrency(
                     hospital_id=hid,
                     full_name="Multi Hosp Admin",
                     email="multi.hosp@hospital.org",
+                    auth_method="microsoft_graph_b2b",
                 ),
                 correlation_id=f"cw-mh-{hid}",
             )
@@ -2653,6 +2641,7 @@ def test_cross_workflow_identity_and_membership_concurrency(
                     hospital_id=hid,
                     full_name="Linked Admin",
                     email="linked.admin@hospital.org",
+                    auth_method="microsoft_graph_b2b",
                 ),
                 correlation_id=f"cw-linked-{hid}",
             )

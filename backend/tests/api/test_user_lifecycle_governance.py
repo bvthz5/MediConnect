@@ -343,6 +343,7 @@ def test_enterprise_user_lifecycle_deprovisioning_restoration_and_separation(
             "hospital_id": 1,
             "full_name": "Pending Admin",
             "email": "pending.user@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv1.status_code == 201
@@ -387,6 +388,7 @@ def test_enterprise_user_lifecycle_deprovisioning_restoration_and_separation(
             "hospital_id": 1,
             "full_name": "Binil Admin",
             "email": "oid-admin-100@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv_active.status_code == 201
@@ -426,6 +428,7 @@ def test_enterprise_user_lifecycle_deprovisioning_restoration_and_separation(
             "hospital_id": 2,
             "full_name": "Binil Admin",
             "email": "oid-admin-100@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv_h2.status_code == 201
@@ -494,6 +497,7 @@ def test_enterprise_user_lifecycle_deprovisioning_restoration_and_separation(
             "hospital_id": 2,
             "full_name": "Binil Admin",
             "email": "oid-admin-100@mediconnect.local",
+            "auth_method": "microsoft_graph_b2b",
         },
     )
     assert inv_while_susp.status_code == 422

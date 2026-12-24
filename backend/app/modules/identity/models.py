@@ -75,6 +75,8 @@ class UserAccount(Base):
         server_default=text("SYSUTCDATETIME()"),
     )
 
+
+
     # Relationships (zero cascade deletes)
     user_roles: Mapped[list["UserRole"]] = relationship(
         "UserRole", back_populates="user_account", passive_deletes=True
@@ -101,6 +103,11 @@ class UserAccount(Base):
         "UserLocalCredential",
         back_populates="user_account",
         uselist=False,
+        passive_deletes=True,
+    )
+    oauth_identities: Mapped[list["UserOAuthIdentity"]] = relationship(
+        "UserOAuthIdentity",
+        back_populates="user_account",
         passive_deletes=True,
     )
 
@@ -226,6 +233,8 @@ class UserLocalCredential(Base):
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
     )
+
+
     updated_at: Mapped[datetime] = mapped_column(
         "UpdatedAt",
         DATETIME2(precision=3),
@@ -245,7 +254,8 @@ class AuthActionToken(Base):
     __table_args__ = (
         UniqueConstraint("TokenHash", name="UQ_AuthActionToken_TokenHash"),
         CheckConstraint(
-            "TokenType IN (N'DoctorActivation', N'PasswordReset', N'LocalAuthEnrollment')",
+            "TokenType IN (N'DoctorActivation', N'HospitalAdminActivation', "
+            "N'PasswordReset', N'LocalAuthEnrollment')",
             name="CK_AuthActionToken_TokenType",
         ),
         CheckConstraint(
@@ -320,4 +330,57 @@ class AuthActionToken(Base):
         DATETIME2(precision=3),
         nullable=False,
         server_default=text("SYSUTCDATETIME()"),
+    )
+
+
+class UserOAuthIdentity(Base):
+    """Immutable external OAuth identity (e.g. Google `sub`) linked to a UserAccount."""
+
+    __tablename__ = "UserOAuthIdentity"
+    __table_args__ = (
+        UniqueConstraint(
+            "Provider",
+            "ProviderSubject",
+            name="UQ_UserOAuthIdentity_Provider_Subject",
+        ),
+        UniqueConstraint(
+            "UserID",
+            "Provider",
+            name="UQ_UserOAuthIdentity_UserID_Provider",
+        ),
+        CheckConstraint(
+            "Provider IN (N'Google')",
+            name="CK_UserOAuthIdentity_Provider",
+        ),
+    )
+
+    oauth_identity_id: Mapped[int] = mapped_column(
+        "OAuthIdentityID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        "UserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    provider: Mapped[str] = mapped_column("Provider", NVARCHAR(30), nullable=False)
+    provider_subject: Mapped[str] = mapped_column(
+        "ProviderSubject", NVARCHAR(255), nullable=False
+    )
+    verified_email: Mapped[str] = mapped_column("VerifiedEmail", NVARCHAR(254), nullable=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        "EmailVerifiedAt", DATETIME2(precision=3), nullable=True
+    )
+    linked_at: Mapped[datetime] = mapped_column(
+        "LinkedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(
+        "LastLoginAt", DATETIME2(precision=3), nullable=True
+    )
+
+    user_account: Mapped["UserAccount"] = relationship(
+        "UserAccount", back_populates="oauth_identities", passive_deletes=True
     )
