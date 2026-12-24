@@ -23,8 +23,10 @@ from app.core.exceptions import (
     AuthorizationError,
     ConflictError,
     DomainValidationError,
+    MediConnectError,
     NotFoundError,
 )
+from app.core.logging import get_logger
 from app.core.password_hashing import generate_secure_token, hash_action_token
 from app.core.token_revocation import get_token_revocation_store
 from app.database.bootstrap import (
@@ -782,6 +784,62 @@ def _correlation_uuid(value: str | None) -> uuid.UUID | None:
         return uuid.UUID(value)
     except ValueError:
         return None
+
+
+_logger = get_logger(__name__)
+
+
+def _classify_integrity_error(exc: IntegrityError) -> MediConnectError:
+    """Map SQL IntegrityError into an accurate ConflictError or 500 constraint error.
+
+    Never converts CHECK/FK/NOT NULL violations (e.g. SQL Server 547/515) into a
+    misleading HTTP 409 Conflict.
+    """
+    raw = str(getattr(exc, "orig", exc))
+    lower = raw.lower()
+    is_unique = (
+        "2601" in raw
+        or "2627" in raw
+        or "unique constraint" in lower
+        or "duplicate key" in lower
+        or "unique index" in lower
+    )
+    if not is_unique:
+        _logger.error(
+            "platform_database_constraint_violation",
+            exc_type=type(exc).__name__,
+            is_check_or_fk=("547" in raw or "check constraint" in lower or "foreign key" in lower),
+        )
+        return MediConnectError(
+            "Unable to save the record due to a database validation constraint.",
+            error_code="database_constraint_error",
+            status_code=500,
+        )
+
+    if "ux_hospitaladmininvitation_activepermembership" in lower:
+        return ConflictError(
+            "An active HospitalAdmin invitation already exists for this membership.",
+            error_code="HOSPITAL_ADMIN_INVITATION_ALREADY_PENDING",
+        )
+    if "ux_useraccount_identityprovider_email" in lower:
+        return ConflictError(
+            "An account with this email address already exists for this identity provider.",
+            error_code="HOSPITAL_ADMIN_EMAIL_ALREADY_REGISTERED",
+        )
+    if "uq_hospitalmembership_hospitalid_userid_roleid" in lower:
+        return ConflictError(
+            "A hospital membership already exists for this user and role.",
+            error_code="HOSPITAL_ADMIN_MEMBERSHIP_ALREADY_EXISTS",
+        )
+    if "uq_authactiontoken_tokenhash" in lower:
+        return ConflictError(
+            "An activation token collision occurred. Please retry the request.",
+            error_code="HOSPITAL_ADMIN_CONCURRENT_REQUEST",
+        )
+    return ConflictError(
+        "A conflicting platform record already exists.",
+        error_code="conflict",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2052,7 +2110,7 @@ class PlatformRepository:
             self.session.commit()
         except IntegrityError as exc:
             self.session.rollback()
-            raise ConflictError("A conflicting platform record already exists.") from exc
+            raise _classify_integrity_error(exc) from exc
         except Exception:
             self.session.rollback()
             raise
@@ -3828,7 +3886,8 @@ class PlatformService:
             if user.account_status == AccountStatus.DEPROVISIONED.value:
                 raise DomainValidationError(
                     "This user account is deprovisioned. Use Restore Account to reactivate the "
-                    "existing identity and explicitly select eligible hospital memberships."
+                    "existing identity and explicitly select eligible hospital memberships.",
+                    error_code="HOSPITAL_ADMIN_ACCOUNT_DEPROVISIONED",
                 )
             if user.account_status in (
                 AccountStatus.SUSPENDED.value,
@@ -3836,7 +3895,8 @@ class PlatformService:
             ):
                 raise DomainValidationError(
                     "This user account is suspended. Complete Reactivate Account before "
-                    "granting or restoring hospital access."
+                    "granting or restoring hospital access.",
+                    error_code="HOSPITAL_ADMIN_ACCOUNT_SUSPENDED",
                 )
             linked = not user.external_subject_id.startswith(PENDING_INVITE_PREFIX)
 
@@ -3869,12 +3929,14 @@ class PlatformService:
                 if existing_membership.is_active:
                     raise ConflictError(
                         "An active HospitalAdmin membership already exists for this user "
-                        "and hospital."
+                        "and hospital.",
+                        error_code="HOSPITAL_ADMIN_ALREADY_ACTIVE",
                     )
                 raise ConflictError(
                     "An inactive HospitalAdmin membership already exists for this verified "
                     "Microsoft Entra identity at this hospital. Use Activate / Restore Membership "
-                    "instead of creating a duplicate invitation."
+                    "instead of creating a duplicate invitation.",
+                    error_code="HOSPITAL_ADMIN_MEMBERSHIP_INACTIVE",
                 )
             latest_existing_inv = select_current_hospital_admin_invitation(
                 self.repository.session,
@@ -3885,10 +3947,17 @@ class PlatformService:
                 # Case D2: Preserve revoked/expired invitation history & append a new invitation
                 membership = existing_membership
                 reusing_membership = True
+            elif latest_rec_status == "Failed":
+                raise ConflictError(
+                    "A previous HospitalAdmin invitation for this user and hospital failed "
+                    "delivery. Use Resend Invitation instead.",
+                    error_code="HOSPITAL_ADMIN_INVITATION_DELIVERY_FAILED",
+                )
             else:
                 raise ConflictError(
                     "A HospitalAdmin membership or pending invitation already exists for this "
-                    "user and hospital. Use Resend Invitation instead."
+                    "user and hospital. Use Resend Invitation instead.",
+                    error_code="HOSPITAL_ADMIN_INVITATION_ALREADY_PENDING",
                 )
 
         membership_active = bool(linked and user.account_status == AccountStatus.ACTIVE.value)

@@ -395,6 +395,10 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("DB_AUTO_SEED", "DATABASE_AUTO_SEED"),
     )
+    db_reset_allowed: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("DB_RESET_ALLOWED"),
+    )
     db_init_max_retries: int = Field(default=3, ge=1, le=10)
     db_init_retry_delay_seconds: float = Field(default=1.0, ge=0.0, le=30.0)
 
@@ -532,6 +536,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "DB_AUTO_CREATE is not supported in cloud-only Azure SQL architecture. "
                 "Provision Azure SQL Database via Azure CLI or Bicep."
+            )
+        if self.db_reset_allowed and self.environment in ("staging", "production"):
+            raise ValueError(
+                "DB_RESET_ALLOWED=true is strictly prohibited in staging and production."
             )
 
         if not self.db_encrypt:
