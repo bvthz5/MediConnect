@@ -8,6 +8,11 @@ import { DoctorOverviewPage } from "./DoctorOverviewPage";
 
 const authMock = vi.hoisted(() => ({
   status: "authorized" as const,
+  principal: null as {
+    mfa_verified: boolean;
+    mfa_required?: boolean;
+    auth_method?: string;
+  } | null,
   displayName: "Dr. Ananya Rao",
   errorMessage: null as string | null,
   isSigningIn: false,
@@ -82,6 +87,11 @@ function renderDashboard(initialEntry = "/") {
 describe("DoctorLayout & DoctorOverviewPage", () => {
   beforeEach(() => {
     authMock.displayName = "Dr. Ananya Rao";
+    authMock.principal = {
+      mfa_verified: true,
+      mfa_required: true,
+      auth_method: "local_password",
+    };
     authMock.errorMessage = null;
     authMock.signOut.mockClear();
     apiMocks.getApiHealth.mockResolvedValue({
@@ -96,15 +106,16 @@ describe("DoctorLayout & DoctorOverviewPage", () => {
     apiMocks.getCurrentPrincipal.mockResolvedValue({
       user_id: 11,
       subject_id: "doc-sub-11",
-      identity_provider: "MediConnect",
+      identity_provider: "EntraID",
       auth_method: "local_password",
       mfa_verified: true,
+      mfa_required: true,
       roles: ["Doctor"],
       hospital_memberships: [{ hospital_id: 1, hospital_name: "Green Valley Hospital" }],
     });
   });
 
-  it("renders sidebar routes, active aria-current, HospitalSelector, and verified MFA/hospital state", async () => {
+  it("renders sidebar routes, active aria-current, Email & Password label, and verified MFA state", async () => {
     renderDashboard("/");
 
     expect(screen.getByRole("navigation", { name: "Doctor Portal Navigation" })).toBeInTheDocument();
@@ -115,24 +126,32 @@ describe("DoctorLayout & DoctorOverviewPage", () => {
 
     expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Welcome, Dr. Ananya Rao" })).toBeInTheDocument();
+    expect(screen.getByText("Doctor · MFA Verified")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText("MFA Verified")).toBeInTheDocument();
     });
-    expect(screen.getByText("Verified for this session")).toBeInTheDocument();
+    expect(screen.getAllByText("Email & Password").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Verified").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("1 Hospital")).toBeInTheDocument();
     expect(screen.getAllByText("Connected").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/4 modules/)).toBeInTheDocument();
   });
 
-  it("handles missing display name gracefully and renders unverified MFA state accurately", async () => {
+  it("handles missing display name gracefully, shows Google label, and renders MFA Not Required accurately", async () => {
     authMock.displayName = "";
+    authMock.principal = {
+      mfa_verified: false,
+      mfa_required: false,
+      auth_method: "google_oauth",
+    };
     apiMocks.getCurrentPrincipal.mockResolvedValueOnce({
       user_id: 11,
       subject_id: "doc-sub-11",
-      identity_provider: "Google",
+      identity_provider: "EntraID",
       auth_method: "google_oauth",
       mfa_verified: false,
+      mfa_required: false,
       roles: ["Doctor"],
       hospital_memberships: [],
     });
@@ -142,8 +161,11 @@ describe("DoctorLayout & DoctorOverviewPage", () => {
     await waitFor(() => {
       expect(screen.getByText("0 Hospitals")).toBeInTheDocument();
     });
-    expect(screen.getByText("MFA Enforced at API")).toBeInTheDocument();
-    expect(screen.getAllByText("Unverified").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Doctor · MFA Not Required")).toBeInTheDocument();
+    expect(screen.queryByText(/MFA Protected/)).not.toBeInTheDocument();
+    expect(screen.getByText("MFA Not Required")).toBeInTheDocument();
+    expect(screen.getAllByText("Google").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Not required").length).toBeGreaterThanOrEqual(1);
   });
 
   it("opens mobile drawer with focus management, closes on Escape, and triggers signOut", () => {

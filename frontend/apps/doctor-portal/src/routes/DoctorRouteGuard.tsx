@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Navigate } from "react-router-dom";
 import { HospitalSelector, StatePanel, useTenantContext } from "@mediconnect/ui";
 import { useDoctorAuth } from "../auth/useDoctorAuth";
+import { getStoredDoctorLocalToken } from "../lib/api";
 import { DoctorLoginLoading } from "../features/auth/DoctorLoginLoading";
 import { DoctorLoginPage } from "../features/auth/DoctorLoginPage";
 
@@ -32,6 +33,10 @@ export function DoctorRouteGuard({
 
   if (status === "password_change_required") {
     return <Navigate to="/auth/change-password" replace />;
+  }
+
+  if (status === "mfa_required" && getStoredDoctorLocalToken()) {
+    return <Navigate to="/auth/mfa" replace />;
   }
 
   if (status !== "authorized") {

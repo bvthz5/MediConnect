@@ -68,6 +68,19 @@ function CardSkeleton() {
   );
 }
 
+function formatAuthMethodLabel(authMethod?: string | null): string {
+  switch (authMethod) {
+    case "local_password":
+      return "Email & Password";
+    case "google_oauth":
+      return "Google";
+    case "entra":
+      return "Microsoft Entra ID";
+    default:
+      return "Authentication method unavailable";
+  }
+}
+
 export function DoctorOverviewPage() {
   const navigate = useNavigate();
   const isMsalAuthenticated = useIsAuthenticated();
@@ -95,12 +108,29 @@ export function DoctorOverviewPage() {
   const resolvedDoctorName =
     displayName || activeAccount?.name || activeAccount?.username || "Doctor";
   const isMfaVerified = principalQuery.isSuccess && principalQuery.data.mfa_verified === true;
-  const resolvedProvider =
-    principalQuery.isSuccess
-      ? principalQuery.data.identity_provider
-      : principalQuery.isError
-        ? "Verification unavailable"
-        : "Checking...";
+  const isMfaRequired =
+    principalQuery.isSuccess && principalQuery.data.mfa_required === true;
+  const mfaBadgeText = principalQuery.isPending
+    ? "Checking MFA..."
+    : principalQuery.isError
+      ? "Status Unavailable"
+      : isMfaVerified
+        ? "MFA Verified"
+        : isMfaRequired
+          ? "Verification Required"
+          : "MFA Not Required";
+  const mfaDetailText = principalQuery.isSuccess
+    ? isMfaVerified
+      ? "Verified"
+      : isMfaRequired
+        ? "Verification required"
+        : "Not required"
+    : "Status unavailable";
+  const resolvedProvider = principalQuery.isSuccess
+    ? formatAuthMethodLabel(principalQuery.data.auth_method)
+    : principalQuery.isError
+      ? "Authentication method unavailable"
+      : "Checking...";
   const membershipCount = principalQuery.isSuccess
     ? (principalQuery.data.hospital_memberships?.length ?? 0)
     : null;
@@ -128,7 +158,9 @@ export function DoctorOverviewPage() {
                 ? "bg-[#EAF7F5] text-[#16866B]"
                 : principalQuery.isError
                   ? "bg-rose-50 text-[#C24C5A]"
-                  : "bg-amber-50 text-[#C4862D]"
+                  : isMfaRequired
+                    ? "bg-amber-50 text-[#C4862D]"
+                    : "bg-slate-100 text-[#475569]"
             }`}
           >
             <span
@@ -137,15 +169,13 @@ export function DoctorOverviewPage() {
                   ? "bg-[#16866B]"
                   : principalQuery.isError
                     ? "bg-[#C24C5A]"
-                    : "bg-[#C4862D]"
+                    : isMfaRequired
+                      ? "bg-[#C4862D]"
+                      : "bg-[#66758A]"
               }`}
               aria-hidden="true"
             />
-            {isMfaVerified
-              ? "MFA Verified"
-              : principalQuery.isError
-                ? "Verification Unavailable"
-                : "MFA Enforced at API"}
+            {mfaBadgeText}
           </span>
         </div>
       </section>
@@ -182,10 +212,14 @@ export function DoctorOverviewPage() {
                     MFA status:{" "}
                     <span
                       className={`font-medium ${
-                        isMfaVerified ? "text-[#16866B]" : "text-[#C4862D]"
+                        isMfaVerified
+                          ? "text-[#16866B]"
+                          : isMfaRequired
+                            ? "text-[#C4862D]"
+                            : "text-[#475569]"
                       }`}
                     >
-                      {isMfaVerified ? "Verified for this session" : "Unverified"}
+                      {mfaDetailText}
                     </span>
                   </p>
                 </>
@@ -377,19 +411,23 @@ export function DoctorOverviewPage() {
             {isSessionActive && principalQuery.isSuccess && (
               <dl className="grid gap-3 text-xs sm:grid-cols-2">
                 <div className="rounded-xl bg-[#F5F7F9] p-3">
-                  <dt className="text-[#66758A]">Verified via</dt>
+                  <dt className="text-[#66758A]">Authentication Method</dt>
                   <dd className="mt-1 font-semibold text-[#172338]">
-                    {principalQuery.data.identity_provider}
+                    {formatAuthMethodLabel(principalQuery.data.auth_method)}
                   </dd>
                 </div>
                 <div className="rounded-xl bg-[#F5F7F9] p-3">
                   <dt className="text-[#66758A]">MFA Assurance</dt>
                   <dd
                     className={`mt-1 font-semibold ${
-                      principalQuery.data.mfa_verified ? "text-[#16866B]" : "text-[#C4862D]"
+                      principalQuery.data.mfa_verified
+                        ? "text-[#16866B]"
+                        : principalQuery.data.mfa_required
+                          ? "text-[#C4862D]"
+                          : "text-[#475569]"
                     }`}
                   >
-                    {principalQuery.data.mfa_verified ? "Verified" : "Unverified"}
+                    {mfaDetailText}
                   </dd>
                 </div>
                 <div className="rounded-xl bg-[#F5F7F9] p-3">

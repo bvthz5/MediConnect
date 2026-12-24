@@ -37,7 +37,8 @@ export function DoctorLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { instance, accounts } = useMsal();
-  const { status, displayName, errorMessage, isSigningIn, signIn, signOut } = useDoctorAuth();
+  const { status, principal, displayName, errorMessage, isSigningIn, signIn, signOut } =
+    useDoctorAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -81,6 +82,13 @@ export function DoctorLayout() {
 
   const resolvedName =
     displayName || activeAccount?.name || activeAccount?.username || "Doctor";
+  const sidebarMfaLabel = principal
+    ? principal.mfa_verified
+      ? "Doctor · MFA Verified"
+      : principal.mfa_required
+        ? "Doctor · MFA Required"
+        : "Doctor · MFA Not Required"
+    : "Doctor · Session Active";
   const currentNav = NAV_ITEMS.find((item) => item.href === location.pathname) ?? {
     label: "Overview",
     href: "/",
@@ -169,7 +177,7 @@ export function DoctorLayout() {
             </div>
             <div className="min-w-0">
               <p className="truncate text-xs font-semibold text-[#172338]">{resolvedName}</p>
-              <p className="truncate text-[11px] text-[#66758A]">Doctor · MFA Protected</p>
+              <p className="truncate text-[11px] text-[#66758A]">{sidebarMfaLabel}</p>
             </div>
           </div>
         </div>

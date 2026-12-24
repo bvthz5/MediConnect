@@ -6,6 +6,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { DoctorAuthProvider } from "./auth/DoctorAuthContext";
 import { msalInstance } from "./auth/msalConfig";
 import { useDoctorAuth } from "./auth/useDoctorAuth";
+import { getStoredDoctorLocalToken } from "./lib/api";
 import { DoctorActivatePage } from "./features/auth/DoctorActivatePage";
 import { DoctorChangePasswordPage } from "./features/auth/DoctorChangePasswordPage";
 import { DoctorForgotPasswordPage } from "./features/auth/DoctorForgotPasswordPage";
@@ -33,6 +34,9 @@ function DoctorLoginRoute() {
   const { status } = useDoctorAuth();
   if (status === "password_change_required") {
     return <Navigate to="/auth/change-password" replace />;
+  }
+  if (status === "mfa_required" && getStoredDoctorLocalToken()) {
+    return <Navigate to="/auth/mfa" replace />;
   }
   if (status === "authorized") {
     return <Navigate to="/" replace />;

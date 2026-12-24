@@ -70,6 +70,7 @@ class CurrentPrincipalResponse(BaseModel):
     account_status: AccountStatus
     roles: list[RoleName]
     mfa_verified: bool
+    mfa_required: bool = False
     patient_id: int | None = None
     doctor_id: int | None = None
     hospital_memberships: list[HospitalMembershipSummary] = Field(default_factory=list)

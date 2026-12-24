@@ -100,6 +100,7 @@ export interface CurrentPrincipal {
   display_name: string | null;
   account_status?: AccountStatus;
   mfa_verified: boolean;
+  mfa_required?: boolean;
   patient_id?: number | null;
   doctor_id?: number | null;
   hospital_memberships?: HospitalMembershipSummary[];

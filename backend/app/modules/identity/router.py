@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
+from app.core.config import get_settings
 from app.core.dependencies import bearer_scheme, get_correlation_id, get_current_user
 from app.core.security import AuthenticatedUser
 from app.core.token_revocation import get_token_revocation_store
@@ -20,6 +21,7 @@ from app.modules.identity.schemas import (
     PatientRegistrationResponse,
 )
 from app.modules.identity.service import IdentityService
+from app.shared.constants.roles import RoleName
 
 router = APIRouter(prefix="/identity", tags=["Identity & Access"])
 
@@ -42,6 +44,17 @@ async def read_current_principal(
         allow_pending_password_change=True,
         correlation_id=correlation_id,
     )
+    mfa_required = bool(
+        RoleName.SUPER_ADMIN in principal.roles
+        or RoleName.HOSPITAL_ADMIN in principal.roles
+        or (
+            RoleName.DOCTOR in principal.roles
+            and (
+                principal.auth_method not in ("local_password", "google_oauth")
+                or get_settings().doctor_mfa_required
+            )
+        )
+    )
     return CurrentPrincipalResponse(
         user_id=principal.user_id,
         subject_id=principal.subject_id,
@@ -51,6 +64,7 @@ async def read_current_principal(
         account_status=principal.account_status,
         roles=sorted(principal.roles, key=lambda r: r.value),
         mfa_verified=principal.mfa_verified,
+        mfa_required=mfa_required,
         patient_id=principal.patient_id,
         doctor_id=principal.doctor_id,
         hospital_memberships=[

@@ -1,3 +1,4 @@
+import { ApiRequestError } from "@mediconnect/api-client";
 import type { DoctorPasswordLoginResponse } from "@mediconnect/shared-types";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -56,7 +57,23 @@ export function DoctorGoogleCallbackPage() {
           window.history.replaceState({}, document.title, window.location.pathname);
         }
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Google Sign-In verification failed.");
+          if (err instanceof ApiRequestError) {
+            if (err.errorCode === "AUTH_METHOD_NOT_ALLOWED") {
+              setError("Google sign-in was not enabled for this doctor invitation.");
+            } else if (err.errorCode === "GOOGLE_LINK_REQUIRED") {
+              setError(
+                "This Google account is not linked to an active doctor profile. Sign in with your existing method or use an authorized invitation.",
+              );
+            } else if (err.errorCode === "NO_ACTIVE_MEMBERSHIP") {
+              setError("No active hospital membership was found for your doctor account.");
+            } else if (err.statusCode === 0) {
+              setError("Unable to reach the authentication server. Check your connection and try again.");
+            } else {
+              setError(err.message);
+            }
+          } else {
+            setError("Google Sign-In verification failed. Please return to login and try again.");
+          }
         }
       });
 

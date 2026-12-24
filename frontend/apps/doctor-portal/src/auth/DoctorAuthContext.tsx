@@ -155,8 +155,12 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
       setIsPasswordSigningIn(true);
       try {
         const res = await doctorApiClient.doctorLoginWithPassword({ email, password });
+        if (typeof instance.setActiveAccount === "function") {
+          instance.setActiveAccount(null);
+        }
         setStoredDoctorLocalToken(res.access_token);
         setLocalToken(res.access_token);
+        queryClient.removeQueries({ queryKey: ["doctor-identity-me"] });
         await queryClient.invalidateQueries({ queryKey: ["doctor-identity-me"] });
       } catch (err) {
         setStoredDoctorLocalToken(null);
@@ -177,18 +181,22 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
         setIsPasswordSigningIn(false);
       }
     },
-    [queryClient],
+    [instance, queryClient],
   );
 
   const completePasswordChange = useCallback(
     async (newAccessToken: string) => {
+      if (typeof instance.setActiveAccount === "function") {
+        instance.setActiveAccount(null);
+      }
       setStoredDoctorLocalToken(newAccessToken);
       setLocalToken(newAccessToken);
       setAuthActionError(null);
       setAuthOverrideStatus(null);
+      queryClient.removeQueries({ queryKey: ["doctor-identity-me"] });
       await queryClient.invalidateQueries({ queryKey: ["doctor-identity-me"] });
     },
-    [queryClient],
+    [instance, queryClient],
   );
 
   const signOut = useCallback(async () => {
@@ -204,6 +212,9 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
         await doctorApiClient.logoutSession();
       } catch {
         // Ignore network errors during sign-out cleanup
+      }
+      if (typeof instance.setActiveAccount === "function") {
+        instance.setActiveAccount(null);
       }
       setStoredDoctorLocalToken(null);
       setLocalToken(null);
@@ -485,13 +496,19 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (principal.auth_method !== "local_password" && !principal.mfa_verified) {
+    const effectiveMfaRequired =
+      principal.mfa_required ??
+      (principal.auth_method !== "local_password" && principal.auth_method !== "google_oauth");
+    if (effectiveMfaRequired && !principal.mfa_verified) {
+      const isAppAuth =
+        principal.auth_method === "local_password" || principal.auth_method === "google_oauth";
       return makeValue({
         status: "mfa_required",
         principal,
         displayName,
-        errorMessage:
-          "Verified Multi-Factor Authentication (MFA) is mandatory for Doctors. Sign out and re-authenticate with MFA.",
+        errorMessage: isAppAuth
+          ? "Complete two-factor authentication to continue to your clinical workspace."
+          : "Verified Multi-Factor Authentication (MFA) is mandatory for Doctors. Sign out and re-authenticate with MFA.",
         isSigningIn: false,
         signIn,
         signInWithPassword,
