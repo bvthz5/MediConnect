@@ -88,22 +88,45 @@ export function setRememberedAdminEmail(email: string, remember: boolean): void 
 }
 
 async function authFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${apiBaseUrl}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(`${apiBaseUrl}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new Error(
+      "We couldn't reach MediConnect right now. Please check your internet connection and try again in a moment.",
+    );
+  }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const detail =
-      typeof data?.detail === "string"
-        ? data.detail
-        : typeof data?.message === "string"
-          ? data.message
-          : "Authentication request failed.";
-    throw new Error(detail);
+    const serverMessage =
+      typeof data?.message === "string" && data.message.trim()
+        ? data.message.trim()
+        : typeof data?.detail === "string" && data.detail.trim()
+          ? data.detail.trim()
+          : null;
+    if (serverMessage) {
+      throw new Error(serverMessage);
+    }
+    if (resp.status === 429) {
+      throw new Error("Too many attempts right now. Please wait a minute and try again.");
+    }
+    if (resp.status === 503 || resp.status === 502 || resp.status === 504) {
+      throw new Error(
+        "MediConnect is temporarily unavailable. Please wait a moment and try again.",
+      );
+    }
+    if (resp.status >= 500) {
+      throw new Error(
+        "Something went wrong on our side. Please try again in a moment or contact support.",
+      );
+    }
+    throw new Error("We couldn't complete your request. Please check your details and try again.");
   }
   return data as T;
 }

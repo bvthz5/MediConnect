@@ -528,7 +528,117 @@
   animation: mc-toast-in 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* 3D Book-Page Flip — Admin Login (SuperAdmin <-> HospitalAdmin) */
+.mc-book-stage {
+  perspective: 1800px;
+  perspective-origin: 50% 42%;
+  width: 100%;
+  max-width: 448px;
+}
+
+.mc-book-card {
+  position: relative;
+  display: grid;
+  transform-style: preserve-3d;
+  transition: transform 0.78s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.mc-book-card[data-flipped="true"] {
+  transform: rotateY(-180deg);
+}
+
+.mc-book-face {
+  grid-area: 1 / 1;
+  position: relative;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform-style: preserve-3d;
+  border-radius: 22px;
+  transition:
+    box-shadow 0.78s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.25s ease;
+}
+
+.mc-book-face-front {
+  transform: rotateY(0deg);
+  z-index: 2;
+}
+
+.mc-book-face-back {
+  transform: rotateY(180deg);
+  z-index: 1;
+}
+
+.mc-book-card[data-flipped="true"] .mc-book-face-front {
+  z-index: 1;
+}
+
+.mc-book-card[data-flipped="true"] .mc-book-face-back {
+  z-index: 2;
+}
+
+.mc-book-spine {
+  position: absolute;
+  top: 22px;
+  bottom: 22px;
+  width: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    rgba(15, 76, 92, 0.28) 20%,
+    rgba(45, 212, 191, 0.45) 50%,
+    rgba(15, 76, 92, 0.28) 80%,
+    transparent
+  );
+  pointer-events: none;
+}
+
+.mc-book-spine-left {
+  left: 0;
+}
+
+.mc-book-spine-right {
+  right: 0;
+}
+
+.mc-book-toggle-arrow-right {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mc-book-toggle:hover .mc-book-toggle-arrow-right {
+  transform: translate3d(3px, 0, 0);
+}
+
+.mc-book-toggle-arrow-left {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mc-book-toggle:hover .mc-book-toggle-arrow-left {
+  transform: translate3d(-3px, 0, 0);
+}
+
+.mc-book-page-dot {
+  transition:
+    width 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.35s ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .mc-book-card {
+    transition: none !important;
+  }
+  .mc-book-card[data-flipped="true"] {
+    transform: none !important;
+  }
+  .mc-book-face-back {
+    transform: none !important;
+  }
+  .mc-book-card[data-flipped="false"] .mc-book-face-back,
+  .mc-book-card[data-flipped="true"] .mc-book-face-front {
+    display: none;
+  }
   .mc-enter-up,
   .mc-bar-grow-x,
   .mc-bar-grow-y,

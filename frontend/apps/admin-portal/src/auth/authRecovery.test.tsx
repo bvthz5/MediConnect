@@ -126,7 +126,7 @@ describe("Enterprise Authentication Recovery & Session Lifecycle", () => {
     expect(parsed?.code).toBe("AADSTS50011");
 
     const { unmount } = renderLogin();
-    expect(screen.getByText("Sign-in Redirect URI Mismatch")).toBeInTheDocument();
+    expect(screen.getByText("Sign-In Configuration Issue")).toBeInTheDocument();
     // URL error params stripped immediately after display so reload starts clean
     expect(window.location.search).toBe("");
     unmount();
@@ -209,7 +209,7 @@ describe("Enterprise Authentication Recovery & Session Lifecycle", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    expect(screen.getByText("Personal Account Not Yet Redeemed")).toBeInTheDocument();
+    expect(screen.getByText("Invitation Not Accepted Yet")).toBeInTheDocument();
     expect(window.location.search).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Switch Account" }));
     expect(mockMsal.loginRedirect).toHaveBeenCalledWith(
@@ -442,7 +442,7 @@ describe("Enterprise Authentication Recovery & Session Lifecycle", () => {
     );
 
     const { unmount } = renderLogin();
-    expect(await screen.findByText("Backend API Unavailable")).toBeInTheDocument();
+    expect(await screen.findByText("Unable to Connect")).toBeInTheDocument();
     const alertBox = screen.getByRole("alert");
     expect(within(alertBox).queryByText(/mfa/i)).not.toBeInTheDocument();
 
@@ -457,7 +457,7 @@ describe("Enterprise Authentication Recovery & Session Lifecycle", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Retry Verification" }));
     expect(
-      await screen.findByText("Database or Backend Service Unavailable"),
+      await screen.findByText("Service Temporarily Unavailable"),
     ).toBeInTheDocument();
     expect(mockMsal.loginRedirect).not.toHaveBeenCalled();
     unmount();

@@ -502,11 +502,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       if (err instanceof ApiRequestError && err.statusCode === 0) {
         const backendUnreachable: EntraAuthErrorInfo = {
           code: "backend_unavailable",
-          title: "Backend API Unavailable",
+          title: "Unable to Connect",
           explanation:
-            "Unable to reach the MediConnect FastAPI backend. The API server may not be running or the connection was refused.",
+            "We couldn't reach MediConnect right now. Please check your internet connection and try again in a moment.",
           suggestedAction:
-            "Start or verify the FastAPI backend service and Azure SQL connectivity, then click Retry Verification.",
+            "Wait a few seconds and click Retry Verification. If this continues, please contact your IT administrator.",
           isPermanentConfigError: false,
           allowRetry: true,
           allowSwitchAccount: false,
@@ -526,11 +526,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       if (err instanceof ApiRequestError && err.statusCode === 503) {
         const dbUnavailable: EntraAuthErrorInfo = {
           code: "service_unavailable",
-          title: "Database or Backend Service Unavailable",
+          title: "Service Temporarily Unavailable",
           explanation:
-            "The MediConnect API is reachable, but Azure SQL Database or a required service is temporarily unavailable (HTTP 503).",
+            "MediConnect is temporarily unavailable while the system reconnects. Your account is safe.",
           suggestedAction:
-            "Check Azure SQL Database status and firewall rules, wait a moment if Serverless is resuming, then click Retry Verification.",
+            "Please wait a moment and click Retry Verification. If the issue persists, contact support.",
           isPermanentConfigError: false,
           allowRetry: true,
           allowSwitchAccount: false,
@@ -550,11 +550,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       if (err instanceof ApiRequestError && err.statusCode === 401) {
         const invalidToken: EntraAuthErrorInfo = {
           code: "invalid_access_token",
-          title: "Invalid or Expired Access Token",
+          title: "Your Session Has Expired",
           explanation:
-            "The backend rejected your Microsoft Entra access token (HTTP 401). Please sign in again.",
+            "For your security, your sign-in session has expired. Please sign in again to continue.",
           suggestedAction:
-            "Click Continue with Microsoft or Switch Microsoft Account to obtain a fresh access token.",
+            "Click Continue with Microsoft or Switch Microsoft Account to start a fresh session.",
           isPermanentConfigError: false,
           allowRetry: true,
           allowSwitchAccount: true,

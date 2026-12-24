@@ -42,11 +42,11 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
   if (upper.includes("AADSTS50011")) {
     return {
       code: "AADSTS50011",
-      title: "Sign-in Redirect URI Mismatch",
+      title: "Sign-In Configuration Issue",
       explanation:
-        "The portal's redirect address does not match the Single-page application (SPA) redirect URIs registered in Microsoft Entra ID.",
+        "We couldn't complete sign-in because this portal address isn't recognized by your organization's sign-in settings.",
       suggestedAction:
-        "Confirm you are opening the configured portal URL (http://localhost:5175 in local development) and that the exact origin is registered in Entra App Registration → Authentication → SPA.",
+        "Please make sure you opened the official MediConnect portal link, or contact your IT administrator for help.",
       isPermanentConfigError: true,
       allowRetry: false,
       allowSwitchAccount: false,
@@ -56,11 +56,11 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
   if (upper.includes("AADSTS500200")) {
     return {
       code: "AADSTS500200",
-      title: "Personal Account Not Yet Redeemed",
+      title: "Invitation Not Accepted Yet",
       explanation:
-        "Your personal Microsoft account cannot access the MediConnect organization application until the B2B guest invitation is redeemed.",
+        "Your account hasn't finished accepting its MediConnect invitation yet.",
       suggestedAction:
-        "Open your MediConnect invitation email, click Accept invitation, finish redeeming with Email One-Time Passcode or your Microsoft/Google identity, then sign in with Switch Account.",
+        "Open your MediConnect invitation email, select Accept invitation, complete the quick verification step, then click Switch Account to sign in.",
       isPermanentConfigError: false,
       allowRetry: true,
       allowSwitchAccount: true,
@@ -70,11 +70,11 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
   if (upper.includes("AADSTS50020")) {
     return {
       code: "AADSTS50020",
-      title: "Account Not Found in Resource Tenant",
+      title: "Account Not Recognized",
       explanation:
-        "The selected Microsoft account does not exist as a member or invited guest in the MediConnect Entra directory.",
+        "This Microsoft account isn't linked to MediConnect yet.",
       suggestedAction:
-        "Switch to your invited or organizational account, or ask a Platform SuperAdmin to verify your invitation in the MediConnect directory.",
+        "Click Switch Account to try your invited email address, or ask your MediConnect administrator to send you an invitation.",
       isPermanentConfigError: false,
       allowRetry: true,
       allowSwitchAccount: true,
@@ -84,11 +84,11 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
   if (upper.includes("AADSTS700016")) {
     return {
       code: "AADSTS700016",
-      title: "Application Not Found in Directory",
+      title: "Sign-In Temporarily Unavailable",
       explanation:
-        "The configured Admin Portal client ID was not found in the target Microsoft Entra tenant.",
+        "We ran into a sign-in setup issue for this portal.",
       suggestedAction:
-        "Verify VITE_ENTRA_ADMIN_CLIENT_ID and VITE_ENTRA_STAFF_TENANT_ID match the MediConnect single-tenant app registration. Contact your platform administrator.",
+        "Please contact your platform or IT administrator so they can verify the portal settings.",
       isPermanentConfigError: true,
       allowRetry: false,
       allowSwitchAccount: false,
@@ -161,11 +161,11 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
   if (lower.includes("consent_required") || lower.includes("interaction_required")) {
     return {
       code: "consent_required",
-      title: "Administrator Consent or MFA Required",
+      title: "Additional Verification Needed",
       explanation:
-        "Microsoft Entra requires additional consent or multi-factor verification before issuing an access token.",
+        "Microsoft needs one more verification or approval step before you can sign in.",
       suggestedAction:
-        "Click Retry Sign-In to complete verification, or contact your Entra tenant administrator to grant app consent.",
+        "Click Try Again to complete verification, or contact your IT administrator if you need access approved.",
       isPermanentConfigError: false,
       allowRetry: true,
       allowSwitchAccount: true,
@@ -184,11 +184,11 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
   ) {
     return {
       code: "network_error",
-      title: "Backend API Unreachable",
+      title: "Unable to Connect",
       explanation:
-        "Unable to reach the MediConnect API backend. Your Microsoft Entra sign-in was not rejected by MFA; the API server is currently unreachable or not running.",
+        "We couldn't reach MediConnect right now. Please check your internet connection and try again in a moment.",
       suggestedAction:
-        "Confirm the FastAPI backend is running and reachable, verify Azure SQL connectivity, then click Retry Verification.",
+        "Wait a few seconds and click Retry Verification. If this continues, contact your IT administrator.",
       isPermanentConfigError: false,
       allowRetry: true,
       allowSwitchAccount: false,
@@ -197,10 +197,10 @@ export function classifyAuthError(rawError: unknown, explicitCode?: string | nul
 
   return {
     code: explicitCode || "auth_error",
-    title: "Authentication Could Not Complete",
+    title: "Sign-In Could Not Be Completed",
     explanation:
-      "Microsoft Entra sign-in was cancelled or could not be completed for this session.",
-    suggestedAction: "Click Retry Sign-In or Switch Account to start a fresh authentication.",
+      "Sign-in was cancelled or could not be completed. Please try again.",
+    suggestedAction: "Click Retry Sign-In or Switch Account to try again.",
     isPermanentConfigError: false,
     allowRetry: true,
     allowSwitchAccount: true,

@@ -273,7 +273,7 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
     window.history.pushState({}, "", "/");
   });
 
-  it("renders Hospital Command Center Admin login page and triggers loginRedirect", () => {
+  it("renders 3D book-flip Admin login page (SuperAdmin front, HospitalAdmin back) and triggers loginRedirect", () => {
     render(<App />);
     expect(screen.getByText("MEDICONNECT / ADMIN PORTAL")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Welcome to MediConnect" })).toBeInTheDocument();
@@ -288,11 +288,21 @@ describe("Hospital Admin Portal — Stage A1 & Stage A2", () => {
       screen.getByRole("img", { name: /MediConnect modern hospital facility/i }),
     ).toBeInTheDocument();
 
-    // HospitalAdmin local password form + Microsoft Entra SSO are both rendered
+    const book = screen.getByTestId("admin-login-book");
+    expect(book).toHaveAttribute("data-flipped", "false");
+
+    // Flip to Hospital Admin face like turning a book page
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Hospital Admin login/i }));
+    expect(book).toHaveAttribute("data-flipped", "true");
+    expect(screen.getByRole("heading", { name: "Hospital Admin Sign In" })).toBeInTheDocument();
     expect(screen.getByLabelText(/Administrator Email/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Password$/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Sign In as HospitalAdmin/i })).toBeInTheDocument();
     expect(screen.getByRole("checkbox")).toBeInTheDocument();
+
+    // Flip back to Super Admin face and trigger Microsoft sign-in
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Super Admin login/i }));
+    expect(book).toHaveAttribute("data-flipped", "false");
 
     fireEvent.click(screen.getByRole("button", { name: /Continue with Microsoft/i }));
     expect(msalAuthState.loginRedirect).toHaveBeenCalledTimes(1);
