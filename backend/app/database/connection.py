@@ -270,7 +270,12 @@ def create_database_engine(
     if effective_auth in ("entra_managed_identity", "entra_default"):
         from uuid import UUID
 
-        from azure.identity import DefaultAzureCredential, ManagedIdentityCredential
+        from azure.identity import (
+            AzureCliCredential,
+            ChainedTokenCredential,
+            DefaultAzureCredential,
+            ManagedIdentityCredential,
+        )
 
         credential: Any
         if effective_auth == "entra_managed_identity":
@@ -284,6 +289,11 @@ def create_database_engine(
             except ValueError as exc:
                 raise ValueError("AZURE_CLIENT_ID must be a valid UUID.") from exc
             credential = ManagedIdentityCredential(client_id=cfg.azure_client_id)
+        elif cfg.environment == "local":
+            credential = ChainedTokenCredential(
+                AzureCliCredential(process_timeout=30),
+                DefaultAzureCredential(),
+            )
         else:
             credential = DefaultAzureCredential()
 

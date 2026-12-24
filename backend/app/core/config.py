@@ -754,7 +754,7 @@ class Settings(BaseSettings):
             target = self.validate_database_configuration(use_migration_credentials=True)
             if target.has_sql_credentials:
                 return "sql_password"
-            if self.environment in ("staging", "production") or bool(self.azure_client_id):
+            if self.environment in ("staging", "production"):
                 return "entra_managed_identity"
             return "entra_default"
 
