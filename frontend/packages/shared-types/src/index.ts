@@ -103,7 +103,7 @@ export interface CurrentPrincipal {
   patient_id?: number | null;
   doctor_id?: number | null;
   hospital_memberships?: HospitalMembershipSummary[];
-  auth_method?: "entra" | "dev_mock" | "local_password";
+  auth_method?: "entra" | "dev_mock" | "local_password" | "google_oauth";
   must_change_password?: boolean;
 }
 

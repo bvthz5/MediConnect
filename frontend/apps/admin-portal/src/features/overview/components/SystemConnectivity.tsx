@@ -14,6 +14,7 @@ export interface BackendHealthView {
 export interface SystemConnectivityProps {
   displayName: string | null;
   identityProvider: string | null;
+  authMethod?: string | null;
   roles: readonly string[];
   mfaVerified: boolean;
   health: BackendHealthView;
@@ -29,7 +30,13 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function providerLabel(provider: string | null): string {
+function providerLabel(provider: string | null, authMethod?: string | null): string {
+  if (authMethod === "local_password") {
+    return "MediConnect Password";
+  }
+  if (authMethod === "google_oauth") {
+    return "Google";
+  }
   if (provider === null || provider === "EntraID") {
     return "Microsoft Entra ID (Workforce)";
   }
@@ -40,6 +47,7 @@ function providerLabel(provider: string | null): string {
 export function SystemConnectivity({
   displayName,
   identityProvider,
+  authMethod,
   roles,
   mfaVerified,
   health,
@@ -60,12 +68,16 @@ export function SystemConnectivity({
         <Row label="Signed in as">
           <span className="block truncate">{displayName ?? "Hospital Admin"}</span>
         </Row>
-        <Row label="Identity provider">{providerLabel(identityProvider)}</Row>
+        <Row label="Identity provider">{providerLabel(identityProvider, authMethod)}</Row>
         <Row label="Verified role">{roles.length > 0 ? roles.join(", ") : "None"}</Row>
         <Row label="Multi-factor auth">
-          <StatusBadge tone={mfaVerified ? "success" : "danger"}>
-            {mfaVerified ? "Verified by server" : "Not verified"}
-          </StatusBadge>
+          {mfaVerified ? (
+            <StatusBadge tone="success">Verified by server</StatusBadge>
+          ) : authMethod === "local_password" || authMethod === "google_oauth" ? (
+            <StatusBadge tone="neutral">Session verified</StatusBadge>
+          ) : (
+            <StatusBadge tone="danger">Not verified</StatusBadge>
+          )}
         </Row>
         <Row label="Backend API">
           {health.state === "loading" && <span className="text-[#64748B]">Checking MediConnect API…</span>}

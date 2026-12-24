@@ -263,7 +263,7 @@ class HospitalContextService:
             )
 
         if (
-            principal.auth_method != "local_password"
+            principal.auth_method not in ("local_password", "google_oauth")
             and resolved_role in {RoleName.HOSPITAL_ADMIN, RoleName.DOCTOR}
             and principal.mfa_verified is not True
         ):

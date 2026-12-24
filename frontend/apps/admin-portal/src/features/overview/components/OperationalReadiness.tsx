@@ -5,6 +5,7 @@ import { DashboardCard } from "./DashboardCard";
 export interface OperationalReadinessProps {
   /** Server-verified MFA from the identity endpoint. */
   mfaVerified: boolean;
+  authMethod?: string | null;
   /** `operational_overview.waiting_list_entries`, or null while data is unavailable. */
   waitingListEntries: number | null;
   delayMs?: number;
@@ -20,19 +21,39 @@ interface ReadinessRow {
 
 export function OperationalReadiness({
   mfaVerified,
+  authMethod,
   waitingListEntries,
   delayMs,
 }: OperationalReadinessProps) {
+  const authReadinessRow: ReadinessRow =
+    authMethod === "local_password"
+      ? {
+          title: "MediConnect Password Session",
+          detail: "Authenticated with Argon2id local credentials and hospital-scoped JWT.",
+          icon: "shieldCheck",
+          badge: "Active",
+          tone: "success",
+        }
+      : authMethod === "google_oauth"
+        ? {
+            title: "Google OAuth Identity Verified",
+            detail: "Authenticated with verified Google OAuth 2.0 subject binding and hospital-scoped JWT.",
+            icon: "shieldCheck",
+            badge: "Active",
+            tone: "success",
+          }
+        : {
+            title: "Entra ID Workforce MFA Verified",
+            detail: mfaVerified
+              ? "Administrator session authenticated with server-side amr=mfa assurance."
+              : "Server-side MFA assurance has not been confirmed for this session.",
+            icon: "shieldCheck",
+            badge: mfaVerified ? "Active" : "Unverified",
+            tone: mfaVerified ? "success" : "danger",
+          };
+
   const rows: ReadinessRow[] = [
-    {
-      title: "Entra ID Workforce MFA Verified",
-      detail: mfaVerified
-        ? "Administrator session authenticated with server-side amr=mfa assurance."
-        : "Server-side MFA assurance has not been confirmed for this session.",
-      icon: "shieldCheck",
-      badge: mfaVerified ? "Active" : "Unverified",
-      tone: mfaVerified ? "success" : "danger",
-    },
+    authReadinessRow,
     {
       title: "SDR-19 Clinical Boundary Enforced",
       detail:

@@ -134,6 +134,7 @@ export function AdminOverviewPage() {
   const readiness = (
     <OperationalReadiness
       mfaVerified={mfaVerified}
+      authMethod={principal?.auth_method ?? null}
       waitingListEntries={data ? data.operational_overview.waiting_list_entries : null}
       delayMs={300}
     />
@@ -142,6 +143,7 @@ export function AdminOverviewPage() {
     <SystemConnectivity
       displayName={displayName}
       identityProvider={principal?.identity_provider ?? null}
+      authMethod={principal?.auth_method ?? null}
       roles={principal?.roles ?? []}
       mfaVerified={mfaVerified}
       health={health}
