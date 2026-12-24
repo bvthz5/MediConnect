@@ -360,3 +360,30 @@
     display: none;
   }
 }
+
+/* ============================================================================
+ * Doctor Portal Clinical Workspace Tokens & Typography Defaults
+ * ============================================================================ */
+:root {
+  --mc-doc-teal: #0b6f70;
+  --mc-doc-teal-dark: #075557;
+  --mc-doc-teal-soft: #eaf7f5;
+  --mc-doc-navy: #14243a;
+  --mc-doc-ink: #172338;
+  --mc-doc-ink-secondary: #66758a;
+  --mc-doc-ink-muted: #8793a5;
+  --mc-doc-bg: #f5f7f9;
+  --mc-doc-surface: #ffffff;
+  --mc-doc-border: #e5eaf0;
+  --mc-doc-success: #16866b;
+  --mc-doc-warning: #c4862d;
+  --mc-doc-error: #c24c5a;
+}
+
+body {
+  background-color: var(--mc-doc-bg);
+  color: var(--mc-doc-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}

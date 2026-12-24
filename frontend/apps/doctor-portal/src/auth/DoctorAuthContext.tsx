@@ -112,13 +112,36 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
       try {
         await instance.loginRedirect({
           ...doctorLoginRequest,
-          ...(trimmedHint ? { loginHint: trimmedHint } : {}),
+          ...(trimmedHint ? { loginHint: trimmedHint } : { prompt: "select_account" }),
         });
-      } catch {
+      } catch (err) {
         setIsRedirecting(false);
-        setAuthActionError(
-          "Microsoft Entra sign-in was cancelled or could not start. Please try again.",
-        );
+        const code =
+          typeof err === "object" && err !== null && "errorCode" in err
+            ? String((err as { errorCode?: unknown }).errorCode ?? "")
+            : "";
+        const msg = err instanceof Error ? err.message : "";
+        if (code === "user_cancelled") {
+          setAuthActionError(
+            "Microsoft Entra sign-in was cancelled. You can try again or use another sign-in method.",
+          );
+        } else if (code === "interaction_in_progress") {
+          setAuthActionError(
+            "A Microsoft sign-in prompt is already in progress. Complete or close it and try again.",
+          );
+        } else if (msg.includes("AADSTS50011") || code.includes("redirect_uri")) {
+          setAuthActionError(
+            "Microsoft Entra redirect URI mismatch. Verify http://localhost:5174 is registered in Entra.",
+          );
+        } else if (msg.includes("AADSTS50020")) {
+          setAuthActionError(
+            "This Microsoft account was not found in the hospital's Entra directory. Accept your guest invitation first or choose another account.",
+          );
+        } else {
+          setAuthActionError(
+            "Unable to complete Microsoft Entra sign-in. Verify your directory account or try another sign-in method.",
+          );
+        }
       }
     },
     [instance],

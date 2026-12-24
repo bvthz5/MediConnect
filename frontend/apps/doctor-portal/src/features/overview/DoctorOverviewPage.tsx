@@ -1,12 +1,80 @@
 import { useIsAuthenticated, useMsal } from "@azure/msal-react";
 import { useQuery } from "@tanstack/react-query";
-import { StatePanel, StatusBadge, SurfaceCard } from "@mediconnect/ui";
+import { useNavigate } from "react-router-dom";
+import { useDoctorAuth } from "../../auth/useDoctorAuth";
+import { DoctorNavIcon, type DoctorNavIconName } from "../../components/DoctorNavIcons";
 import { doctorApiClient } from "../../lib/api";
 
+interface WorkspaceModuleCard {
+  title: string;
+  href: string;
+  phase: string;
+  description: string;
+  icon: DoctorNavIconName;
+}
+
+const WORKSPACE_MODULES: WorkspaceModuleCard[] = [
+  {
+    title: "Daily Schedule & Availability",
+    href: "/schedule",
+    phase: "Phase 5",
+    description: "Chronological daily appointments, working hours, and leave periods.",
+    icon: "schedule",
+  },
+  {
+    title: "Entitled Patient Records",
+    href: "/patients",
+    phase: "Phase 5",
+    description: "Patient history strictly scoped to authorized care relationships.",
+    icon: "patients",
+  },
+  {
+    title: "Consultations & Clinical Notes",
+    href: "/consultations",
+    phase: "Phase 8",
+    description: "Eligible appointments and append-only versioned clinical notes.",
+    icon: "consultations",
+  },
+  {
+    title: "Electronic Prescriptions",
+    href: "/prescriptions",
+    phase: "Phase 8",
+    description: "Structured e-prescriptions, private PDFs, and formal amendments.",
+    icon: "prescriptions",
+  },
+  {
+    title: "Telehealth Video Sessions",
+    href: "/telehealth",
+    phase: "Phase 9",
+    description: "Online video consultations powered by Azure Communication Services.",
+    icon: "telehealth",
+  },
+  {
+    title: "Profile & Leave",
+    href: "/profile",
+    phase: "Phase 5",
+    description: "Assigned departments, specializations, and availability details.",
+    icon: "profile",
+  },
+];
+
+function CardSkeleton() {
+  return (
+    <div className="space-y-2.5 animate-pulse motion-reduce:animate-none" aria-hidden="true">
+      <div className="h-3 w-24 rounded bg-slate-200" />
+      <div className="h-6 w-36 rounded bg-slate-200" />
+      <div className="h-3 w-44 rounded bg-slate-100" />
+    </div>
+  );
+}
+
 export function DoctorOverviewPage() {
-  const isAuthenticated = useIsAuthenticated();
+  const navigate = useNavigate();
+  const isMsalAuthenticated = useIsAuthenticated();
   const { instance, accounts } = useMsal();
+  const { status, displayName } = useDoctorAuth();
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
+  const isSessionActive = status === "authorized" || isMsalAuthenticated;
 
   const healthQuery = useQuery({
     queryKey: ["api-health"],
@@ -17,100 +85,399 @@ export function DoctorOverviewPage() {
   const principalQuery = useQuery({
     queryKey: [
       "doctor-identity-me",
-      activeAccount?.homeAccountId ?? activeAccount?.username ?? "none",
+      activeAccount?.homeAccountId ?? activeAccount?.username ?? "local-session",
     ],
     queryFn: () => doctorApiClient.getCurrentPrincipal(),
-    enabled: isAuthenticated,
+    enabled: isSessionActive,
     retry: false,
   });
 
+  const resolvedDoctorName =
+    displayName || activeAccount?.name || activeAccount?.username || "Doctor";
+  const isMfaVerified = principalQuery.isSuccess && principalQuery.data.mfa_verified === true;
+  const resolvedProvider =
+    principalQuery.isSuccess
+      ? principalQuery.data.identity_provider
+      : principalQuery.isError
+        ? "Verification unavailable"
+        : "Checking...";
+  const membershipCount = principalQuery.isSuccess
+    ? (principalQuery.data.hospital_memberships?.length ?? 0)
+    : null;
+
   return (
     <div className="space-y-6">
-      <SurfaceCard
-        title="Doctor Portal — Microsoft Entra ID (Workforce + MFA)"
-        description="Independent clinical React + TypeScript + Vite portal using MSAL Authorization Code + PKCE and delegated Workforce API access tokens."
-        action={<StatusBadge tone="warning">MFA Enforced at API</StatusBadge>}
-      >
-        <dl className="grid gap-4 text-sm sm:grid-cols-3">
-          <div className="rounded-lg bg-slate-50 p-3">
-            <dt className="text-xs font-medium text-slate-500">Identity Provider</dt>
-            <dd className="mt-1 font-medium text-slate-900">Microsoft Entra ID (Staff + MFA)</dd>
-          </div>
-          <div className="rounded-lg bg-slate-50 p-3">
-            <dt className="text-xs font-medium text-slate-500">Clinical Access Control</dt>
-            <dd className="mt-1 font-medium text-slate-900">
-              Care-relationship entitlement + full PatientRecordAccessLog audit
-            </dd>
-          </div>
-          <div className="rounded-lg bg-slate-50 p-3">
-            <dt className="text-xs font-medium text-slate-500">Clinical Modules</dt>
-            <dd className="mt-1 font-medium text-slate-900">
-              Calendar, Consultations, Versioned Notes, E-Prescriptions, Telehealth
-            </dd>
-          </div>
-        </dl>
-      </SurfaceCard>
+      {/* Calm Clinical Greeting Header */}
+      <section className="flex flex-col gap-3 rounded-2xl border border-[#E5EAF0] bg-white px-6 py-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-xs font-medium uppercase tracking-[0.06em] text-[#0B6F70]">
+            Clinical Workspace
+          </p>
+          <h2 className="mt-1 truncate text-xl font-semibold tracking-tight text-[#14243A]">
+            Welcome, {resolvedDoctorName}
+          </h2>
+          <p className="mt-1 text-sm text-[#66758A]">
+            Hospital-scoped doctor portal with care-relationship entitlement and full audit logging.
+          </p>
+        </div>
 
-      <SurfaceCard
-        title="Backend Identity & MFA Verification (/api/v1/identity/me)"
-        description="Verifies the Workforce API access token, Doctor role, and server-side MFA (`amr`) assurance."
-      >
-        {!isAuthenticated && (
-          <StatePanel
-            variant="empty"
-            title="Sign in to verify your Workforce Doctor token"
-            description="Sign in with your hospital Entra ID account. FastAPI independently requires verified MFA (`amr` containing `mfa`) and an active Doctor role."
-          />
-        )}
-        {isAuthenticated && principalQuery.isPending && (
-          <StatePanel
-            variant="loading"
-            title="Verifying Workforce API token..."
-            description="Calling GET /api/v1/identity/me with the Workforce API bearer token."
-          />
-        )}
-        {isAuthenticated && principalQuery.isError && (
-          <StatePanel
-            variant="error"
-            title="Workforce Verification Rejected"
-            description={principalQuery.error.message}
-          />
-        )}
-        {isAuthenticated && principalQuery.isSuccess && (
-          <StatePanel
-            variant="success"
-            title={`Verified via ${principalQuery.data.identity_provider} (MFA: ${principalQuery.data.mfa_verified ? "Verified" : "Unverified"})`}
-            description={`Roles: ${principalQuery.data.roles.join(", ") || "None"} · Subject: ${principalQuery.data.subject_id}`}
-          />
-        )}
-      </SurfaceCard>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
+              isMfaVerified
+                ? "bg-[#EAF7F5] text-[#16866B]"
+                : principalQuery.isError
+                  ? "bg-rose-50 text-[#C24C5A]"
+                  : "bg-amber-50 text-[#C4862D]"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isMfaVerified
+                  ? "bg-[#16866B]"
+                  : principalQuery.isError
+                    ? "bg-[#C24C5A]"
+                    : "bg-[#C4862D]"
+              }`}
+              aria-hidden="true"
+            />
+            {isMfaVerified
+              ? "MFA Verified"
+              : principalQuery.isError
+                ? "Verification Unavailable"
+                : "MFA Enforced at API"}
+          </span>
+        </div>
+      </section>
 
-      <SurfaceCard
-        title="Backend API Connectivity"
-        description="Live verification against FastAPI /api/v1/health via @mediconnect/api-client."
+      {/* Summary Cards (Real Context & API Telemetry Only) */}
+      <section
+        aria-label="Workspace Status Summary"
+        className="grid gap-4 md:grid-cols-3"
       >
-        {healthQuery.isPending && (
-          <StatePanel
-            variant="loading"
-            title="Checking MediConnect API..."
-            description="Contacting /api/v1/health."
-          />
-        )}
-        {healthQuery.isError && (
-          <StatePanel
-            variant="error"
-            title="API Currently Unreachable"
-            description={healthQuery.error.message}
-          />
-        )}
-        {healthQuery.isSuccess && (
-          <StatePanel
-            variant="success"
-            title={`${healthQuery.data.service} v${healthQuery.data.version} Connected`}
-            description={`Environment: ${healthQuery.data.environment} · Registered backend modules: ${healthQuery.data.registered_modules.length}`}
-          />
-        )}
-      </SurfaceCard>
+        {/* Card 1: Identity & MFA */}
+        <article className="rounded-2xl border border-[#E5EAF0] bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-[#66758A]">Identity Assurance</p>
+              {isSessionActive && principalQuery.isPending ? (
+                <div className="mt-2">
+                  <CardSkeleton />
+                </div>
+              ) : principalQuery.isError ? (
+                <>
+                  <p className="mt-1.5 text-lg font-semibold text-[#C24C5A]">
+                    Verification unavailable
+                  </p>
+                  <p className="mt-1 text-xs text-[#66758A]">
+                    Unable to confirm session assurance
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="mt-1.5 truncate text-lg font-semibold text-[#14243A]">
+                    {resolvedProvider}
+                  </p>
+                  <p className="mt-1 text-xs text-[#66758A]">
+                    MFA status:{" "}
+                    <span
+                      className={`font-medium ${
+                        isMfaVerified ? "text-[#16866B]" : "text-[#C4862D]"
+                      }`}
+                    >
+                      {isMfaVerified ? "Verified for this session" : "Unverified"}
+                    </span>
+                  </p>
+                </>
+              )}
+            </div>
+            <div
+              aria-hidden="true"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7F5] text-[#0B6F70]"
+            >
+              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 3 5 6v6c0 4.5 3 8.2 7 9.5 4-1.3 7-5 7-9.5V6l-7-3Z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="m9.5 12 1.7 1.7 3.3-3.4" />
+              </svg>
+            </div>
+          </div>
+        </article>
+
+        {/* Card 2: Hospital Scope */}
+        <article className="rounded-2xl border border-[#E5EAF0] bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-[#66758A]">Authorized Hospitals</p>
+              {isSessionActive && principalQuery.isPending ? (
+                <div className="mt-2">
+                  <CardSkeleton />
+                </div>
+              ) : (
+                <>
+                  <p className="mt-1.5 text-lg font-semibold text-[#14243A]">
+                    {membershipCount !== null
+                      ? `${membershipCount} ${membershipCount === 1 ? "Hospital" : "Hospitals"}`
+                      : "Tenant-Scoped"}
+                  </p>
+                  <p className="mt-1 truncate text-xs text-[#66758A]">
+                    {principalQuery.data?.roles?.length
+                      ? `Role: ${principalQuery.data.roles.join(", ")}`
+                      : "Strict hospital-scoped isolation"}
+                  </p>
+                </>
+              )}
+            </div>
+            <div
+              aria-hidden="true"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7F5] text-[#0B6F70]"
+            >
+              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-4h6v4M9 10h.01M15 10h.01M9 14h.01M15 14h.01" />
+              </svg>
+            </div>
+          </div>
+        </article>
+
+        {/* Card 3: Backend API Connectivity */}
+        <article className="rounded-2xl border border-[#E5EAF0] bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-[#66758A]">Clinical API Status</p>
+              {healthQuery.isPending ? (
+                <div className="mt-2">
+                  <CardSkeleton />
+                </div>
+              ) : healthQuery.isError ? (
+                <>
+                  <p className="mt-1.5 text-lg font-semibold text-[#C24C5A]">Unavailable</p>
+                  <button
+                    type="button"
+                    disabled={healthQuery.isFetching}
+                    onClick={() => void healthQuery.refetch()}
+                    className="mt-1 text-xs font-medium text-[#0B6F70] hover:underline disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-[#0B6F70]"
+                  >
+                    {healthQuery.isFetching ? "Retrying..." : "Retry connection"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="mt-1.5 truncate text-lg font-semibold text-[#16866B]">
+                    Connected
+                  </p>
+                  <p className="mt-1 truncate text-xs text-[#66758A]">
+                    {healthQuery.data.service} v{healthQuery.data.version} ·{" "}
+                    {healthQuery.data.registered_modules.length} modules
+                  </p>
+                </>
+              )}
+            </div>
+            <div
+              aria-hidden="true"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7F5] text-[#0B6F70]"
+            >
+              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 12h4l3-7 4 14 3-7h4" />
+              </svg>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      {/* Clinical Modules Directory (Existing Doctor Portal Routes Only) */}
+      <section className="rounded-2xl border border-[#E5EAF0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+        <div className="flex flex-col gap-1 border-b border-[#E5EAF0] pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-[#14243A]">Clinical Modules</h2>
+            <p className="text-xs text-[#66758A]">
+              Authorized Doctor Portal workflows and scheduled clinical capabilities.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          {WORKSPACE_MODULES.map((mod) => (
+            <button
+              key={mod.href}
+              type="button"
+              onClick={() => navigate(mod.href)}
+              className="group flex flex-col justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F7F9]/55 p-4 text-left transition-colors duration-150 hover:border-[#0B6F70]/40 hover:bg-[#EAF7F5]/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B6F70] motion-reduce:transition-none"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-[#0B6F70] ring-1 ring-[#E5EAF0]">
+                    <DoctorNavIcon name={mod.icon} />
+                  </span>
+                  <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-[#66758A] ring-1 ring-[#E5EAF0]">
+                    {mod.phase}
+                  </span>
+                </div>
+                <p className="mt-3 text-sm font-semibold text-[#14243A] group-hover:text-[#0B6F70]">
+                  {mod.title}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-[#66758A]">{mod.description}</p>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Security & Connectivity Details */}
+      <section className="grid gap-4 lg:grid-cols-2">
+        {/* Identity Verification Details */}
+        <article className="rounded-2xl border border-[#E5EAF0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+          <div className="flex items-start justify-between gap-3 border-b border-[#E5EAF0] pb-4">
+            <div>
+              <h2 className="text-sm font-semibold text-[#14243A]">
+                Identity & MFA Verification
+              </h2>
+              <p className="mt-0.5 text-xs text-[#66758A]">
+                Server-side verification of Doctor role and MFA assurance.
+              </p>
+            </div>
+            {isSessionActive && principalQuery.isError && (
+              <button
+                type="button"
+                disabled={principalQuery.isFetching}
+                onClick={() => void principalQuery.refetch()}
+                className="shrink-0 rounded-lg border border-[#E5EAF0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#172338] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-[#0B6F70]"
+              >
+                {principalQuery.isFetching ? "Retrying..." : "Retry"}
+              </button>
+            )}
+          </div>
+
+          <div className="mt-4">
+            {!isSessionActive && (
+              <div className="rounded-xl border border-[#E5EAF0] bg-[#F5F7F9] p-4 text-xs text-[#66758A]">
+                <p className="font-semibold text-[#172338]">Sign in to verify your Doctor token</p>
+                <p className="mt-1 leading-relaxed">
+                  FastAPI independently validates verified MFA assurance and an active Doctor role.
+                </p>
+              </div>
+            )}
+
+            {isSessionActive && principalQuery.isPending && (
+              <div className="rounded-xl border border-[#E5EAF0] bg-[#F5F7F9] p-4" role="status">
+                <CardSkeleton />
+              </div>
+            )}
+
+            {isSessionActive && principalQuery.isError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-[#C24C5A]"
+              >
+                <p className="font-semibold">Unable to load workspace identity</p>
+                <p className="mt-1 leading-relaxed">
+                  We couldn&apos;t verify your workspace identity details. Please try again.
+                </p>
+              </div>
+            )}
+
+            {isSessionActive && principalQuery.isSuccess && (
+              <dl className="grid gap-3 text-xs sm:grid-cols-2">
+                <div className="rounded-xl bg-[#F5F7F9] p-3">
+                  <dt className="text-[#66758A]">Verified via</dt>
+                  <dd className="mt-1 font-semibold text-[#172338]">
+                    {principalQuery.data.identity_provider}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#F5F7F9] p-3">
+                  <dt className="text-[#66758A]">MFA Assurance</dt>
+                  <dd
+                    className={`mt-1 font-semibold ${
+                      principalQuery.data.mfa_verified ? "text-[#16866B]" : "text-[#C4862D]"
+                    }`}
+                  >
+                    {principalQuery.data.mfa_verified ? "Verified" : "Unverified"}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#F5F7F9] p-3">
+                  <dt className="text-[#66758A]">Assigned Roles</dt>
+                  <dd className="mt-1 font-semibold text-[#172338]">
+                    {principalQuery.data.roles.join(", ") || "None"}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#F5F7F9] p-3">
+                  <dt className="text-[#66758A]">Subject Reference</dt>
+                  <dd className="mt-1 truncate font-mono text-[11px] text-[#172338]">
+                    {principalQuery.data.subject_id}
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </div>
+        </article>
+
+        {/* Backend API Health Details */}
+        <article className="rounded-2xl border border-[#E5EAF0] bg-white p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+          <div className="flex items-start justify-between gap-3 border-b border-[#E5EAF0] pb-4">
+            <div>
+              <h2 className="text-sm font-semibold text-[#14243A]">Backend API Connectivity</h2>
+              <p className="mt-0.5 text-xs text-[#66758A]">
+                Live health status of the MediConnect clinical API.
+              </p>
+            </div>
+            {healthQuery.isError && (
+              <button
+                type="button"
+                disabled={healthQuery.isFetching}
+                onClick={() => void healthQuery.refetch()}
+                className="shrink-0 rounded-lg border border-[#E5EAF0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#172338] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-[#0B6F70]"
+              >
+                {healthQuery.isFetching ? "Retrying..." : "Retry"}
+              </button>
+            )}
+          </div>
+
+          <div className="mt-4">
+            {healthQuery.isPending && (
+              <div className="rounded-xl border border-[#E5EAF0] bg-[#F5F7F9] p-4" role="status">
+                <CardSkeleton />
+              </div>
+            )}
+
+            {healthQuery.isError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-[#C24C5A]"
+              >
+                <p className="font-semibold">Unable to reach clinical API</p>
+                <p className="mt-1 leading-relaxed">
+                  We couldn&apos;t retrieve the API health status. Please try again.
+                </p>
+              </div>
+            )}
+
+            {healthQuery.isSuccess && (
+              <dl className="grid gap-3 text-xs sm:grid-cols-2">
+                <div className="rounded-xl bg-[#F5F7F9] p-3">
+                  <dt className="text-[#66758A]">Service</dt>
+                  <dd className="mt-1 font-semibold text-[#172338]">
+                    {healthQuery.data.service} v{healthQuery.data.version}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#F5F7F9] p-3">
+                  <dt className="text-[#66758A]">Connection</dt>
+                  <dd className="mt-1 font-semibold text-[#16866B]">Connected</dd>
+                </div>
+                <div className="rounded-xl bg-[#F5F7F9] p-3">
+                  <dt className="text-[#66758A]">Environment</dt>
+                  <dd className="mt-1 font-semibold text-[#172338]">
+                    {healthQuery.data.environment}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#F5F7F9] p-3">
+                  <dt className="text-[#66758A]">Registered Modules</dt>
+                  <dd className="mt-1 font-semibold text-[#172338]">
+                    {healthQuery.data.registered_modules.length}
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </div>
+        </article>
+      </section>
     </div>
   );
 }

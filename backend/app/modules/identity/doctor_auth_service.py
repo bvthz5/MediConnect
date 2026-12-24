@@ -1382,6 +1382,14 @@ class DoctorAuthService:
                     .values(is_active=True)
                 )
                 self._session.execute(
+                    update(Doctor)
+                    .where(
+                        Doctor.user_id == user.user_id,
+                        Doctor.doctor_status == DoctorStatus.PENDING.value,
+                    )
+                    .values(doctor_status=DoctorStatus.ACTIVE.value, activated_at=now)
+                )
+                self._session.execute(
                     update(HospitalDoctor)
                     .where(
                         HospitalDoctor.hospital_id == inv.hospital_id,
@@ -1393,20 +1401,77 @@ class DoctorAuthService:
                     .values(doctor_status=DoctorStatus.ACTIVE.value)
                 )
             else:
-                self._audit(
-                    actor_user_id=user.user_id,
-                    event_type="DoctorGoogleLoginFailed",
-                    entity_name="UserOAuthIdentity",
-                    entity_id=str(user.user_id),
-                    summary="Rejected silent email-only Google login for unlinked active doctor.",
-                    correlation_id=correlation_id,
-                )
-                self._session.commit()
-                raise AuthorizationError(
-                    "Google sign-in is not linked to this doctor account. Sign in with your "
-                    "existing method and explicitly link Google from account security settings.",
-                    error_code="GOOGLE_LINK_REQUIRED",
-                )
+                # Active user without a Google link yet: only allow first-time binding if an
+                # explicit non-revoked doctor invitation permits google_oauth.
+                inv = self._session.execute(
+                    select(HospitalAdminInvitation)
+                    .where(
+                        HospitalAdminInvitation.user_id == user.user_id,
+                        HospitalAdminInvitation.revoked_at.is_(None),
+                        HospitalAdminInvitation.invitation_status.in_(
+                            ("Pending", "Failed", "Accepted")
+                        ),
+                    )
+                    .order_by(HospitalAdminInvitation.invitation_id.desc())
+                ).scalar_one_or_none()
+                allowed_active: set[str] = set()
+                if inv is not None:
+                    allowed_active = set(
+                        self._session.execute(
+                            select(DoctorInvitationAuthMethod.auth_method).where(
+                                DoctorInvitationAuthMethod.invitation_id == inv.invitation_id,
+                                DoctorInvitationAuthMethod.is_enabled == True,  # noqa: E712
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                if inv is None or "google_oauth" not in allowed_active:
+                    self._audit(
+                        actor_user_id=user.user_id,
+                        event_type="DoctorGoogleLoginFailed",
+                        entity_name="UserOAuthIdentity",
+                        entity_id=str(user.user_id),
+                        summary=(
+                            "Rejected silent email-only Google login for unlinked active doctor."
+                        ),
+                        correlation_id=correlation_id,
+                    )
+                    self._session.commit()
+                    raise AuthorizationError(
+                        "Google sign-in is not linked to this doctor account. Sign in with "
+                        "your existing method and explicitly link Google from security settings.",
+                        error_code="GOOGLE_LINK_REQUIRED",
+                    )
+                if inv.invitation_status in ("Pending", "Failed"):
+                    if inv.expires_at.replace(tzinfo=UTC) < now:
+                        raise AuthorizationError(
+                            "This invitation has expired. Please request a new invitation "
+                            "from your hospital."
+                        )
+                    inv.invitation_status = "Accepted"
+                    inv.delivery_status = "invitation_redeemed"
+                    inv.redeemed_at = now
+                    inv.updated_at = now
+                    self._session.execute(
+                        update(HospitalMembership)
+                        .where(
+                            HospitalMembership.user_id == user.user_id,
+                            HospitalMembership.hospital_id == inv.hospital_id,
+                        )
+                        .values(is_active=True)
+                    )
+                    self._session.execute(
+                        update(HospitalDoctor)
+                        .where(
+                            HospitalDoctor.hospital_id == inv.hospital_id,
+                            HospitalDoctor.doctor_id.in_(
+                                select(Doctor.doctor_id).where(Doctor.user_id == user.user_id)
+                            ),
+                            HospitalDoctor.doctor_status == DoctorStatus.PENDING.value,
+                        )
+                        .values(doctor_status=DoctorStatus.ACTIVE.value)
+                    )
 
         if user.account_status != AccountStatus.ACTIVE.value:
             raise AuthorizationError("This doctor account is not active.")
