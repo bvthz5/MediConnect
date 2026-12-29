@@ -1,6 +1,7 @@
 """Pydantic v2 request and response schemas for Doctor Electronic Prescriptions."""
 
 from datetime import date, datetime, time
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -40,6 +41,7 @@ class DoctorPrescriptionCreateRequest(BaseModel):
 
     consultation_id: int = Field(gt=0)
     items: list[PrescriptionItemInput] = Field(min_length=1, max_length=50)
+    safety_acknowledgement: str | None = Field(default=None, max_length=500)
 
 
 class DoctorPrescriptionAmendRequest(BaseModel):
@@ -49,6 +51,7 @@ class DoctorPrescriptionAmendRequest(BaseModel):
 
     items: list[PrescriptionItemInput] = Field(min_length=1, max_length=50)
     amendment_reason: str | None = Field(default=None, max_length=300)
+    safety_acknowledgement: str | None = Field(default=None, max_length=500)
 
     @field_validator("amendment_reason")
     @classmethod
@@ -169,3 +172,43 @@ class DoctorPrescriptionDetailResponse(DoctorPrescriptionSummary):
     supersedes: DoctorPrescriptionAmendmentLink | None = None
     superseded_by: DoctorPrescriptionAmendmentLink | None = None
     amendment_history: list[DoctorPrescriptionAmendmentLink] = Field(default_factory=list)
+
+
+class PrescriptionSafetyWarning(BaseModel):
+    """Single structured medication safety warning."""
+
+    warning_category: Literal[
+        "Allergy",
+        "AllergyStatus",
+        "AllergyCrossReactivity",
+        "DrugInteraction",
+        "DuplicateTherapy",
+        "DuplicateIngredient",
+        "Contraindication",
+    ]
+    severity: Literal[
+        "Mild",
+        "Moderate",
+        "Major",
+        "Severe",
+        "LifeThreatening",
+        "Contraindicated",
+        "Unknown",
+    ]
+    affected_medications: list[str] = Field(default_factory=list)
+    explanation: str
+    clinical_source: str
+    requires_acknowledgement: bool = False
+
+
+class PrescriptionSafetyScreenResponse(BaseModel):
+    """Structured backend safety screening output with source & completeness metadata."""
+
+    screening_complete: bool
+    knowledge_base_status: Literal["CONFIGURED", "UNCONFIGURED"]
+    knowledge_base_source: str | None = None
+    knowledge_base_version: str | None = None
+    screened_at: datetime
+    allergy_status: Literal["NotAssessed", "KnownAllergies", "NoKnownAllergies", "Unknown"]
+    screening_notice: str | None = None
+    warnings: list[PrescriptionSafetyWarning] = Field(default_factory=list)

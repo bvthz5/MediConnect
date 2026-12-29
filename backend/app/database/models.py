@@ -51,6 +51,9 @@ from app.modules.identity.models import (
     UserRole,
 )
 
+# Messaging
+from app.modules.messaging.models import ConversationThread, ThreadMessage
+
 # Wave 11: Notification
 from app.modules.notification.models import (
     HospitalAnnouncement,
@@ -58,11 +61,13 @@ from app.modules.notification.models import (
     NotificationDelivery,
 )
 
-# Messaging
-from app.modules.messaging.models import ConversationThread, ThreadMessage
-
 # Wave 4: Patient
-from app.modules.patient.models import Patient, PatientConsent
+from app.modules.patient.models import (
+    Patient,
+    PatientAllergy,
+    PatientAllergyAssessment,
+    PatientConsent,
+)
 
 # Wave 8: Prescription
 from app.modules.prescription.models import Prescription, PrescriptionItem
@@ -115,6 +120,8 @@ __all__ = [
     "Notification",
     "NotificationDelivery",
     "Patient",
+    "PatientAllergy",
+    "PatientAllergyAssessment",
     "PatientConsent",
     "PatientRecordAccessLog",
     "Prescription",

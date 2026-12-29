@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from app.core.dependencies import get_correlation_id
+from app.modules.doctor.allergy_router import allergy_router
 from app.modules.doctor.dependencies import get_doctor_service
 from app.modules.doctor.schemas import (
     DoctorEntitledPatientDetailResponse,
@@ -74,3 +75,6 @@ def get_my_entitled_patient_detail(
         patient_id=patient_id,
         source_ip=source_ip,
     )
+
+
+router.include_router(allergy_router)

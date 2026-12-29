@@ -5,11 +5,12 @@ import type {
 import { StatePanel, StatusBadge, useTenantContext, type BadgeTone } from "@mediconnect/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { PatientAllergyAssessmentPanel } from "../../components/PatientAllergyAssessmentPanel";
 import { doctorApiClient } from "../../lib/api";
 
 const PAGE_SIZE = 12;
 
-type ChartTab = "appointments" | "consultations" | "prescriptions" | "documents";
+type ChartTab = "appointments" | "consultations" | "prescriptions" | "documents" | "allergies";
 
 function formatDate(raw: string | null | undefined): string {
   if (!raw) return "Not recorded";
@@ -103,15 +104,20 @@ interface PatientChartPanelProps {
   onSelectTab: (tab: ChartTab) => void;
 }
 
+function PatientAllergiesTab({ patientId }: { patientId: number }) {
+  return <PatientAllergyAssessmentPanel patientId={patientId} alwaysShowForm />;
+}
+
 function PatientChartPanel({ detail, activeTab, onSelectTab }: PatientChartPanelProps) {
   const upcomingCount = detail.appointments.filter((a) => a.is_upcoming).length;
   const previousCount = detail.appointments.length - upcomingCount;
 
-  const tabs: { id: ChartTab; label: string; count: number }[] = [
+  const tabs: { id: ChartTab; label: string; count?: number }[] = [
     { id: "appointments", label: "Appointments", count: detail.appointments.length },
     { id: "consultations", label: "Consultations & Notes", count: detail.consultations.length },
     { id: "prescriptions", label: "Prescriptions", count: detail.prescriptions.length },
     { id: "documents", label: "Released Documents", count: detail.released_documents.length },
+    { id: "allergies", label: "Allergies" },
   ];
 
   return (
@@ -194,13 +200,15 @@ function PatientChartPanel({ detail, activeTab, onSelectTab }: PatientChartPanel
                 }`}
               >
                 <span>{tab.label}</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                    active ? "bg-white/20 text-white" : "bg-white text-[#334155]"
-                  }`}
-                >
-                  {tab.count}
-                </span>
+                {tab.count !== undefined && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                      active ? "bg-white/20 text-white" : "bg-white text-[#334155]"
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -389,6 +397,8 @@ function PatientChartPanel({ detail, activeTab, onSelectTab }: PatientChartPanel
             )}
           </div>
         )}
+
+        {activeTab === "allergies" && <PatientAllergiesTab patientId={detail.patient_id} />}
       </div>
     </div>
   );

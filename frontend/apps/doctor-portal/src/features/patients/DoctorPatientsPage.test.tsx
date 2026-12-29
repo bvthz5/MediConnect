@@ -14,6 +14,10 @@ const tenantMock = vi.hoisted(() => ({
 const apiMocks = vi.hoisted(() => ({
   listDoctorPatients: vi.fn(),
   getDoctorPatientDetail: vi.fn(),
+  getPatientAllergies: vi.fn(),
+  addPatientAllergy: vi.fn(),
+  updatePatientAllergyStatus: vi.fn(),
+  updatePatientAllergy: vi.fn(),
 }));
 
 vi.mock("@mediconnect/ui", async () => {
@@ -282,5 +286,91 @@ describe("DoctorPatientsPage", () => {
     renderPage();
     expect(screen.getByText("No Active Hospital Selected")).toBeInTheDocument();
     expect(apiMocks.listDoctorPatients).not.toHaveBeenCalled();
+  });
+
+  it("displays and records patient allergies in the Allergies chart tab", async () => {
+    apiMocks.listDoctorPatients.mockResolvedValue({
+      items: [
+        {
+          patient_id: 201,
+          first_name: "Maya",
+          last_name: "Alpha",
+          full_name: "Maya Alpha",
+          medical_record_number: "MRN-A-100",
+          date_of_birth: "1990-05-10",
+          is_active: true,
+          enrolled_at: "2026-12-01T10:00:00Z",
+          appointment_count: 1,
+          upcoming_appointments_count: 0,
+          last_visit_at: null,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 12,
+      total_pages: 1,
+    });
+    apiMocks.getDoctorPatientDetail.mockResolvedValue({
+      patient_id: 201,
+      first_name: "Maya",
+      last_name: "Alpha",
+      full_name: "Maya Alpha",
+      medical_record_number: "MRN-A-100",
+      date_of_birth: "1990-05-10",
+      is_active: true,
+      enrolled_at: "2026-12-01T10:00:00Z",
+      hospital_id: 1,
+      hospital_name: "Green Valley Hospital",
+      appointments: [],
+      consultations: [],
+      prescriptions: [],
+      released_documents: [],
+    });
+    apiMocks.getPatientAllergies.mockResolvedValue({
+      patient_id: 201,
+      hospital_id: 1,
+      allergy_status: "NotAssessed",
+      assessment_notes: null,
+      assessed_at: null,
+      items: [],
+    });
+    apiMocks.addPatientAllergy.mockResolvedValue({
+      allergy_id: 901,
+      patient_id: 201,
+      hospital_id: 1,
+      allergen_name: "SynthAllergen-Alpha",
+      normalized_allergen_code: null,
+      allergy_category: "Medication",
+      reaction: "Rash",
+      severity: "Severe",
+      verification_status: "Confirmed",
+      clinical_notes: null,
+      recorded_at: "2026-12-29T10:00:00Z",
+      created_by_doctor_id: 101,
+      updated_at: "2026-12-29T10:00:00Z",
+      is_active: true,
+    });
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Allergies" }));
+    expect(await screen.findByText("NotAssessed")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Allergen Name *"), {
+      target: { value: "SynthAllergen-Alpha" },
+    });
+    fireEvent.change(screen.getByLabelText("Severity"), { target: { value: "Severe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Allergy" }));
+
+    await waitFor(() => {
+      expect(apiMocks.addPatientAllergy).toHaveBeenCalledWith(201, {
+        allergen_name: "SynthAllergen-Alpha",
+        allergy_category: "Medication",
+        severity: "Severe",
+        verification_status: "Confirmed",
+        reaction: null,
+        clinical_notes: null,
+      });
+    });
   });
 });

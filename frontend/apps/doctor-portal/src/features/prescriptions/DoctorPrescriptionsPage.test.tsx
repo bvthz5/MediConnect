@@ -20,6 +20,8 @@ const apiMocks = vi.hoisted(() => ({
   amendDoctorPrescription: vi.fn(),
   withdrawDoctorPrescription: vi.fn(),
   downloadDoctorPrescriptionPdf: vi.fn(),
+  getPatientAllergies: vi.fn(),
+  screenPrescriptionSafety: vi.fn(),
 }));
 
 vi.mock("@mediconnect/ui", async () => {
@@ -407,5 +409,101 @@ describe("DoctorPrescriptionsPage", () => {
       createObjectUrlSpy.mockRestore();
       revokeObjectUrlSpy.mockRestore();
     }
+  });
+
+  it("displays patient allergy status, backend safety warnings, and requires acknowledgement for severe warnings", async () => {
+    apiMocks.listDoctorPrescriptions.mockResolvedValue({
+      items: [RX1_SUMMARY],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      status_counts: { issued: 1, amended: 0, withdrawn: 0 },
+    } satisfies DoctorPrescriptionListResponse);
+    apiMocks.listEligiblePrescriptionConsultations.mockResolvedValue(ELIGIBLE_CONSULTATIONS);
+    apiMocks.getDoctorPrescriptionDetail.mockResolvedValue(RX1_DETAIL);
+    apiMocks.getPatientAllergies.mockResolvedValue({
+      patient_id: 201,
+      hospital_id: 7,
+      allergy_status: "KnownAllergies",
+      assessment_notes: null,
+      assessed_at: "2027-02-01T09:00:00Z",
+      items: [
+        {
+          allergy_id: 1,
+          patient_id: 201,
+          hospital_id: 7,
+          allergen_name: "SynthAllergen-Alpha",
+          normalized_allergen_code: null,
+          allergy_category: "Medication",
+          reaction: "Anaphylaxis",
+          severity: "Severe",
+          verification_status: "Confirmed",
+          clinical_notes: null,
+          recorded_at: "2027-02-01T09:00:00Z",
+          created_by_doctor_id: 101,
+          updated_at: "2027-02-01T09:00:00Z",
+          is_active: true,
+        },
+      ],
+    });
+    apiMocks.screenPrescriptionSafety.mockResolvedValue({
+      screening_complete: false,
+      knowledge_base_status: "UNCONFIGURED",
+      knowledge_base_source: null,
+      knowledge_base_version: null,
+      screened_at: "2027-02-01T09:15:00Z",
+      allergy_status: "KnownAllergies",
+      screening_notice: "No validated clinical drug knowledge base is configured.",
+      warnings: [
+        {
+          warning_category: "Allergy",
+          severity: "Severe",
+          affected_medications: ["SynthAllergen-Alpha"],
+          explanation: "Patient has recorded Severe allergy to 'SynthAllergen-Alpha'.",
+          clinical_source: "MediConnect Patient Allergy Record",
+          requires_acknowledgement: true,
+        },
+      ],
+    });
+    apiMocks.issueDoctorPrescription.mockResolvedValue(RX1_DETAIL);
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "New Prescription" }));
+    expect(await screen.findByText("KnownAllergies")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Medicine Name *"), {
+      target: { value: "SynthAllergen-Alpha" },
+    });
+    fireEvent.change(screen.getByLabelText("Dosage *"), { target: { value: "10 mg" } });
+    fireEvent.change(screen.getByLabelText("Frequency *"), { target: { value: "OD" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review Prescription" }));
+
+    expect(await screen.findByLabelText("Clinical Acknowledgement Required *")).toBeInTheDocument();
+    const issueBtn = screen.getByRole("button", { name: "Confirm & Issue Prescription" });
+    expect(issueBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Clinical Acknowledgement Required *"), {
+      target: { value: "Desensitization protocol approved." },
+    });
+    expect(issueBtn).not.toBeDisabled();
+
+    fireEvent.click(issueBtn);
+    await waitFor(() => {
+      expect(apiMocks.issueDoctorPrescription).toHaveBeenCalledWith({
+        consultation_id: 401,
+        items: [
+          {
+            medication_name: "SynthAllergen-Alpha",
+            dosage: "10 mg",
+            frequency: "OD",
+            duration: null,
+            instructions: null,
+          },
+        ],
+        safety_acknowledgement: "Desensitization protocol approved.",
+      });
+    });
   });
 });

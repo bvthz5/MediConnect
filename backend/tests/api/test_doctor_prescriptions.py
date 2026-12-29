@@ -84,6 +84,36 @@ def _ensure_prescription_tables(
                 HospitalID INTEGER NOT NULL
             )
             """,
+            """
+            CREATE TABLE IF NOT EXISTS PatientAllergyAssessment (
+                AssessmentID INTEGER PRIMARY KEY AUTOINCREMENT,
+                PatientID INTEGER NOT NULL,
+                HospitalID INTEGER NOT NULL,
+                AllergyStatus VARCHAR(30) NOT NULL DEFAULT 'NotAssessed',
+                ClinicalNotes VARCHAR(500) NULL,
+                AssessedByDoctorID INTEGER NULL,
+                AssessedAt DATETIME NULL,
+                UpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS PatientAllergy (
+                AllergyID INTEGER PRIMARY KEY AUTOINCREMENT,
+                PatientID INTEGER NOT NULL,
+                HospitalID INTEGER NOT NULL,
+                AllergenName VARCHAR(200) NOT NULL,
+                NormalizedAllergenCode VARCHAR(100) NULL,
+                AllergyCategory VARCHAR(30) NOT NULL,
+                Reaction VARCHAR(300) NULL,
+                Severity VARCHAR(20) NOT NULL,
+                VerificationStatus VARCHAR(20) NOT NULL DEFAULT 'Unconfirmed',
+                ClinicalNotes VARCHAR(1000) NULL,
+                RecordedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CreatedByDoctorID INTEGER NOT NULL,
+                UpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                IsActive INTEGER NOT NULL DEFAULT 1
+            )
+            """,
         ):
             db.execute(text(ddl))
         db.commit()

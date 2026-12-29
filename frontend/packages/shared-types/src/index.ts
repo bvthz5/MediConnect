@@ -2597,11 +2597,13 @@ export interface PrescriptionItemInput {
 export interface DoctorPrescriptionCreateRequest {
   consultation_id: number;
   items: PrescriptionItemInput[];
+  safety_acknowledgement?: string | null;
 }
 
 export interface DoctorPrescriptionAmendRequest {
   items: PrescriptionItemInput[];
   amendment_reason?: string | null;
+  safety_acknowledgement?: string | null;
 }
 
 export interface DoctorPrescriptionWithdrawRequest {
@@ -2916,4 +2918,106 @@ export interface DoctorMessageThreadCreateRequest {
 
 export interface DoctorMessageSendRequest {
   body: string;
+}
+
+export type AllergyAssessmentStatus =
+  | "NotAssessed"
+  | "KnownAllergies"
+  | "NoKnownAllergies"
+  | "Unknown";
+
+export type AllergyCategory =
+  | "Medication"
+  | "Food"
+  | "Environmental"
+  | "Biologic"
+  | "Other";
+
+export type AllergySeverity = "Mild" | "Moderate" | "Severe" | "LifeThreatening" | "Unknown";
+export type AllergyVerificationStatus = "Unconfirmed" | "Confirmed" | "Refuted";
+
+export interface PatientAllergyItem {
+  allergy_id: number;
+  patient_id: number;
+  hospital_id: number;
+  allergen_name: string;
+  normalized_allergen_code: string | null;
+  allergy_category: AllergyCategory;
+  reaction: string | null;
+  severity: AllergySeverity;
+  verification_status: AllergyVerificationStatus;
+  clinical_notes: string | null;
+  recorded_at: string;
+  created_by_doctor_id: number;
+  updated_at: string;
+  is_active: boolean;
+}
+
+export interface PatientAllergySummaryResponse {
+  patient_id: number;
+  hospital_id: number;
+  allergy_status: AllergyAssessmentStatus;
+  assessment_notes: string | null;
+  assessed_at: string | null;
+  items: PatientAllergyItem[];
+}
+
+export interface PatientAllergyCreateRequest {
+  allergen_name: string;
+  normalized_allergen_code?: string | null;
+  allergy_category: AllergyCategory;
+  reaction?: string | null;
+  severity: AllergySeverity;
+  verification_status: AllergyVerificationStatus;
+  clinical_notes?: string | null;
+}
+
+export interface PatientAllergyUpdateRequest {
+  allergen_name?: string;
+  normalized_allergen_code?: string | null;
+  allergy_category?: AllergyCategory;
+  reaction?: string | null;
+  severity?: AllergySeverity;
+  verification_status?: AllergyVerificationStatus;
+  clinical_notes?: string | null;
+  is_active?: boolean;
+}
+
+export interface PatientAllergyStatusUpdateRequest {
+  allergy_status: "NotAssessed" | "NoKnownAllergies" | "Unknown";
+  clinical_notes?: string | null;
+}
+
+export interface PrescriptionSafetyWarning {
+  warning_category:
+    | "Allergy"
+    | "AllergyStatus"
+    | "AllergyCrossReactivity"
+    | "DrugInteraction"
+    | "DuplicateTherapy"
+    | "DuplicateIngredient"
+    | "Contraindication";
+  severity:
+    | "Mild"
+    | "Moderate"
+    | "Major"
+    | "Severe"
+    | "LifeThreatening"
+    | "Contraindicated"
+    | "Unknown";
+  affected_medications: string[];
+  explanation: string;
+  clinical_source: string;
+  requires_acknowledgement: boolean;
+}
+
+export interface PrescriptionSafetyScreenResponse {
+  screening_complete: boolean;
+  knowledge_base_status: "CONFIGURED" | "UNCONFIGURED";
+  knowledge_base_source: string | null;
+  knowledge_base_version: string | null;
+  screened_at: string;
+  allergy_status: AllergyAssessmentStatus;
+  screening_notice: string | null;
+  warnings: PrescriptionSafetyWarning[];
 }

@@ -21,6 +21,10 @@ const apiMocks = vi.hoisted(() => ({
   completeDoctorConsultation: vi.fn(),
   listMyInvestigations: vi.fn(),
   createMyInvestigation: vi.fn(),
+  getPatientAllergies: vi.fn(),
+  updatePatientAllergyStatus: vi.fn(),
+  addPatientAllergy: vi.fn(),
+  updatePatientAllergy: vi.fn(),
 }));
 
 vi.mock("@mediconnect/ui", async () => {
@@ -148,12 +152,24 @@ describe("DoctorConsultationsPage", () => {
     apiMocks.completeDoctorConsultation.mockReset();
     apiMocks.listMyInvestigations.mockReset();
     apiMocks.createMyInvestigation.mockReset();
+    apiMocks.getPatientAllergies.mockReset();
+    apiMocks.updatePatientAllergyStatus.mockReset();
+    apiMocks.addPatientAllergy.mockReset();
+    apiMocks.updatePatientAllergy.mockReset();
     apiMocks.listMyInvestigations.mockResolvedValue({
       items: [],
       total: 0,
       page: 1,
       page_size: 20,
       total_pages: 1,
+    });
+    apiMocks.getPatientAllergies.mockResolvedValue({
+      patient_id: 201,
+      hospital_id: 7,
+      allergy_status: "NotAssessed",
+      assessment_notes: null,
+      assessed_at: null,
+      items: [],
     });
   });
 
@@ -426,6 +442,88 @@ describe("DoctorConsultationsPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Complete Blood Count \(Lab\)/i)).toBeInTheDocument();
+    });
+  });
+
+  it("renders Allergy Assessment alongside SOAP sections, warns on NotAssessed, and persists status and known allergies", async () => {
+    apiMocks.listDoctorConsultations.mockResolvedValue({
+      items: [OPEN_SUMMARY],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      status_counts: { open: 1, completed: 0 },
+    });
+    apiMocks.listEligibleConsultationAppointments.mockResolvedValue([]);
+    apiMocks.getDoctorConsultationDetail.mockResolvedValue(OPEN_DETAIL);
+    apiMocks.updatePatientAllergyStatus.mockResolvedValue({
+      patient_id: 201,
+      hospital_id: 7,
+      allergy_status: "NoKnownAllergies",
+      assessment_notes: null,
+      assessed_at: "2027-01-10T10:15:00Z",
+      items: [],
+    });
+    apiMocks.addPatientAllergy.mockResolvedValue({
+      allergy_id: 901,
+      patient_id: 201,
+      hospital_id: 7,
+      allergen_name: "Penicillin",
+      normalized_allergen_code: null,
+      allergy_category: "Medication",
+      reaction: "Anaphylaxis",
+      severity: "Severe",
+      verification_status: "Confirmed",
+      clinical_notes: "Avoid all beta-lactams",
+      recorded_at: "2027-01-10T10:16:00Z",
+      created_by_doctor_id: 101,
+      updated_at: "2027-01-10T10:16:00Z",
+      is_active: true,
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Allergy Assessment" })).toBeInTheDocument();
+      expect(screen.getByText("Allergy Assessment Pending (Not Assessed)")).toBeInTheDocument();
+      expect(
+        screen.getByText(/Do not assume an empty allergy list means No Known Allergies/i),
+      ).toBeInTheDocument();
+    });
+
+    // Confirm No Known Allergies
+    fireEvent.click(screen.getByRole("button", { name: "Confirm No Known Allergies" }));
+    await waitFor(() => {
+      expect(apiMocks.updatePatientAllergyStatus).toHaveBeenCalledWith(201, {
+        allergy_status: "NoKnownAllergies",
+      });
+    });
+
+    // Select Known Allergies and record allergen details
+    fireEvent.click(screen.getByRole("button", { name: "Known Allergies" }));
+    fireEvent.change(screen.getByLabelText("Allergen Name *"), {
+      target: { value: "Penicillin" },
+    });
+    fireEvent.change(screen.getByLabelText("Severity"), {
+      target: { value: "Severe" },
+    });
+    fireEvent.change(screen.getByLabelText("Reaction"), {
+      target: { value: "Anaphylaxis" },
+    });
+    fireEvent.change(screen.getByLabelText("Clinical Notes"), {
+      target: { value: "Avoid all beta-lactams" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Allergy" }));
+
+    await waitFor(() => {
+      expect(apiMocks.addPatientAllergy).toHaveBeenCalledWith(201, {
+        allergen_name: "Penicillin",
+        allergy_category: "Medication",
+        severity: "Severe",
+        verification_status: "Confirmed",
+        reaction: "Anaphylaxis",
+        clinical_notes: "Avoid all beta-lactams",
+      });
     });
   });
 });

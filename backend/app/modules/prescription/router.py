@@ -3,13 +3,25 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_correlation_id
+from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError
+from app.database.session import get_db_session
+from app.modules.audit.models import AuditEvent
+from app.modules.consultation.models import Consultation
 from app.modules.hospital.context import HospitalContext
 from app.modules.hospital.dependencies import require_doctor_hospital_context
 from app.modules.patient.dependencies import get_source_ip
 from app.modules.prescription.dependencies import get_doctor_prescription_service
+from app.modules.prescription.models import Prescription
 from app.modules.prescription.pdf import build_prescription_pdf
+from app.modules.prescription.safety import (
+    MedicationKnowledgeProviderProtocol,
+    PrescriptionSafetyService,
+    get_medication_knowledge_provider,
+)
 from app.modules.prescription.schemas import (
     DoctorPrescriptionAmendRequest,
     DoctorPrescriptionCreateRequest,
@@ -17,8 +29,10 @@ from app.modules.prescription.schemas import (
     DoctorPrescriptionListResponse,
     DoctorPrescriptionWithdrawRequest,
     EligiblePrescriptionConsultationItem,
+    PrescriptionSafetyScreenResponse,
 )
 from app.modules.prescription.service import DoctorPrescriptionService
+from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import PrescriptionStatus
 
 router = APIRouter(prefix="/prescriptions", tags=["Prescriptions"])
@@ -55,6 +69,75 @@ def list_eligible_prescription_consultations(
     return service.list_eligible_consultations(context=context)
 
 
+@router.post("/me/safety-screen", response_model=PrescriptionSafetyScreenResponse)
+def screen_prescription_safety(
+    payload: DoctorPrescriptionCreateRequest,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+    provider: Annotated[
+        MedicationKnowledgeProviderProtocol, Depends(get_medication_knowledge_provider)
+    ],
+) -> PrescriptionSafetyScreenResponse:
+    """Run backend medication safety screening before issuing a prescription."""
+    if context.effective_role != RoleName.DOCTOR or context.doctor_id is None:
+        raise AuthorizationError("Authenticated doctor hospital context is required.")
+    consult = db.execute(
+        select(Consultation).where(
+            Consultation.hospital_id == context.hospital_id,
+            Consultation.doctor_id == context.doctor_id,
+            Consultation.consultation_id == payload.consultation_id,
+        )
+    ).scalar_one_or_none()
+    if consult is None:
+        raise NotFoundError(
+            f"Consultation {payload.consultation_id} was not found for your roster."
+        )
+    return PrescriptionSafetyService(db=db, provider=provider).screen(
+        hospital_id=context.hospital_id,
+        patient_id=int(consult.patient_id),
+        items=payload.items,
+    )
+
+
+def _enforce_safety_acknowledgement(
+    *,
+    db: Session,
+    context: HospitalContext,
+    patient_id: int,
+    items: list,
+    safety_acknowledgement: str | None,
+    provider: MedicationKnowledgeProviderProtocol,
+    exclude_prescription_id: int | None = None,
+) -> None:
+    screen_res = PrescriptionSafetyService(db=db, provider=provider).screen(
+        hospital_id=context.hospital_id,
+        patient_id=patient_id,
+        items=items,
+        exclude_prescription_id=exclude_prescription_id,
+    )
+    severe_warnings = [w for w in screen_res.warnings if w.requires_acknowledgement]
+    ack = (safety_acknowledgement or "").strip()
+    if severe_warnings and not ack:
+        summary = "; ".join(w.explanation for w in severe_warnings[:2])
+        raise ConflictError(
+            "Severe medication safety warnings require explicit clinical acknowledgement "
+            f"before issuing: {summary}"
+        )
+    if ack and screen_res.warnings:
+        db.add(
+            AuditEvent(
+                actor_user_id=context.user_id,
+                event_type="PrescriptionSafetyAcknowledged",
+                entity_name="Patient",
+                entity_id=str(patient_id),
+                event_summary=(
+                    f"Doctor acknowledged {len(screen_res.warnings)} safety warning(s): {ack}"
+                )[:500],
+                hospital_id=context.hospital_id,
+            )
+        )
+
+
 @router.post(
     "/me",
     response_model=DoctorPrescriptionDetailResponse,
@@ -64,10 +147,32 @@ def issue_prescription(
     payload: DoctorPrescriptionCreateRequest,
     context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
     service: Annotated[DoctorPrescriptionService, Depends(get_doctor_prescription_service)],
+    db: Annotated[Session, Depends(get_db_session)],
+    provider: Annotated[
+        MedicationKnowledgeProviderProtocol, Depends(get_medication_knowledge_provider)
+    ],
     source_ip: Annotated[str, Depends(get_source_ip)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> DoctorPrescriptionDetailResponse:
     """Issue a new e-prescription for a doctor-owned Open or Completed consultation."""
+    if context.effective_role != RoleName.DOCTOR or context.doctor_id is None:
+        raise AuthorizationError("Authenticated doctor hospital context is required.")
+    consult = db.execute(
+        select(Consultation).where(
+            Consultation.hospital_id == context.hospital_id,
+            Consultation.doctor_id == context.doctor_id,
+            Consultation.consultation_id == payload.consultation_id,
+        )
+    ).scalar_one_or_none()
+    if consult is not None:
+        _enforce_safety_acknowledgement(
+            db=db,
+            context=context,
+            patient_id=int(consult.patient_id),
+            items=payload.items,
+            safety_acknowledgement=payload.safety_acknowledgement,
+            provider=provider,
+        )
     return service.issue_prescription(
         context=context,
         payload=payload,
@@ -127,10 +232,33 @@ def amend_prescription(
     payload: DoctorPrescriptionAmendRequest,
     context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
     service: Annotated[DoctorPrescriptionService, Depends(get_doctor_prescription_service)],
+    db: Annotated[Session, Depends(get_db_session)],
+    provider: Annotated[
+        MedicationKnowledgeProviderProtocol, Depends(get_medication_knowledge_provider)
+    ],
     source_ip: Annotated[str, Depends(get_source_ip)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> DoctorPrescriptionDetailResponse:
     """Amend an Issued prescription atomically via a new superseding Issued record."""
+    if context.effective_role != RoleName.DOCTOR or context.doctor_id is None:
+        raise AuthorizationError("Authenticated doctor hospital context is required.")
+    rx = db.execute(
+        select(Prescription).where(
+            Prescription.hospital_id == context.hospital_id,
+            Prescription.doctor_id == context.doctor_id,
+            Prescription.prescription_id == prescription_id,
+        )
+    ).scalar_one_or_none()
+    if rx is not None:
+        _enforce_safety_acknowledgement(
+            db=db,
+            context=context,
+            patient_id=int(rx.patient_id),
+            items=payload.items,
+            safety_acknowledgement=payload.safety_acknowledgement,
+            provider=provider,
+            exclude_prescription_id=prescription_id,
+        )
     return service.amend_prescription(
         context=context,
         prescription_id=prescription_id,

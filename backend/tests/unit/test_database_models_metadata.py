@@ -502,6 +502,32 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "IsRead",
         "SentAt",
     ],
+    "PatientAllergyAssessment": [
+        "AssessmentID",
+        "PatientID",
+        "HospitalID",
+        "AllergyStatus",
+        "ClinicalNotes",
+        "AssessedByDoctorID",
+        "AssessedAt",
+        "UpdatedAt",
+    ],
+    "PatientAllergy": [
+        "AllergyID",
+        "PatientID",
+        "HospitalID",
+        "AllergenName",
+        "NormalizedAllergenCode",
+        "AllergyCategory",
+        "Reaction",
+        "Severity",
+        "VerificationStatus",
+        "ClinicalNotes",
+        "RecordedAt",
+        "CreatedByDoctorID",
+        "UpdatedAt",
+        "IsActive",
+    ],
 }
 
 EXPECTED_INDEXES = {
@@ -545,6 +571,7 @@ EXPECTED_INDEXES = {
     "IX_HospitalAnnouncement_Hospital_Active",
     "IX_ConversationThread_Doctor_Hospital",
     "IX_ThreadMessage_Thread_SentAt",
+    "IX_PatientAllergy_Patient_Hospital",
 }
 
 EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
@@ -656,19 +683,25 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("ConversationThread", "ConsultationID", "Consultation", "ConsultationID"),
     ("ThreadMessage", "ThreadID", "ConversationThread", "ThreadID"),
     ("ThreadMessage", "SenderUserID", "UserAccount", "UserID"),
+    ("PatientAllergyAssessment", "PatientID", "Patient", "PatientID"),
+    ("PatientAllergyAssessment", "HospitalID", "Hospital", "HospitalID"),
+    ("PatientAllergyAssessment", "AssessedByDoctorID", "Doctor", "DoctorID"),
+    ("PatientAllergy", "PatientID", "Patient", "PatientID"),
+    ("PatientAllergy", "HospitalID", "Hospital", "HospitalID"),
+    ("PatientAllergy", "CreatedByDoctorID", "Doctor", "DoctorID"),
 }
 
 
 def test_registry_exports_all_33_models() -> None:
-    assert len(registry.__all__) == 48
+    assert len(registry.__all__) == 50
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
 def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 48
+    assert len(tables) == 50
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 419
+    assert total_columns == 441
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
@@ -689,7 +722,7 @@ def test_exact_70_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 108
+    assert len(actual_fks) == 114
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
@@ -706,8 +739,8 @@ def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
                 assert isinstance(constraint.name, str)
                 check_constraints.append(constraint.name)
 
-    assert len(unique_constraints) == 31
-    assert len(check_constraints) == 55
+    assert len(unique_constraints) == 32
+    assert len(check_constraints) == 59
 
 
 def test_exact_19_secondary_filtered_and_covering_indexes() -> None:

@@ -5,6 +5,7 @@ import type {
   DoctorPrescriptionSummary,
   EligiblePrescriptionConsultationItem,
   PrescriptionItemInput,
+  PrescriptionSafetyScreenResponse,
 } from "@mediconnect/shared-types";
 import { StatePanel, StatusBadge, useTenantContext, type BadgeTone } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -397,11 +398,31 @@ function PrescriptionComposerPanel({
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [reviewItems, setReviewItems] = useState<PrescriptionItemInput[] | null>(null);
+  const [safetyReport, setSafetyReport] = useState<PrescriptionSafetyScreenResponse | null>(null);
+  const [safetyAck, setSafetyAck] = useState("");
 
   const selectedConsultation =
     eligibleConsultations.find((c) => c.consultation_id === selectedConsultationId) ??
     eligibleConsultations[0] ??
     null;
+
+  const patientAllergiesQuery = useQuery({
+    queryKey: ["doctor-patient-allergies", selectedConsultation?.patient_id ?? null],
+    queryFn: () => doctorApiClient.getPatientAllergies(selectedConsultation!.patient_id),
+    enabled: selectedConsultation !== null,
+    retry: false,
+  });
+
+  const screenMutation = useMutation({
+    mutationFn: (payload: DoctorPrescriptionCreateRequest) =>
+      doctorApiClient.screenPrescriptionSafety(payload),
+    onSuccess: (report) => {
+      setSafetyReport(report);
+    },
+    onError: () => {
+      setSafetyReport(null);
+    },
+  });
 
   useEffect(() => {
     if (!selectedConsultation) return;
@@ -465,7 +486,14 @@ function PrescriptionComposerPanel({
       return;
     }
     setFormError(null);
+    setSafetyAck("");
     setReviewItems(check.items);
+    if (typeof doctorApiClient.screenPrescriptionSafety === "function") {
+      screenMutation.mutate({
+        consultation_id: selectedConsultation.consultation_id,
+        items: check.items,
+      });
+    }
   };
 
   return (
@@ -554,6 +582,71 @@ function PrescriptionComposerPanel({
 
           <MedicationSafetyBanner warnings={safetyWarnings} />
 
+          {screenMutation.isPending && (
+            <p className="text-xs text-[#64748B]">Running backend medication safety screening...</p>
+          )}
+
+          {safetyReport && (
+            <div className="space-y-2.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[#0F172A]">
+                  Backend Safety Screening ({safetyReport.knowledge_base_status})
+                </span>
+                <StatusBadge
+                  tone={safetyReport.screening_complete ? "success" : "warning"}
+                >
+                  {safetyReport.screening_complete
+                    ? `${safetyReport.knowledge_base_source ?? "KB"} v${safetyReport.knowledge_base_version ?? "1"}`
+                    : "Screening Incomplete"}
+                </StatusBadge>
+              </div>
+              {safetyReport.screening_notice && (
+                <p className="text-[#475569]">{safetyReport.screening_notice}</p>
+              )}
+              {safetyReport.warnings.length > 0 && (
+                <ul className="space-y-1.5">
+                  {safetyReport.warnings.map((w, idx) => (
+                    <li
+                      key={idx}
+                      className={`rounded-lg border p-2.5 ${
+                        w.requires_acknowledgement
+                          ? "border-rose-300 bg-rose-50 text-rose-950"
+                          : "border-amber-200 bg-amber-50 text-amber-950"
+                      }`}
+                    >
+                      <p className="font-semibold">
+                        [{w.severity}] {w.warning_category}
+                        {w.affected_medications.length > 0
+                          ? ` · ${w.affected_medications.join(", ")}`
+                          : ""}
+                      </p>
+                      <p className="mt-0.5">{w.explanation}</p>
+                      <p className="mt-0.5 text-[10px] opacity-80">Source: {w.clinical_source}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {safetyReport.warnings.some((w) => w.requires_acknowledgement) && (
+                <div className="pt-1">
+                  <label
+                    htmlFor="rx-safety-ack"
+                    className="block font-semibold text-rose-900"
+                  >
+                    Clinical Acknowledgement Required *
+                  </label>
+                  <input
+                    id="rx-safety-ack"
+                    type="text"
+                    value={safetyAck}
+                    onChange={(e) => setSafetyAck(e.target.value)}
+                    placeholder="Document clinical rationale before overriding severe warning..."
+                    className="mt-1 w-full rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
@@ -565,11 +658,16 @@ function PrescriptionComposerPanel({
             </button>
             <button
               type="button"
-              disabled={isSubmitting}
+              disabled={
+                isSubmitting ||
+                (Boolean(safetyReport?.warnings.some((w) => w.requires_acknowledgement)) &&
+                  !safetyAck.trim())
+              }
               onClick={() =>
                 onIssue({
                   consultation_id: selectedConsultation.consultation_id,
                   items: reviewItems,
+                  ...(safetyAck.trim() ? { safety_acknowledgement: safetyAck.trim() } : {}),
                 })
               }
               className="rounded-lg bg-[#0B6F70] px-4 py-2 text-xs font-semibold text-white hover:bg-[#075557] disabled:opacity-60"
@@ -603,14 +701,55 @@ function PrescriptionComposerPanel({
           </div>
 
           {selectedConsultation && (
-            <div className="rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5 text-xs text-[#475569]">
-              <span className="font-semibold text-[#0F172A]">
-                {selectedConsultation.patient_name}
-              </span>{" "}
-              &middot; MRN: {selectedConsultation.medical_record_number ?? "Not assigned"} &middot;
-              DOB: {formatDate(selectedConsultation.date_of_birth)} &middot; Consultation:{" "}
-              {selectedConsultation.consultation_status} (Existing Rx:{" "}
-              {selectedConsultation.existing_prescription_count})
+            <div className="space-y-2">
+              <div className="rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5 text-xs text-[#475569]">
+                <span className="font-semibold text-[#0F172A]">
+                  {selectedConsultation.patient_name}
+                </span>{" "}
+                &middot; MRN: {selectedConsultation.medical_record_number ?? "Not assigned"} &middot;
+                DOB: {formatDate(selectedConsultation.date_of_birth)} &middot; Consultation:{" "}
+                {selectedConsultation.consultation_status} (Existing Rx:{" "}
+                {selectedConsultation.existing_prescription_count})
+              </div>
+              {patientAllergiesQuery.data && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[#0F172A]">Patient Allergy Status:</span>
+                      <StatusBadge
+                        tone={
+                          patientAllergiesQuery.data.allergy_status === "NoKnownAllergies"
+                            ? "success"
+                            : patientAllergiesQuery.data.allergy_status === "KnownAllergies"
+                              ? "danger"
+                              : "warning"
+                        }
+                      >
+                        {patientAllergiesQuery.data.allergy_status}
+                      </StatusBadge>
+                    </div>
+                    {patientAllergiesQuery.data.items.filter((a) => a.is_active).length > 0 && (
+                      <span className="text-rose-800 font-medium">
+                        Active:{" "}
+                        {patientAllergiesQuery.data.items
+                          .filter((a) => a.is_active)
+                          .map((a) => `${a.allergen_name} (${a.severity})`)
+                          .join(", ")}
+                      </span>
+                    )}
+                  </div>
+                  {patientAllergiesQuery.data.allergy_status === "NotAssessed" && (
+                    <div
+                      role="status"
+                      className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-900"
+                    >
+                      <span className="font-semibold">Warning:</span> Patient allergies are{" "}
+                      <strong>Not Assessed</strong>. Do not assume an empty allergy list means No
+                      Known Allergies.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

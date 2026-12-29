@@ -131,6 +131,11 @@ import type {
   HospitalWaitingListResponse,
   HospitalWaitingListUpdateRequest,
   NameChangeDecisionRequest,
+  PatientAllergyCreateRequest,
+  PatientAllergyItem,
+  PatientAllergyStatusUpdateRequest,
+  PatientAllergySummaryResponse,
+  PatientAllergyUpdateRequest,
   PatientConsentsResponse,
   PatientConsentUpdateRequest,
   PatientProfile,
@@ -188,6 +193,7 @@ import type {
   PlatformUserListResponse,
   PlatformUserRestoreRequest,
   PlatformUserRoleAssignRequest,
+  PrescriptionSafetyScreenResponse,
   PlatformUserSummary,
   RoleName,
   SlotGenerateRequest,
@@ -867,6 +873,23 @@ export interface MediConnectApiClient {
     threadId: number,
     payload: DoctorMessageSendRequest,
   ) => Promise<ThreadMessageItem>;
+  getPatientAllergies: (patientId: number) => Promise<PatientAllergySummaryResponse>;
+  updatePatientAllergyStatus: (
+    patientId: number,
+    payload: PatientAllergyStatusUpdateRequest,
+  ) => Promise<PatientAllergySummaryResponse>;
+  addPatientAllergy: (
+    patientId: number,
+    payload: PatientAllergyCreateRequest,
+  ) => Promise<PatientAllergyItem>;
+  updatePatientAllergy: (
+    patientId: number,
+    allergyId: number,
+    payload: PatientAllergyUpdateRequest,
+  ) => Promise<PatientAllergyItem>;
+  screenPrescriptionSafety: (
+    payload: DoctorPrescriptionCreateRequest,
+  ) => Promise<PrescriptionSafetyScreenResponse>;
   listMyInvestigations: (params?: {
     patient_id?: number;
     investigation_status?: InvestigationStatus;
@@ -2770,6 +2793,52 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     ): Promise<ThreadMessageItem> {
       const response = await http.post<ThreadMessageItem>(
         `/api/v1/messaging/me/threads/${threadId}/messages`,
+        payload,
+      );
+      return response.data;
+    },
+    async getPatientAllergies(patientId: number): Promise<PatientAllergySummaryResponse> {
+      const response = await http.get<PatientAllergySummaryResponse>(
+        `/api/v1/doctors/me/patients/${patientId}/allergies`,
+      );
+      return response.data;
+    },
+    async updatePatientAllergyStatus(
+      patientId: number,
+      payload: PatientAllergyStatusUpdateRequest,
+    ): Promise<PatientAllergySummaryResponse> {
+      const response = await http.put<PatientAllergySummaryResponse>(
+        `/api/v1/doctors/me/patients/${patientId}/allergies/status`,
+        payload,
+      );
+      return response.data;
+    },
+    async addPatientAllergy(
+      patientId: number,
+      payload: PatientAllergyCreateRequest,
+    ): Promise<PatientAllergyItem> {
+      const response = await http.post<PatientAllergyItem>(
+        `/api/v1/doctors/me/patients/${patientId}/allergies`,
+        payload,
+      );
+      return response.data;
+    },
+    async updatePatientAllergy(
+      patientId: number,
+      allergyId: number,
+      payload: PatientAllergyUpdateRequest,
+    ): Promise<PatientAllergyItem> {
+      const response = await http.patch<PatientAllergyItem>(
+        `/api/v1/doctors/me/patients/${patientId}/allergies/${allergyId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async screenPrescriptionSafety(
+      payload: DoctorPrescriptionCreateRequest,
+    ): Promise<PrescriptionSafetyScreenResponse> {
+      const response = await http.post<PrescriptionSafetyScreenResponse>(
+        "/api/v1/prescriptions/me/safety-screen",
         payload,
       );
       return response.data;

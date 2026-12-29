@@ -9,6 +9,7 @@ import type {
 import { StatePanel, StatusBadge, useTenantContext, type BadgeTone } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
+import { PatientAllergyAssessmentPanel } from "../../components/PatientAllergyAssessmentPanel";
 import { doctorApiClient } from "../../lib/api";
 
 const PAGE_SIZE = 10;
@@ -511,6 +512,22 @@ function ConsultationDetailPanel({
           </form>
         </section>
       )}
+
+      <section
+        aria-label="Allergy Assessment"
+        className="rounded-xl border border-[#E5EAF0] bg-white p-6 shadow-sm"
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold text-[#0F172A]">Allergy Assessment</h3>
+            <p className="mt-0.5 text-xs text-[#64748B]">
+              Review or update the patient&apos;s hospital-scoped allergy status alongside SOAP documentation.
+            </p>
+          </div>
+          {!isOpen && <StatusBadge tone="neutral">Read-Only (Completed)</StatusBadge>}
+        </div>
+        <PatientAllergyAssessmentPanel patientId={detail.patient_id} readOnly={!isOpen} />
+      </section>
 
       <section className="rounded-xl border border-[#E5EAF0] bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
