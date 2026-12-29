@@ -15,7 +15,7 @@ from sqlalchemy import pool
 from app.core.config import get_settings
 from app.database import models as _models  # noqa: F401  # Register all 27 ORM models
 from app.database.base import Base
-from app.database.connection import create_database_engine
+from app.database.connection import connect_with_serverless_retry, create_database_engine
 
 config = context.config
 
@@ -51,7 +51,12 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
 
-    with connectable.connect() as connection:
+    connection, _attempts = connect_with_serverless_retry(
+        connectable,
+        max_attempts=max(3, settings.db_init_max_retries),
+        base_delay_seconds=max(2.0, settings.db_init_retry_delay_seconds),
+    )
+    try:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
@@ -61,6 +66,8 @@ def run_migrations_online() -> None:
 
         with context.begin_transaction():
             context.run_migrations()
+    finally:
+        connection.close()
 
     connectable.dispose()
 
