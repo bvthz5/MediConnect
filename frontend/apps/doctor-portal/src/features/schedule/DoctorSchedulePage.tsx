@@ -1,9 +1,10 @@
 import type {
   DoctorScheduleResponse,
   DoctorScheduleSlotItem,
+  DoctorWorkingHourInput,
 } from "@mediconnect/shared-types";
 import { StatePanel, StatusBadge, useTenantContext, type BadgeTone } from "@mediconnect/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { doctorApiClient } from "../../lib/api";
 import { DoctorAvailabilityManagementSection } from "./DoctorAvailabilityManagementSection";
@@ -47,9 +48,15 @@ function ScheduleSkeleton() {
 
 interface SlotRowProps {
   slot: DoctorScheduleSlotItem;
+  isUpdating?: boolean;
+  onToggleStatus?: (slotId: number, nextStatus: "Available" | "Blocked") => void;
 }
 
-function SlotRow({ slot }: SlotRowProps) {
+function SlotRow({ slot, isUpdating = false, onToggleStatus }: SlotRowProps) {
+  const canToggle =
+    onToggleStatus && (slot.slot_status === "Available" || slot.slot_status === "Blocked");
+  const nextStatus = slot.slot_status === "Available" ? "Blocked" : "Available";
+
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E5EAF0] bg-[#F5F7F9] px-4 py-3">
       <div>
@@ -73,9 +80,31 @@ function SlotRow({ slot }: SlotRowProps) {
           </StatusBadge>
         )}
         <StatusBadge tone={getSlotTone(slot.slot_status)}>{slot.slot_status}</StatusBadge>
+        {canToggle && (
+          <button
+            type="button"
+            disabled={isUpdating}
+            onClick={() => onToggleStatus(slot.slot_id, nextStatus)}
+            className="rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#14243A] hover:bg-slate-50 disabled:opacity-50"
+          >
+            {slot.slot_status === "Available" ? "Block Slot" : "Unblock Slot"}
+          </button>
+        )}
       </div>
     </li>
   );
+}
+
+function addMinutesToTime(hhmm: string, minutes: number): string | null {
+  const [hStr, mStr] = hhmm.split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+  const total = h * 60 + m + minutes;
+  if (total >= 24 * 60) return null;
+  const endH = String(Math.floor(total / 60)).padStart(2, "0");
+  const endM = String(total % 60).padStart(2, "0");
+  return `${endH}:${endM}`;
 }
 
 interface ScheduleContentProps {
@@ -104,6 +133,71 @@ function ScheduleContent({
   onRefreshSchedule,
 }: ScheduleContentProps) {
   const [requestTab, setRequestTab] = useState<RequestStatusFilter>("all");
+  const [showAddSlotForm, setShowAddSlotForm] = useState(false);
+  const [newSlotStart, setNewSlotStart] = useState("09:00");
+  const [newSlotDuration, setNewSlotDuration] = useState<number>(
+    schedule.settings.slot_duration_minutes || 30,
+  );
+  const [slotActionError, setSlotActionError] = useState<string | null>(null);
+  const [editingHours, setEditingHours] = useState(false);
+  const [draftHours, setDraftHours] = useState<DoctorWorkingHourInput[]>(() =>
+    schedule.working_hours.map((wh) => ({
+      day_of_week: wh.day_of_week,
+      start_time: formatTimeShort(wh.start_time),
+      end_time: formatTimeShort(wh.end_time),
+      is_active: wh.is_active,
+    })),
+  );
+  const [hoursError, setHoursError] = useState<string | null>(null);
+
+  const createSlotMutation = useMutation({
+    mutationFn: (payload: { slot_date: string; start_time: string; end_time: string }) =>
+      doctorApiClient.createDoctorSlot(payload),
+    onSuccess: () => {
+      setSlotActionError(null);
+      setShowAddSlotForm(false);
+      onRefreshSchedule();
+    },
+    onError: (err) => {
+      setSlotActionError(
+        err instanceof Error ? err.message : "Unable to create slot due to a scheduling conflict.",
+      );
+    },
+  });
+
+  const toggleSlotMutation = useMutation({
+    mutationFn: ({
+      slotId,
+      slotStatus,
+    }: {
+      slotId: number;
+      slotStatus: "Available" | "Blocked";
+    }) => doctorApiClient.updateDoctorSlotStatus(slotId, { slot_status: slotStatus }),
+    onSuccess: () => {
+      setSlotActionError(null);
+      onRefreshSchedule();
+    },
+    onError: (err) => {
+      setSlotActionError(
+        err instanceof Error ? err.message : "Unable to update slot status.",
+      );
+    },
+  });
+
+  const updateHoursMutation = useMutation({
+    mutationFn: (workingHours: DoctorWorkingHourInput[]) =>
+      doctorApiClient.updateDoctorWorkingHours({ working_hours: workingHours }),
+    onSuccess: () => {
+      setHoursError(null);
+      setEditingHours(false);
+      onRefreshSchedule();
+    },
+    onError: (err) => {
+      setHoursError(
+        err instanceof Error ? err.message : "Unable to save weekly working hours.",
+      );
+    },
+  });
 
   const slotsByDate = useMemo(() => {
     const grouped = new Map<string, DoctorScheduleSlotItem[]>();
@@ -289,10 +383,104 @@ function ScheduleContent({
                   : ""}
               </p>
             </div>
-            <span className="rounded-full bg-[#EAF7F5] px-2.5 py-0.5 text-xs font-semibold text-[#0B6F70]">
-              {selectedDaySlots.length} {selectedDaySlots.length === 1 ? "slot" : "slots"}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-[#EAF7F5] px-2.5 py-0.5 text-xs font-semibold text-[#0B6F70]">
+                {selectedDaySlots.length} {selectedDaySlots.length === 1 ? "slot" : "slots"}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddSlotForm((prev) => !prev);
+                  setSlotActionError(null);
+                }}
+                className="rounded-lg border border-[#0B6F70] bg-white px-3 py-1 text-xs font-semibold text-[#0B6F70] hover:bg-[#EAF7F5]"
+              >
+                {showAddSlotForm ? "Cancel" : "Add Time Slot"}
+              </button>
+            </div>
           </div>
+
+          {showAddSlotForm && (
+            <div className="mt-4 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-4 space-y-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label
+                    htmlFor="new-slot-start"
+                    className="block text-[11px] font-semibold text-[#14243A]"
+                  >
+                    Start Time
+                  </label>
+                  <input
+                    id="new-slot-start"
+                    type="time"
+                    value={newSlotStart}
+                    onChange={(e) => setNewSlotStart(e.target.value)}
+                    className="mt-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="new-slot-duration"
+                    className="block text-[11px] font-semibold text-[#14243A]"
+                  >
+                    Consultation Duration
+                  </label>
+                  <select
+                    id="new-slot-duration"
+                    value={newSlotDuration}
+                    onChange={(e) => setNewSlotDuration(Number(e.target.value))}
+                    className="mt-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+                  >
+                    <option value={15}>15 minutes</option>
+                    <option value={20}>20 minutes</option>
+                    <option value={30}>30 minutes</option>
+                    <option value={45}>45 minutes</option>
+                    <option value={60}>60 minutes</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={createSlotMutation.isPending}
+                  onClick={() => {
+                    const computedEnd = addMinutesToTime(newSlotStart, newSlotDuration);
+                    if (!computedEnd) {
+                      setSlotActionError("Slot end time must stay within the same day.");
+                      return;
+                    }
+                    const overlapsLocal = selectedDaySlots.some((s) => {
+                      const sStart = formatTimeShort(s.start_time);
+                      const sEnd = formatTimeShort(s.end_time);
+                      return sStart < computedEnd && sEnd > newSlotStart;
+                    });
+                    if (overlapsLocal) {
+                      setSlotActionError(
+                        `Time slot ${newSlotStart}–${computedEnd} overlaps with an existing slot on ${anchorDate}.`,
+                      );
+                      return;
+                    }
+                    setSlotActionError(null);
+                    createSlotMutation.mutate({
+                      slot_date: anchorDate,
+                      start_time: `${newSlotStart}:00`,
+                      end_time: `${computedEnd}:00`,
+                    });
+                  }}
+                  className="rounded-lg bg-[#0B6F70] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#075557] disabled:opacity-60"
+                >
+                  {createSlotMutation.isPending ? "Adding..." : "Create Slot"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {slotActionError && (
+            <div
+              role="alert"
+              className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
+            >
+              {slotActionError}
+            </div>
+          )}
 
           {selectedDayHoliday && (
             <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
@@ -320,7 +508,14 @@ function ScheduleContent({
           ) : (
             <ul className="mt-4 space-y-2.5">
               {selectedDaySlots.map((slot) => (
-                <SlotRow key={slot.slot_id} slot={slot} />
+                <SlotRow
+                  key={slot.slot_id}
+                  slot={slot}
+                  isUpdating={toggleSlotMutation.isPending}
+                  onToggleStatus={(slotId, slotStatus) =>
+                    toggleSlotMutation.mutate({ slotId, slotStatus })
+                  }
+                />
               ))}
             </ul>
           )}
@@ -473,13 +668,132 @@ function ScheduleContent({
       {/* Working Hours & Breaks + Holidays/Leave/Requests */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-[#E5EAF0] bg-white p-6 shadow-xs">
-          <h3 className="text-base font-semibold text-[#14243A]">
-            Working Days, Hours &amp; Breaks
-          </h3>
-          <p className="mt-1 text-xs text-[#66758A]">
-            Weekly schedule configured by your hospital administrator. Breaks are derived from gaps
-            between shifts on the same day.
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-base font-semibold text-[#14243A]">
+                Working Days, Hours &amp; Breaks
+              </h3>
+              <p className="mt-1 text-xs text-[#66758A]">
+                Manage recurring weekly shifts. Add separate morning and afternoon intervals on the
+                same day to configure break periods.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingHours((prev) => !prev);
+                setHoursError(null);
+              }}
+              className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#14243A] hover:bg-slate-50"
+            >
+              {editingHours ? "Cancel Edit" : "Edit Weekly Hours"}
+            </button>
+          </div>
+
+          {editingHours && (
+            <div className="mt-4 space-y-3 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-4">
+              {draftHours.map((item, idx) => (
+                <div key={idx} className="flex flex-wrap items-center gap-2 text-xs">
+                  <select
+                    aria-label={`Weekday ${idx + 1}`}
+                    value={item.day_of_week}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setDraftHours((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, day_of_week: val } : row)),
+                      );
+                    }}
+                    className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-1.5"
+                  >
+                    {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                      <option key={d} value={d}>
+                        {getWeekdayLabel(d)}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="time"
+                    aria-label={`Start Time ${idx + 1}`}
+                    value={item.start_time.slice(0, 5)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftHours((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, start_time: val } : row)),
+                      );
+                    }}
+                    className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-1.5"
+                  />
+                  <span>to</span>
+                  <input
+                    type="time"
+                    aria-label={`End Time ${idx + 1}`}
+                    value={item.end_time.slice(0, 5)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftHours((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, end_time: val } : row)),
+                      );
+                    }}
+                    className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-1.5"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDraftHours((prev) => prev.filter((_, i) => i !== idx))}
+                    className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+
+              {hoursError && (
+                <p role="alert" className="text-xs font-medium text-rose-700">
+                  {hoursError}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftHours((prev) => [
+                      ...prev,
+                      { day_of_week: 1, start_time: "09:00", end_time: "12:00", is_active: true },
+                    ])
+                  }
+                  className="rounded-lg border border-[#0B6F70] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B6F70]"
+                >
+                  Add Interval
+                </button>
+                <button
+                  type="button"
+                  disabled={updateHoursMutation.isPending}
+                  onClick={() => {
+                    for (const row of draftHours) {
+                      if (row.end_time <= row.start_time) {
+                        setHoursError(
+                          `End time must be after start time on ${getWeekdayLabel(row.day_of_week)}.`,
+                        );
+                        return;
+                      }
+                    }
+                    setHoursError(null);
+                    updateHoursMutation.mutate(
+                      draftHours.map((r) => ({
+                        day_of_week: r.day_of_week,
+                        start_time: r.start_time.length === 5 ? `${r.start_time}:00` : r.start_time,
+                        end_time: r.end_time.length === 5 ? `${r.end_time}:00` : r.end_time,
+                        is_active: true,
+                      })),
+                    );
+                  }}
+                  className="rounded-lg bg-[#1E40AF] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1E3A8A] disabled:opacity-60"
+                >
+                  {updateHoursMutation.isPending ? "Saving..." : "Save Weekly Hours"}
+                </button>
+              </div>
+            </div>
+          )}
 
           {schedule.working_hours.length === 0 ? (
             <StatePanel

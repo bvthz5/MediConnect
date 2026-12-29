@@ -15,6 +15,11 @@ from app.modules.scheduling.schemas import (
     DoctorAvailabilityRequestItem,
     DoctorAvailabilityRequestListResponse,
     DoctorScheduleResponse,
+    DoctorScheduleSlotItem,
+    DoctorScheduleWorkingHourItem,
+    DoctorSlotCreateRequest,
+    DoctorSlotStatusUpdateRequest,
+    DoctorWorkingHoursUpdateRequest,
 )
 from app.modules.scheduling.service import DoctorSchedulingService
 from app.shared.constants.statuses import AvailabilityRequestStatus, AvailabilityRequestType
@@ -85,5 +90,56 @@ def withdraw_my_availability_request(
     return service.withdraw_my_availability_request(
         context=context,
         request_id=request_id,
+        correlation_id=correlation_id,
+    )
+
+
+@router.put("/me/working-hours", response_model=list[DoctorScheduleWorkingHourItem])
+def update_my_working_hours(
+    payload: DoctorWorkingHoursUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    service: Annotated[DoctorSchedulingService, Depends(get_doctor_scheduling_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> list[DoctorScheduleWorkingHourItem]:
+    """Update recurring weekly working hours for the authenticated doctor."""
+    return service.update_my_working_hours(
+        context=context,
+        payload=payload,
+        correlation_id=correlation_id,
+    )
+
+
+@router.post(
+    "/me/slots",
+    response_model=DoctorScheduleSlotItem,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_my_slot(
+    payload: DoctorSlotCreateRequest,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    service: Annotated[DoctorSchedulingService, Depends(get_doctor_scheduling_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DoctorScheduleSlotItem:
+    """Create an individual appointment slot with overlap and conflict checks."""
+    return service.create_my_slot(
+        context=context,
+        payload=payload,
+        correlation_id=correlation_id,
+    )
+
+
+@router.patch("/me/slots/{slot_id}", response_model=DoctorScheduleSlotItem)
+def update_my_slot_status(
+    slot_id: int,
+    payload: DoctorSlotStatusUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    service: Annotated[DoctorSchedulingService, Depends(get_doctor_scheduling_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> DoctorScheduleSlotItem:
+    """Toggle an individual unbooked slot between Available and Blocked."""
+    return service.update_my_slot_status(
+        context=context,
+        slot_id=slot_id,
+        payload=payload,
         correlation_id=correlation_id,
     )

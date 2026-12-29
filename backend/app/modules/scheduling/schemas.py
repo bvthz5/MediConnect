@@ -206,3 +206,90 @@ class DoctorAvailabilityRequestActionResponse(BaseModel):
     blocked_slots_created: int = 0
     preserved_slots_count: int = 0
     message: str
+
+
+_WEEKDAY_NAMES = {
+    1: "Monday",
+    2: "Tuesday",
+    3: "Wednesday",
+    4: "Thursday",
+    5: "Friday",
+    6: "Saturday",
+    7: "Sunday",
+}
+
+
+class DoctorWorkingHourInput(BaseModel):
+    """Single recurring weekday working interval submitted by the doctor."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    day_of_week: int = Field(ge=1, le=7)
+    start_time: time
+    end_time: time
+    is_active: bool = True
+
+    @model_validator(mode="after")
+    def validate_time_range(self) -> "DoctorWorkingHourInput":
+        if self.end_time <= self.start_time:
+            raise ValueError("Working hour end_time must be after start_time.")
+        return self
+
+
+class DoctorWorkingHoursUpdateRequest(BaseModel):
+    """Replace the doctor's recurring weekly working hours for the active hospital."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    working_hours: list[DoctorWorkingHourInput] = Field(max_length=35)
+
+    @model_validator(mode="after")
+    def validate_no_overlaps(self) -> "DoctorWorkingHoursUpdateRequest":
+        by_day: dict[int, list[DoctorWorkingHourInput]] = {}
+        for item in self.working_hours:
+            if not item.is_active:
+                continue
+            by_day.setdefault(item.day_of_week, []).append(item)
+
+        for day, intervals in by_day.items():
+            ordered = sorted(intervals, key=lambda x: (x.start_time, x.end_time))
+            for idx in range(1, len(ordered)):
+                prev = ordered[idx - 1]
+                curr = ordered[idx]
+                if curr.start_time < prev.end_time:
+                    day_name = _WEEKDAY_NAMES.get(day, f"Day {day}")
+                    prev_range = (
+                        f"{prev.start_time.strftime('%H:%M')}-{prev.end_time.strftime('%H:%M')}"
+                    )
+                    curr_range = (
+                        f"{curr.start_time.strftime('%H:%M')}-{curr.end_time.strftime('%H:%M')}"
+                    )
+                    raise ValueError(
+                        f"Working hours on {day_name} overlap between "
+                        f"{prev_range} and {curr_range}."
+                    )
+        return self
+
+
+class DoctorSlotCreateRequest(BaseModel):
+    """Create an individual bookable appointment slot for the active hospital."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slot_date: date
+    start_time: time
+    end_time: time
+
+    @model_validator(mode="after")
+    def validate_time_range(self) -> "DoctorSlotCreateRequest":
+        if self.end_time <= self.start_time:
+            raise ValueError("Slot end_time must be after start_time.")
+        return self
+
+
+class DoctorSlotStatusUpdateRequest(BaseModel):
+    """Toggle an individual slot between Available and Blocked."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slot_status: Literal["Available", "Blocked"]

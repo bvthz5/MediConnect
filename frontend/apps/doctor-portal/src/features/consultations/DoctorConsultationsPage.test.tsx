@@ -19,6 +19,8 @@ const apiMocks = vi.hoisted(() => ({
   getDoctorConsultationDetail: vi.fn(),
   addDoctorConsultationNote: vi.fn(),
   completeDoctorConsultation: vi.fn(),
+  listMyInvestigations: vi.fn(),
+  createMyInvestigation: vi.fn(),
 }));
 
 vi.mock("@mediconnect/ui", async () => {
@@ -144,6 +146,15 @@ describe("DoctorConsultationsPage", () => {
     apiMocks.getDoctorConsultationDetail.mockReset();
     apiMocks.addDoctorConsultationNote.mockReset();
     apiMocks.completeDoctorConsultation.mockReset();
+    apiMocks.listMyInvestigations.mockReset();
+    apiMocks.createMyInvestigation.mockReset();
+    apiMocks.listMyInvestigations.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+    });
   });
 
   it("renders consultations, eligible appointments, versioned note editor, and completion lock", async () => {
@@ -196,14 +207,17 @@ describe("DoctorConsultationsPage", () => {
     expect(screen.getByText("Liam Rivera")).toBeInTheDocument();
     expect(screen.getByText(/Version 1/i)).toBeInTheDocument();
     expect(screen.getByText(/Previous Consultation History \(1\)/i)).toBeInTheDocument();
-    expect(screen.getByText("Author Clinical Note (Version 2)")).toBeInTheDocument();
+    expect(screen.getByText("Author SOAP Clinical Note (Version 2)")).toBeInTheDocument();
 
-    // Update note -> saves v2
-    fireEvent.change(screen.getByLabelText("Symptoms"), {
+    // Update SOAP note -> saves v2
+    fireEvent.change(screen.getByLabelText("Subjective (Symptoms)"), {
       target: { value: "Mild chest tightness improved" },
     });
     fireEvent.change(screen.getByLabelText("Assessment / Clinical Notes"), {
       target: { value: "Stable" },
+    });
+    fireEvent.change(screen.getByLabelText("Plan (Treatment & Follow-up)"), {
+      target: { value: "Continue current meds and follow up in 2 weeks" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save Note (v2)" }));
 
@@ -212,16 +226,29 @@ describe("DoctorConsultationsPage", () => {
         symptoms: "Mild chest tightness improved",
         clinical_observations: "BP 120/80",
         assessment_notes: "Stable",
+        subjective: "Mild chest tightness improved",
+        objective: "BP 120/80",
+        assessment: "Stable",
+        plan: "Continue current meds and follow up in 2 weeks",
       });
     });
 
-    // Complete consultation -> locks note form
+    // Complete consultation -> requires digital attestation, then locks note form
     fireEvent.click(screen.getByRole("button", { name: "Complete Consultation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Completion" }));
+    expect(apiMocks.completeDoctorConsultation).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByLabelText(
+        /I digitally attest that I personally conducted this consultation and reviewed the clinical notes\./i,
+      ),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Confirm Completion" }));
 
     await waitFor(() => {
       expect(apiMocks.completeDoctorConsultation).toHaveBeenCalledWith(401, {
         completion_summary: null,
+        digital_attestation: true,
       });
     });
 
@@ -296,5 +323,109 @@ describe("DoctorConsultationsPage", () => {
     tenantMock.selectedHospitalId = null;
     renderPage();
     expect(screen.getByText("No Active Hospital Selected")).toBeInTheDocument();
+  });
+
+  it("displays linked investigations and orders a new investigation from an open consultation", async () => {
+    apiMocks.listDoctorConsultations.mockResolvedValue({
+      items: [OPEN_SUMMARY],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      status_counts: { open: 1, completed: 0 },
+    });
+    apiMocks.listEligibleConsultationAppointments.mockResolvedValue([]);
+    apiMocks.getDoctorConsultationDetail.mockResolvedValue(OPEN_DETAIL);
+    apiMocks.listMyInvestigations
+      .mockResolvedValueOnce({
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 20,
+        total_pages: 1,
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            investigation_request_id: 901,
+            hospital_id: 7,
+            patient_id: 201,
+            patient_name: "Maya Alpha",
+            medical_record_number: "MRN-A-100",
+            doctor_id: 101,
+            doctor_name: "Dr. Emerin John",
+            consultation_id: 401,
+            investigation_category: "Lab",
+            test_name: "Complete Blood Count",
+            priority: "Urgent",
+            investigation_status: "Ordered",
+            clinical_indication: "Fever workup",
+            result_summary: null,
+            interpretation_notes: null,
+            ordered_at: "2027-01-10T10:15:00Z",
+            completed_at: null,
+            reviewed_at: null,
+            documents: [],
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        total_pages: 1,
+      });
+    apiMocks.createMyInvestigation.mockResolvedValue({
+      investigation_request_id: 901,
+      hospital_id: 7,
+      patient_id: 201,
+      patient_name: "Maya Alpha",
+      medical_record_number: "MRN-A-100",
+      doctor_id: 101,
+      doctor_name: "Dr. Emerin John",
+      consultation_id: 401,
+      investigation_category: "Lab",
+      test_name: "Complete Blood Count",
+      priority: "Urgent",
+      investigation_status: "Ordered",
+      clinical_indication: "Fever workup",
+      result_summary: null,
+      interpretation_notes: null,
+      ordered_at: "2027-01-10T10:15:00Z",
+      completed_at: null,
+      reviewed_at: null,
+      documents: [],
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Linked Investigations (0)")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Order Investigation" }));
+    fireEvent.change(screen.getByLabelText("Investigation Test Name"), {
+      target: { value: "Complete Blood Count" },
+    });
+    fireEvent.change(screen.getByLabelText("Investigation Priority"), {
+      target: { value: "Urgent" },
+    });
+    fireEvent.change(screen.getByLabelText("Investigation Indication"), {
+      target: { value: "Fever workup" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Submit Order" }));
+
+    await waitFor(() => {
+      expect(apiMocks.createMyInvestigation).toHaveBeenCalledWith({
+        patient_id: 201,
+        consultation_id: 401,
+        investigation_category: "Lab",
+        test_name: "Complete Blood Count",
+        priority: "Urgent",
+        clinical_indication: "Fever workup",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Complete Blood Count \(Lab\)/i)).toBeInTheDocument();
+    });
   });
 });

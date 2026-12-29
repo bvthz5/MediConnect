@@ -2,13 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, Response, status
 
 from app.core.dependencies import get_correlation_id
 from app.modules.hospital.context import HospitalContext
 from app.modules.hospital.dependencies import require_doctor_hospital_context
 from app.modules.patient.dependencies import get_source_ip
 from app.modules.prescription.dependencies import get_doctor_prescription_service
+from app.modules.prescription.pdf import build_prescription_pdf
 from app.modules.prescription.schemas import (
     DoctorPrescriptionAmendRequest,
     DoctorPrescriptionCreateRequest,
@@ -87,6 +88,32 @@ def get_my_prescription_detail(
         context=context,
         prescription_id=prescription_id,
         source_ip=source_ip,
+    )
+
+
+@router.get("/me/{prescription_id}/pdf")
+def download_my_prescription_pdf(
+    prescription_id: int,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    service: Annotated[DoctorPrescriptionService, Depends(get_doctor_prescription_service)],
+    source_ip: Annotated[str, Depends(get_source_ip)],
+) -> Response:
+    """Generate and download a printable PDF for a doctor-owned prescription."""
+    detail = service.get_my_prescription_detail(
+        context=context,
+        prescription_id=prescription_id,
+        source_ip=source_ip,
+    )
+    pdf_bytes = build_prescription_pdf(detail)
+    safe_number = "".join(ch for ch in detail.prescription_number if ch.isalnum() or ch in "-_")
+    filename = f"{safe_number or f'prescription-{prescription_id}'}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

@@ -13,21 +13,37 @@ def format_consultation_note_text(
     symptoms: str | None = None,
     clinical_observations: str | None = None,
     assessment_notes: str | None = None,
+    subjective: str | None = None,
+    objective: str | None = None,
+    assessment: str | None = None,
+    plan: str | None = None,
     note_text: str | None = None,
 ) -> str:
-    """Format labeled clinical sections into a single immutable NoteText payload."""
+    """Format labeled SOAP or legacy clinical sections into a single immutable NoteText payload."""
     parts: list[str] = []
-    cleaned_symptoms = symptoms.strip() if symptoms else ""
-    cleaned_obs = clinical_observations.strip() if clinical_observations else ""
-    cleaned_assessment = assessment_notes.strip() if assessment_notes else ""
+    s_text = (subjective if subjective and subjective.strip() else symptoms) or ""
+    o_text = (objective if objective and objective.strip() else clinical_observations) or ""
+    a_text = (assessment if assessment and assessment.strip() else assessment_notes) or ""
+    p_text = (plan or "").strip()
     cleaned_raw = note_text.strip() if note_text else ""
 
-    if cleaned_symptoms:
-        parts.append(f"Symptoms:\n{cleaned_symptoms}")
-    if cleaned_obs:
-        parts.append(f"Clinical Observations:\n{cleaned_obs}")
-    if cleaned_assessment:
-        parts.append(f"Assessment / Clinical Notes:\n{cleaned_assessment}")
+    has_soap = any(v is not None for v in (subjective, objective, assessment, plan))
+    if has_soap:
+        if s_text.strip():
+            parts.append(f"Subjective:\n{s_text.strip()}")
+        if o_text.strip():
+            parts.append(f"Objective:\n{o_text.strip()}")
+        if a_text.strip():
+            parts.append(f"Assessment:\n{a_text.strip()}")
+        if p_text:
+            parts.append(f"Plan:\n{p_text}")
+    else:
+        if s_text.strip():
+            parts.append(f"Symptoms:\n{s_text.strip()}")
+        if o_text.strip():
+            parts.append(f"Clinical Observations:\n{o_text.strip()}")
+        if a_text.strip():
+            parts.append(f"Assessment / Clinical Notes:\n{a_text.strip()}")
 
     combined = "\n\n".join(parts) if parts else cleaned_raw
 
@@ -38,19 +54,24 @@ def format_consultation_note_text(
     return combined
 
 
-def parse_consultation_note_sections(
+def parse_soap_note_sections(
     note_text: str,
-) -> tuple[str | None, str | None, str | None]:
-    """Extract labeled Symptoms, Clinical Observations, and Assessment sections if present."""
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Extract SOAP (Subjective, Objective, Assessment, Plan) or legacy sections."""
     labels = {
-        "Symptoms:": "symptoms",
-        "Clinical Observations:": "clinical_observations",
-        "Assessment / Clinical Notes:": "assessment_notes",
+        "Subjective:": "subjective",
+        "Symptoms:": "subjective",
+        "Objective:": "objective",
+        "Clinical Observations:": "objective",
+        "Assessment:": "assessment",
+        "Assessment / Clinical Notes:": "assessment",
+        "Plan:": "plan",
     }
     buckets: dict[str, list[str]] = {
-        "symptoms": [],
-        "clinical_observations": [],
-        "assessment_notes": [],
+        "subjective": [],
+        "objective": [],
+        "assessment": [],
+        "plan": [],
     }
     current_key: str | None = None
     matched_any_label = False
@@ -65,17 +86,26 @@ def parse_consultation_note_sections(
             buckets[current_key].append(line)
 
     if not matched_any_label:
-        return None, None, None
+        return None, None, None, None
 
     def _clean(key: str) -> str | None:
         joined = "\n".join(buckets[key]).strip()
         return joined or None
 
     return (
-        _clean("symptoms"),
-        _clean("clinical_observations"),
-        _clean("assessment_notes"),
+        _clean("subjective"),
+        _clean("objective"),
+        _clean("assessment"),
+        _clean("plan"),
     )
+
+
+def parse_consultation_note_sections(
+    note_text: str,
+) -> tuple[str | None, str | None, str | None]:
+    """Extract labeled Symptoms, Clinical Observations, and Assessment sections if present."""
+    subjective, objective, assessment, _plan = parse_soap_note_sections(note_text)
+    return subjective, objective, assessment
 
 
 class _ClinicalNoteSectionsMixin(BaseModel):
@@ -86,6 +116,10 @@ class _ClinicalNoteSectionsMixin(BaseModel):
     symptoms: str | None = Field(default=None, max_length=MAX_NOTE_SECTION_LENGTH)
     clinical_observations: str | None = Field(default=None, max_length=MAX_NOTE_SECTION_LENGTH)
     assessment_notes: str | None = Field(default=None, max_length=MAX_NOTE_SECTION_LENGTH)
+    subjective: str | None = Field(default=None, max_length=MAX_NOTE_SECTION_LENGTH)
+    objective: str | None = Field(default=None, max_length=MAX_NOTE_SECTION_LENGTH)
+    assessment: str | None = Field(default=None, max_length=MAX_NOTE_SECTION_LENGTH)
+    plan: str | None = Field(default=None, max_length=MAX_NOTE_SECTION_LENGTH)
     note_text: str | None = Field(default=None, max_length=MAX_TOTAL_NOTE_LENGTH)
 
 
@@ -104,6 +138,10 @@ class DoctorConsultationNoteCreateRequest(_ClinicalNoteSectionsMixin):
             symptoms=self.symptoms,
             clinical_observations=self.clinical_observations,
             assessment_notes=self.assessment_notes,
+            subjective=self.subjective,
+            objective=self.objective,
+            assessment=self.assessment,
+            plan=self.plan,
             note_text=self.note_text,
         )
         if not combined:
@@ -114,11 +152,13 @@ class DoctorConsultationNoteCreateRequest(_ClinicalNoteSectionsMixin):
 
 
 class DoctorConsultationCompleteRequest(BaseModel):
-    """Optional summary payload when marking an Open consultation Completed."""
+    """Optional summary and digital attestation payload when finalizing a consultation."""
 
     model_config = ConfigDict(extra="forbid")
 
     completion_summary: str | None = Field(default=None, max_length=300)
+    digital_attestation: bool = False
+    attestation_statement: str | None = Field(default=None, max_length=250)
 
 
 class ConsultationNoteItem(BaseModel):
@@ -133,6 +173,10 @@ class ConsultationNoteItem(BaseModel):
     symptoms: str | None = None
     clinical_observations: str | None = None
     assessment_notes: str | None = None
+    subjective: str | None = None
+    objective: str | None = None
+    assessment: str | None = None
+    plan: str | None = None
     created_at: datetime
 
 

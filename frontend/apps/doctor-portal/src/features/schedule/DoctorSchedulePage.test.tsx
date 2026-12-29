@@ -23,6 +23,9 @@ const apiMocks = vi.hoisted(() => ({
     vi.fn<() => Promise<DoctorAvailabilityRequestActionResponse>>(),
   withdrawDoctorAvailabilityRequest:
     vi.fn<(requestId: number) => Promise<DoctorAvailabilityRequestItem>>(),
+  updateDoctorWorkingHours: vi.fn(),
+  createDoctorSlot: vi.fn(),
+  updateDoctorSlotStatus: vi.fn(),
 }));
 
 vi.mock("@mediconnect/ui", async () => {
@@ -396,5 +399,68 @@ describe("DoctorSchedulePage", () => {
     expect(
       await screen.findByText(/Emergency unavailability reported\. Protected 3 available slot\(s\)\./i),
     ).toBeInTheDocument();
+  });
+
+  it("supports creating individual slots with overlap prevention, toggling slot status, and updating weekly hours", async () => {
+    const todayIso = formatIsoDate(new Date());
+    apiMocks.getDoctorSchedule.mockResolvedValue(makeSampleSchedule(todayIso));
+    apiMocks.createDoctorSlot.mockResolvedValue({
+      slot_id: 99,
+      slot_date: todayIso,
+      start_time: "14:00:00",
+      end_time: "14:30:00",
+      start_at: `${todayIso}T14:00:00Z`,
+      end_at: `${todayIso}T14:30:00Z`,
+      slot_status: "Available",
+      appointment_mode: null,
+    });
+    apiMocks.updateDoctorSlotStatus.mockResolvedValue({
+      slot_id: 101,
+      slot_date: todayIso,
+      start_time: "09:00:00",
+      end_time: "09:30:00",
+      start_at: `${todayIso}T09:00:00Z`,
+      end_at: `${todayIso}T09:30:00Z`,
+      slot_status: "Blocked",
+      appointment_mode: null,
+    });
+    apiMocks.updateDoctorWorkingHours.mockResolvedValue([]);
+
+    renderSchedulePage();
+
+    await screen.findByText(/Daily Slots & Shifts/i);
+
+    // Overlap check on existing 09:00-09:30 slot
+    fireEvent.click(screen.getByRole("button", { name: "Add Time Slot" }));
+    fireEvent.change(screen.getByLabelText("Start Time"), { target: { value: "09:15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Slot" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/overlaps with an existing slot/i);
+    expect(apiMocks.createDoctorSlot).not.toHaveBeenCalled();
+
+    // Valid non-overlapping slot using configured 20-min duration
+    fireEvent.change(screen.getByLabelText("Start Time"), { target: { value: "14:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Slot" }));
+    await waitFor(() => {
+      expect(apiMocks.createDoctorSlot).toHaveBeenCalledWith({
+        slot_date: todayIso,
+        start_time: "14:00:00",
+        end_time: "14:20:00",
+      });
+    });
+
+    // Block an available slot
+    fireEvent.click(screen.getByRole("button", { name: "Block Slot" }));
+    await waitFor(() => {
+      expect(apiMocks.updateDoctorSlotStatus).toHaveBeenCalledWith(101, {
+        slot_status: "Blocked",
+      });
+    });
+
+    // Edit weekly working hours
+    fireEvent.click(screen.getByRole("button", { name: "Edit Weekly Hours" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Weekly Hours" }));
+    await waitFor(() => {
+      expect(apiMocks.updateDoctorWorkingHours).toHaveBeenCalledTimes(1);
+    });
   });
 });

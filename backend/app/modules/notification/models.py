@@ -14,9 +14,10 @@ from sqlalchemy import (
     Index,
     Integer,
     UniqueConstraint,
+    desc,
     text,
 )
-from sqlalchemy.dialects.mssql import DATETIME2, NVARCHAR
+from sqlalchemy.dialects.mssql import BIT, DATETIME2, NVARCHAR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -138,3 +139,69 @@ class NotificationDelivery(Base):
     notification: Mapped["Notification"] = relationship(
         "Notification", back_populates="deliveries", passive_deletes=True
     )
+
+
+class HospitalAnnouncement(Base):
+    """Hospital-scoped operational or clinical announcement published by HospitalAdmin."""
+
+    __tablename__ = "HospitalAnnouncement"
+    __table_args__ = (
+        CheckConstraint(
+            "TargetAudience IN (N'All', N'Doctors', N'Admins')",
+            name="CK_HospitalAnnouncement_Audience",
+        ),
+        CheckConstraint(
+            "Priority IN (N'Normal', N'Important', N'Urgent')",
+            name="CK_HospitalAnnouncement_Priority",
+        ),
+        Index(
+            "IX_HospitalAnnouncement_Hospital_Active",
+            "HospitalID",
+            "IsActive",
+            desc("PublishedAt"),
+        ),
+    )
+
+    announcement_id: Mapped[int] = mapped_column(
+        "AnnouncementID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    created_by_user_id: Mapped[int] = mapped_column(
+        "CreatedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column("Title", NVARCHAR(160), nullable=False)
+    body: Mapped[str] = mapped_column("Body", NVARCHAR(2000), nullable=False)
+    target_audience: Mapped[str] = mapped_column(
+        "TargetAudience",
+        NVARCHAR(20),
+        nullable=False,
+        server_default=text("N'Doctors'"),
+    )
+    priority: Mapped[str] = mapped_column(
+        "Priority",
+        NVARCHAR(20),
+        nullable=False,
+        server_default=text("N'Normal'"),
+    )
+    is_active: Mapped[bool] = mapped_column(
+        "IsActive", BIT, nullable=False, server_default=text("1")
+    )
+    published_at: Mapped[datetime] = mapped_column(
+        "PublishedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        "ExpiresAt", DATETIME2(precision=3), nullable=True
+    )
+
+    created_by_user: Mapped["UserAccount"] = relationship("UserAccount", passive_deletes=True)

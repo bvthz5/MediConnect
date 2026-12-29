@@ -328,3 +328,90 @@ def test_doctor_schedule_validates_date_range_and_enforces_hospital_isolation(
     assert body_b["hospital_id"] == HOSPITAL_B
     assert body_b["working_hours"] == []
     assert body_b["slots"] == []
+
+
+def test_doctor_working_hours_and_individual_slot_conflict_management(
+    hospital_ops_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, sf, _graph = hospital_ops_world
+
+    # Overlapping working hours on same day -> 422
+    overlap_wh = world.client.put(
+        "/api/v1/scheduling/me/working-hours",
+        headers=headers("doctor_a", HOSPITAL_A),
+        json={
+            "working_hours": [
+                {"day_of_week": 1, "start_time": "09:00:00", "end_time": "12:00:00"},
+                {"day_of_week": 1, "start_time": "11:30:00", "end_time": "14:00:00"},
+            ]
+        },
+    )
+    assert overlap_wh.status_code == 422
+
+    # Valid split intervals (representing a 12:00-13:00 break) -> 200
+    valid_wh = world.client.put(
+        "/api/v1/scheduling/me/working-hours",
+        headers=headers("doctor_a", HOSPITAL_A),
+        json={
+            "working_hours": [
+                {"day_of_week": 1, "start_time": "09:00:00", "end_time": "12:00:00"},
+                {"day_of_week": 1, "start_time": "13:00:00", "end_time": "17:00:00"},
+            ]
+        },
+    )
+    assert valid_wh.status_code == 200
+    assert len(valid_wh.json()) == 2
+
+    # Create individual slot -> 201
+    create_slot = world.client.post(
+        "/api/v1/scheduling/me/slots",
+        headers=headers("doctor_a", HOSPITAL_A),
+        json={
+            "slot_date": "2027-03-10",
+            "start_time": "09:00:00",
+            "end_time": "09:30:00",
+        },
+    )
+    assert create_slot.status_code == 201
+    slot_id = create_slot.json()["slot_id"]
+    assert create_slot.json()["slot_status"] == "Available"
+
+    # Overlapping slot in same hospital -> 409
+    overlap_same = world.client.post(
+        "/api/v1/scheduling/me/slots",
+        headers=headers("doctor_a", HOSPITAL_A),
+        json={
+            "slot_date": "2027-03-10",
+            "start_time": "09:15:00",
+            "end_time": "09:45:00",
+        },
+    )
+    assert overlap_same.status_code == 409
+
+    # Multi-hospital overlap detection -> 409
+    world.tenant_repo.memberships.add((HOSPITAL_B, 1, RoleName.DOCTOR))
+    world.tenant_repo.active_doctors.add((HOSPITAL_B, 101))
+    with sf() as db:
+        db.add(HospitalDoctor(hospital_id=HOSPITAL_B, doctor_id=101, doctor_status="Active"))
+        db.commit()
+
+    overlap_other_hosp = world.client.post(
+        "/api/v1/scheduling/me/slots",
+        headers=headers("doctor_a", HOSPITAL_B),
+        json={
+            "slot_date": "2027-03-10",
+            "start_time": "09:15:00",
+            "end_time": "09:45:00",
+        },
+    )
+    assert overlap_other_hosp.status_code == 409
+    assert "another affiliated hospital" in json.dumps(overlap_other_hosp.json()).lower()
+
+    # Toggle slot status Available -> Blocked -> Available
+    block_res = world.client.patch(
+        f"/api/v1/scheduling/me/slots/{slot_id}",
+        headers=headers("doctor_a", HOSPITAL_A),
+        json={"slot_status": "Blocked"},
+    )
+    assert block_res.status_code == 200
+    assert block_res.json()["slot_status"] == "Blocked"

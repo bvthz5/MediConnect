@@ -4,6 +4,7 @@ import type {
   ApiHealthResponse,
   AuditLogListResponse,
   ConsultationNoteItem,
+  CredentialDocumentCategory,
   CurrentPrincipal,
   DepartmentCreateRequest,
   DepartmentListResponse,
@@ -13,6 +14,7 @@ import type {
   DoctorActivateAccountRequest,
   DoctorActivateAccountResponse,
   DoctorActivationStatusResponse,
+  DoctorAnalyticsResponse,
   DoctorAppointmentItem,
   DoctorAppointmentListResponse,
   DoctorAppointmentStatusUpdateRequest,
@@ -20,6 +22,11 @@ import type {
   DoctorAvailabilityRequestCreate,
   DoctorAvailabilityRequestItem,
   DoctorAvailabilityRequestListResponse,
+  DoctorScheduleSlotItem,
+  DoctorScheduleWorkingHourItem,
+  DoctorSlotCreateRequest,
+  DoctorSlotStatusUpdateRequest,
+  DoctorWorkingHoursUpdateRequest,
   DoctorChangePasswordRequest,
   DoctorChangePasswordResponse,
   DoctorConsultationCompleteRequest,
@@ -27,6 +34,8 @@ import type {
   DoctorConsultationListResponse,
   DoctorConsultationNoteCreateRequest,
   DoctorConsultationStartRequest,
+  DoctorCredentialDocumentItem,
+  DoctorCredentialDocumentListResponse,
   DoctorEntitledPatientDetailResponse,
   DoctorEntitledPatientListResponse,
   DoctorForgotPasswordRequest,
@@ -38,6 +47,11 @@ import type {
   DoctorLeaveCreateRequest,
   DoctorLinkLocalPasswordRequest,
   DoctorLinkLocalPasswordResponse,
+  DoctorMessageSendRequest,
+  DoctorMessageThreadCreateRequest,
+  DoctorMessageThreadDetailResponse,
+  DoctorMessageThreadListResponse,
+  DoctorNotificationsResponse,
   DoctorMfaEnrollResponse,
   DoctorMfaRecoveryRegenerateResponse,
   DoctorMfaRecoveryRequest,
@@ -51,6 +65,15 @@ import type {
   DoctorPrescriptionDetailResponse,
   DoctorPrescriptionListResponse,
   DoctorPrescriptionWithdrawRequest,
+  InvestigationCategory,
+  InvestigationRequestCreateRequest,
+  InvestigationRequestItem,
+  InvestigationRequestListResponse,
+  InvestigationRequestUpdateRequest,
+  InvestigationStatus,
+  MedicalDocumentItem,
+  MedicalDocumentType,
+  PatientInvestigationHistoryResponse,
   DoctorResetPasswordRequest,
   DoctorScheduleResponse,
   DoctorSelfProfileResponse,
@@ -92,6 +115,7 @@ import type {
   HospitalPatientUpdateRequest,
   HospitalPreferencesResponse,
   HospitalPreferencesUpdateRequest,
+  HospitalAnnouncementListResponse,
   HospitalProfileResponse,
   HospitalProfileUpdateRequest,
   HospitalReportsResponse,
@@ -113,6 +137,7 @@ import type {
   PatientProfileUpdateRequest,
   PatientRegistrationRequest,
   PatientRegistrationResponse,
+  ThreadMessageItem,
   PlatformAssignHospitalAdminRequest,
   PlatformEntraUserStatusResponse,
   PlatformHospitalStatusActionRequest,
@@ -743,6 +768,14 @@ export interface MediConnectApiClient {
   withdrawDoctorAvailabilityRequest: (
     requestId: number,
   ) => Promise<DoctorAvailabilityRequestItem>;
+  updateDoctorWorkingHours: (
+    payload: DoctorWorkingHoursUpdateRequest,
+  ) => Promise<DoctorScheduleWorkingHourItem[]>;
+  createDoctorSlot: (payload: DoctorSlotCreateRequest) => Promise<DoctorScheduleSlotItem>;
+  updateDoctorSlotStatus: (
+    slotId: number,
+    payload: DoctorSlotStatusUpdateRequest,
+  ) => Promise<DoctorScheduleSlotItem>;
   listDoctorAppointments: (params?: {
     appointment_status?: string;
     appointment_mode?: string;
@@ -807,6 +840,59 @@ export interface MediConnectApiClient {
     prescriptionId: number,
     payload?: DoctorPrescriptionWithdrawRequest,
   ) => Promise<DoctorPrescriptionDetailResponse>;
+  downloadDoctorPrescriptionPdf: (prescriptionId: number) => Promise<Blob>;
+  listDoctorNotifications: (params?: {
+    category?: string;
+    limit?: number;
+  }) => Promise<DoctorNotificationsResponse>;
+  getDoctorAnalytics: (params?: {
+    date_from?: string;
+    date_to?: string;
+  }) => Promise<DoctorAnalyticsResponse>;
+  listDoctorCredentialDocuments: () => Promise<DoctorCredentialDocumentListResponse>;
+  uploadDoctorCredentialDocument: (payload: {
+    document_category: CredentialDocumentCategory;
+    title: string;
+    file: File;
+  }) => Promise<DoctorCredentialDocumentItem>;
+  downloadDoctorCredentialDocument: (credentialDocumentId: number) => Promise<Blob>;
+  deleteDoctorCredentialDocument: (credentialDocumentId: number) => Promise<void>;
+  listDoctorHospitalAnnouncements: () => Promise<HospitalAnnouncementListResponse>;
+  listDoctorMessageThreads: () => Promise<DoctorMessageThreadListResponse>;
+  createDoctorMessageThread: (
+    payload: DoctorMessageThreadCreateRequest,
+  ) => Promise<DoctorMessageThreadDetailResponse>;
+  getDoctorMessageThread: (threadId: number) => Promise<DoctorMessageThreadDetailResponse>;
+  sendDoctorThreadMessage: (
+    threadId: number,
+    payload: DoctorMessageSendRequest,
+  ) => Promise<ThreadMessageItem>;
+  listMyInvestigations: (params?: {
+    patient_id?: number;
+    investigation_status?: InvestigationStatus;
+    category?: InvestigationCategory;
+    consultation_id?: number;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => Promise<InvestigationRequestListResponse>;
+  createMyInvestigation: (
+    payload: InvestigationRequestCreateRequest,
+  ) => Promise<InvestigationRequestItem>;
+  getMyInvestigationDetail: (investigationId: number) => Promise<InvestigationRequestItem>;
+  updateMyInvestigation: (
+    investigationId: number,
+    payload: InvestigationRequestUpdateRequest,
+  ) => Promise<InvestigationRequestItem>;
+  listPatientInvestigations: (patientId: number) => Promise<PatientInvestigationHistoryResponse>;
+  uploadDoctorMedicalReport: (payload: {
+    patient_id: number;
+    document_type: MedicalDocumentType;
+    consultation_id?: number | null;
+    investigation_id?: number | null;
+    file: File;
+  }) => Promise<MedicalDocumentItem>;
+  downloadDoctorMedicalReport: (documentId: number) => Promise<Blob>;
 }
 
 /**
@@ -2332,6 +2418,32 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       );
       return response.data;
     },
+    async updateDoctorWorkingHours(
+      payload: DoctorWorkingHoursUpdateRequest,
+    ): Promise<DoctorScheduleWorkingHourItem[]> {
+      const response = await http.put<DoctorScheduleWorkingHourItem[]>(
+        "/api/v1/scheduling/me/working-hours",
+        payload,
+      );
+      return response.data;
+    },
+    async createDoctorSlot(payload: DoctorSlotCreateRequest): Promise<DoctorScheduleSlotItem> {
+      const response = await http.post<DoctorScheduleSlotItem>(
+        "/api/v1/scheduling/me/slots",
+        payload,
+      );
+      return response.data;
+    },
+    async updateDoctorSlotStatus(
+      slotId: number,
+      payload: DoctorSlotStatusUpdateRequest,
+    ): Promise<DoctorScheduleSlotItem> {
+      const response = await http.patch<DoctorScheduleSlotItem>(
+        `/api/v1/scheduling/me/slots/${slotId}`,
+        payload,
+      );
+      return response.data;
+    },
     async listDoctorAppointments(params?: {
       appointment_status?: string;
       appointment_mode?: string;
@@ -2488,6 +2600,177 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.patch<DoctorPrescriptionDetailResponse>(
         `/api/v1/prescriptions/me/${prescriptionId}/withdraw`,
         payload ?? {},
+      );
+      return response.data;
+    },
+    async downloadDoctorPrescriptionPdf(prescriptionId: number): Promise<Blob> {
+      const response = await http.get<Blob>(`/api/v1/prescriptions/me/${prescriptionId}/pdf`, {
+        responseType: "blob",
+      });
+      return response.data;
+    },
+    async listDoctorNotifications(params?: {
+      category?: string;
+      limit?: number;
+    }): Promise<DoctorNotificationsResponse> {
+      const response = await http.get<DoctorNotificationsResponse>("/api/v1/notifications/me", {
+        params,
+      });
+      return response.data;
+    },
+    async getDoctorAnalytics(params?: {
+      date_from?: string;
+      date_to?: string;
+    }): Promise<DoctorAnalyticsResponse> {
+      const response = await http.get<DoctorAnalyticsResponse>("/api/v1/reporting/me/analytics", {
+        params,
+      });
+      return response.data;
+    },
+    async listMyInvestigations(params?: {
+      patient_id?: number;
+      investigation_status?: InvestigationStatus;
+      category?: InvestigationCategory;
+      consultation_id?: number;
+      search?: string;
+      page?: number;
+      page_size?: number;
+    }): Promise<InvestigationRequestListResponse> {
+      const response = await http.get<InvestigationRequestListResponse>(
+        "/api/v1/documents/me/investigations",
+        { params },
+      );
+      return response.data;
+    },
+    async createMyInvestigation(
+      payload: InvestigationRequestCreateRequest,
+    ): Promise<InvestigationRequestItem> {
+      const response = await http.post<InvestigationRequestItem>(
+        "/api/v1/documents/me/investigations",
+        payload,
+      );
+      return response.data;
+    },
+    async getMyInvestigationDetail(investigationId: number): Promise<InvestigationRequestItem> {
+      const response = await http.get<InvestigationRequestItem>(
+        `/api/v1/documents/me/investigations/${investigationId}`,
+      );
+      return response.data;
+    },
+    async updateMyInvestigation(
+      investigationId: number,
+      payload: InvestigationRequestUpdateRequest,
+    ): Promise<InvestigationRequestItem> {
+      const response = await http.patch<InvestigationRequestItem>(
+        `/api/v1/documents/me/investigations/${investigationId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async listPatientInvestigations(
+      patientId: number,
+    ): Promise<PatientInvestigationHistoryResponse> {
+      const response = await http.get<PatientInvestigationHistoryResponse>(
+        `/api/v1/documents/me/patients/${patientId}/investigations`,
+      );
+      return response.data;
+    },
+    async uploadDoctorMedicalReport(payload: {
+      patient_id: number;
+      document_type: MedicalDocumentType;
+      consultation_id?: number | null;
+      investigation_id?: number | null;
+      file: File;
+    }): Promise<MedicalDocumentItem> {
+      const form = new FormData();
+      form.append("patient_id", String(payload.patient_id));
+      form.append("document_type", payload.document_type);
+      if (payload.consultation_id != null) {
+        form.append("consultation_id", String(payload.consultation_id));
+      }
+      if (payload.investigation_id != null) {
+        form.append("investigation_id", String(payload.investigation_id));
+      }
+      form.append("file", payload.file);
+      const response = await http.post<MedicalDocumentItem>(
+        "/api/v1/documents/me/reports/upload",
+        form,
+        { headers: { "Content-Type": "multipart/form-data" } },
+      );
+      return response.data;
+    },
+    async downloadDoctorMedicalReport(documentId: number): Promise<Blob> {
+      const response = await http.get<Blob>(`/api/v1/documents/me/reports/${documentId}/download`, {
+        responseType: "blob",
+      });
+      return response.data;
+    },
+    async listDoctorCredentialDocuments(): Promise<DoctorCredentialDocumentListResponse> {
+      const response = await http.get<DoctorCredentialDocumentListResponse>(
+        "/api/v1/documents/me/credentials",
+      );
+      return response.data;
+    },
+    async uploadDoctorCredentialDocument(payload: {
+      document_category: CredentialDocumentCategory;
+      title: string;
+      file: File;
+    }): Promise<DoctorCredentialDocumentItem> {
+      const form = new FormData();
+      form.append("document_category", payload.document_category);
+      form.append("title", payload.title);
+      form.append("file", payload.file);
+      const response = await http.post<DoctorCredentialDocumentItem>(
+        "/api/v1/documents/me/credentials",
+        form,
+        { headers: { "Content-Type": "multipart/form-data" } },
+      );
+      return response.data;
+    },
+    async downloadDoctorCredentialDocument(credentialDocumentId: number): Promise<Blob> {
+      const response = await http.get<Blob>(
+        `/api/v1/documents/me/credentials/${credentialDocumentId}/download`,
+        { responseType: "blob" },
+      );
+      return response.data;
+    },
+    async deleteDoctorCredentialDocument(credentialDocumentId: number): Promise<void> {
+      await http.delete(`/api/v1/documents/me/credentials/${credentialDocumentId}`);
+    },
+    async listDoctorHospitalAnnouncements(): Promise<HospitalAnnouncementListResponse> {
+      const response = await http.get<HospitalAnnouncementListResponse>(
+        "/api/v1/notifications/me/announcements",
+      );
+      return response.data;
+    },
+    async listDoctorMessageThreads(): Promise<DoctorMessageThreadListResponse> {
+      const response = await http.get<DoctorMessageThreadListResponse>(
+        "/api/v1/messaging/me/threads",
+      );
+      return response.data;
+    },
+    async createDoctorMessageThread(
+      payload: DoctorMessageThreadCreateRequest,
+    ): Promise<DoctorMessageThreadDetailResponse> {
+      const response = await http.post<DoctorMessageThreadDetailResponse>(
+        "/api/v1/messaging/me/threads",
+        payload,
+      );
+      return response.data;
+    },
+    async getDoctorMessageThread(threadId: number): Promise<DoctorMessageThreadDetailResponse> {
+      const response = await http.get<DoctorMessageThreadDetailResponse>(
+        `/api/v1/messaging/me/threads/${threadId}`,
+      );
+      return response.data;
+    },
+    async sendDoctorThreadMessage(
+      threadId: number,
+      payload: DoctorMessageSendRequest,
+    ): Promise<ThreadMessageItem> {
+      const response = await http.post<ThreadMessageItem>(
+        `/api/v1/messaging/me/threads/${threadId}/messages`,
+        payload,
       );
       return response.data;
     },

@@ -20,7 +20,7 @@ from app.modules.consultation.schemas import (
     DoctorConsultationSummary,
     EligibleConsultationAppointmentItem,
     format_consultation_note_text,
-    parse_consultation_note_sections,
+    parse_soap_note_sections,
 )
 from app.modules.hospital.context import HospitalContext
 from app.shared.constants.roles import RoleName
@@ -65,7 +65,7 @@ def _to_summary(record: DoctorConsultationSummaryRecord) -> DoctorConsultationSu
 
 
 def _to_note_item(record: ConsultationNoteRecord) -> ConsultationNoteItem:
-    symptoms, observations, assessment = parse_consultation_note_sections(record.note_text)
+    subjective, objective, assessment, plan = parse_soap_note_sections(record.note_text)
     return ConsultationNoteItem(
         note_id=record.note_id,
         consultation_id=record.consultation_id,
@@ -73,9 +73,13 @@ def _to_note_item(record: ConsultationNoteRecord) -> ConsultationNoteItem:
         author_doctor_id=record.author_doctor_id,
         author_doctor_name=_format_doctor_name(record.author_doctor_name),
         note_text=record.note_text,
-        symptoms=symptoms,
-        clinical_observations=observations,
+        symptoms=subjective,
+        clinical_observations=objective,
         assessment_notes=assessment,
+        subjective=subjective,
+        objective=objective,
+        assessment=assessment,
+        plan=plan,
         created_at=record.created_at,
     )
 
@@ -186,6 +190,10 @@ class DoctorConsultationService:
             symptoms=payload.symptoms,
             clinical_observations=payload.clinical_observations,
             assessment_notes=payload.assessment_notes,
+            subjective=payload.subjective,
+            objective=payload.objective,
+            assessment=payload.assessment,
+            plan=payload.plan,
             note_text=payload.note_text,
         )
         detail = self._repository.start_consultation(
@@ -240,6 +248,10 @@ class DoctorConsultationService:
             symptoms=payload.symptoms,
             clinical_observations=payload.clinical_observations,
             assessment_notes=payload.assessment_notes,
+            subjective=payload.subjective,
+            objective=payload.objective,
+            assessment=payload.assessment,
+            plan=payload.plan,
             note_text=payload.note_text,
         )
         record = self._repository.add_consultation_note(
@@ -268,11 +280,20 @@ class DoctorConsultationService:
     ) -> DoctorConsultationDetailResponse:
         """Complete an Open consultation and its linked Booked appointment."""
         doctor_id = self._require_doctor(context)
-        summary_text = (
+        base_summary = (
             payload.completion_summary.strip()
             if payload and payload.completion_summary and payload.completion_summary.strip()
             else None
         )
+        if payload and payload.digital_attestation:
+            att_text = (
+                payload.attestation_statement.strip()
+                if payload.attestation_statement and payload.attestation_statement.strip()
+                else "Digitally attested by attending physician"
+            )
+            summary_text = f"{base_summary} [{att_text}]" if base_summary else att_text
+        else:
+            summary_text = base_summary
         detail = self._repository.complete_consultation(
             user_id=context.user_id,
             hospital_id=context.hospital_id,

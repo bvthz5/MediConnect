@@ -20,9 +20,21 @@ const authMock = vi.hoisted(() => ({
   signOut: vi.fn().mockResolvedValue(undefined),
 }));
 
+const tenantMock = vi.hoisted(() => ({
+  selectedHospitalId: 1 as number | null,
+}));
+
 const apiMocks = vi.hoisted(() => ({
   getApiHealth: vi.fn(),
   getCurrentPrincipal: vi.fn(),
+  listDoctorAppointments: vi.fn(),
+  listDoctorConsultations: vi.fn(),
+  listEligiblePrescriptionConsultations: vi.fn(),
+  getDoctorSchedule: vi.fn(),
+  listDoctorAvailabilityRequests: vi.fn(),
+  listMyInvestigations: vi.fn(),
+  listDoctorNotifications: vi.fn(),
+  listDoctorHospitalAnnouncements: vi.fn(),
 }));
 
 vi.mock("@azure/msal-react", () => ({
@@ -44,6 +56,12 @@ vi.mock("@mediconnect/ui", async () => {
   return {
     ...actual,
     HospitalSelector: () => <div data-testid="hospital-selector">Hospital Selector</div>,
+    useTenantContext: () => ({
+      selectedHospitalId: tenantMock.selectedHospitalId,
+      selectedHospital: null,
+      hospitals: [],
+      setSelectedHospitalId: vi.fn(),
+    }),
   };
 });
 
@@ -103,6 +121,7 @@ describe("DoctorLayout & DoctorOverviewPage", () => {
       timestamp_utc: "2026-12-24T12:00:00Z",
       registered_modules: ["identity", "hospital", "doctor", "audit"],
     });
+    tenantMock.selectedHospitalId = 1;
     apiMocks.getCurrentPrincipal.mockResolvedValue({
       user_id: 11,
       subject_id: "doc-sub-11",
@@ -112,6 +131,84 @@ describe("DoctorLayout & DoctorOverviewPage", () => {
       mfa_required: true,
       roles: ["Doctor"],
       hospital_memberships: [{ hospital_id: 1, hospital_name: "Green Valley Hospital" }],
+    });
+    apiMocks.listDoctorAppointments.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+      status_counts: { booked: 0, completed: 0, cancelled: 0, no_show: 0 },
+    });
+    apiMocks.listDoctorConsultations.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      status_counts: { open: 0, completed: 0 },
+    });
+    apiMocks.listEligiblePrescriptionConsultations.mockResolvedValue([]);
+    apiMocks.getDoctorSchedule.mockResolvedValue({
+      doctor_id: 101,
+      hospital_id: 1,
+      hospital_name: "Green Valley Hospital",
+      date_from: "2026-12-29",
+      date_to: "2026-12-29",
+      settings: {
+        slot_duration_minutes: 30,
+        buffer_minutes: 0,
+        max_advance_booking_days: 30,
+        allow_online: true,
+        allow_in_person: true,
+      },
+      working_hours: [],
+      breaks: [],
+      holidays: [],
+      leaves: [],
+      slots: [],
+      summary: {
+        available_slots: 0,
+        booked_slots: 0,
+        reserved_slots: 0,
+        blocked_slots: 0,
+        holiday_days: 0,
+        leave_periods: 0,
+      },
+      request_workflow_supported: true,
+      request_workflow_message: "",
+    });
+    apiMocks.listDoctorAvailabilityRequests.mockResolvedValue({
+      doctor_id: 101,
+      hospital_id: 1,
+      hospital_timezone: "UTC",
+      items: [],
+      summary: {
+        pending_count: 0,
+        approved_count: 0,
+        rejected_count: 0,
+        emergency_reported_count: 0,
+        resolved_count: 0,
+        withdrawn_count: 0,
+        total_affected_booked_appointments: 0,
+      },
+    });
+    apiMocks.listMyInvestigations.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+    });
+    apiMocks.listDoctorNotifications.mockResolvedValue({
+      hospital_id: 1,
+      total: 0,
+      items: [],
+    });
+    apiMocks.listDoctorHospitalAnnouncements.mockResolvedValue({
+      hospital_id: 1,
+      total: 0,
+      items: [],
     });
   });
 
@@ -239,5 +336,112 @@ describe("DoctorLayout & DoctorOverviewPage", () => {
       screen.getByRole("heading", { level: 2, name: "Welcome, Dr. Emerin John" }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Dr\.\s+Dr\./i)).not.toBeInTheDocument();
+  });
+
+  it("renders live clinical dashboard metrics, waiting queue, investigations, and empty announcements", async () => {
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+    apiMocks.listDoctorAppointments.mockResolvedValue({
+      items: [
+        {
+          appointment_id: 301,
+          slot_id: 501,
+          patient_id: 201,
+          patient_name: "Maya Alpha",
+          medical_record_number: "MRN-A-100",
+          date_of_birth: "1990-05-10",
+          doctor_id: 101,
+          doctor_name: "Dr. Ananya Rao",
+          hospital_id: 1,
+          hospital_name: "Green Valley Hospital",
+          slot_date: todayIso,
+          start_time: "09:00:00",
+          end_time: "09:30:00",
+          start_at: `${todayIso}T09:00:00Z`,
+          end_at: `${todayIso}T09:30:00Z`,
+          appointment_mode: "Online",
+          appointment_status: "Booked",
+          cancellation_reason: null,
+          cancelled_at: null,
+          created_at: `${todayIso}T08:00:00Z`,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+      status_counts: { booked: 3, completed: 5, cancelled: 1, no_show: 0 },
+    });
+    apiMocks.listDoctorConsultations.mockResolvedValue({
+      items: [
+        {
+          consultation_id: 401,
+          appointment_id: 301,
+          patient_id: 201,
+          patient_name: "Maya Alpha",
+          medical_record_number: "MRN-A-100",
+          date_of_birth: "1990-05-10",
+          doctor_id: 101,
+          doctor_name: "Dr. Ananya Rao",
+          hospital_id: 1,
+          hospital_name: "Green Valley Hospital",
+          appointment_mode: "Online",
+          appointment_status: "Booked",
+          slot_date: todayIso,
+          start_time: "09:00:00",
+          end_time: "09:30:00",
+          consultation_status: "Open",
+          started_at: `${todayIso}T09:05:00Z`,
+          completed_at: null,
+          note_count: 1,
+          latest_note_version: 1,
+          latest_note_preview: "Initial note",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      status_counts: { open: 2, completed: 4 },
+    });
+    apiMocks.listMyInvestigations.mockResolvedValue({
+      items: [
+        {
+          investigation_request_id: 801,
+          hospital_id: 1,
+          patient_id: 201,
+          patient_name: "Maya Alpha",
+          medical_record_number: "MRN-A-100",
+          doctor_id: 101,
+          doctor_name: "Dr. Ananya Rao",
+          consultation_id: 401,
+          investigation_category: "Lab",
+          test_name: "Lipid Panel",
+          priority: "Routine",
+          investigation_status: "Completed",
+          clinical_indication: "Routine check",
+          result_summary: "Normal",
+          interpretation_notes: null,
+          ordered_at: `${todayIso}T09:10:00Z`,
+          completed_at: `${todayIso}T10:00:00Z`,
+          reviewed_at: null,
+          documents: [],
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+    });
+
+    renderDashboard("/");
+
+    await waitFor(() => {
+      expect(screen.getByText("1 waiting in queue today")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Lipid Panel \(Lab\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 completed awaiting review/i)).toBeInTheDocument();
+    expect(screen.getByText(/No hospital announcements published/i)).toBeInTheDocument();
   });
 });

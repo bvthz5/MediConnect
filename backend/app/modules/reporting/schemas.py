@@ -64,3 +64,58 @@ class AdminDashboardResponse(BaseModel):
     doctors_by_department: list[DepartmentDoctorCount]
     appointment_trends: list[AppointmentTrendPoint]
     operational_overview: OperationalOverview
+
+
+class ConsultationVolumePoint(BaseModel):
+    """Aggregated consultation count for a day, ISO week, or month."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    period_label: str
+    count: int = Field(ge=0)
+
+
+class DoctorFollowUpTrends(BaseModel):
+    """Doctor-specific repeat-patient follow-up metrics (non-PHI aggregates)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_unique_patients: int = Field(ge=0)
+    repeat_visit_patients: int = Field(ge=0)
+    single_visit_patients: int = Field(ge=0)
+    follow_up_rate_percent: float = Field(ge=0.0, le=100.0)
+
+
+class DoctorAppointmentUtilization(BaseModel):
+    """Doctor-specific appointment and slot utilization breakdown."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_appointments: int = Field(ge=0)
+    booked_appointments: int = Field(ge=0)
+    completed_appointments: int = Field(ge=0)
+    cancelled_appointments: int = Field(ge=0)
+    no_show_appointments: int = Field(ge=0)
+    available_slots: int = Field(ge=0)
+    booked_slots: int = Field(ge=0)
+    blocked_slots: int = Field(ge=0)
+    utilization_rate_percent: float = Field(ge=0.0, le=100.0)
+
+
+class DoctorAnalyticsResponse(BaseModel):
+    """Doctor-specific clinical volume, follow-up, and utilization analytics."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    doctor_id: int
+    hospital_id: int
+    date_from: date
+    date_to: date
+    total_consultations: int = Field(ge=0)
+    completed_consultations: int = Field(ge=0)
+    open_consultations: int = Field(ge=0)
+    daily_volume: list[ConsultationVolumePoint] = Field(default_factory=list)
+    weekly_volume: list[ConsultationVolumePoint] = Field(default_factory=list)
+    monthly_volume: list[ConsultationVolumePoint] = Field(default_factory=list)
+    follow_up_trends: DoctorFollowUpTrends
+    utilization: DoctorAppointmentUtilization

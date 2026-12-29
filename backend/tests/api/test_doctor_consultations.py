@@ -429,3 +429,80 @@ def test_consultations_enforce_doctor_ownership_and_hospital_isolation(
         ).status_code
         == 404
     )
+
+
+def test_soap_note_and_digital_attestation_finalization(
+    hospital_ops_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, sf, _graph = hospital_ops_world
+    with sf() as db:
+        slot = AppointmentSlot(
+            hospital_id=HOSPITAL_A,
+            doctor_id=101,
+            start_at=datetime(2026, 12, 31, 10, 0),
+            end_at=datetime(2026, 12, 31, 10, 30),
+            slot_status="Booked",
+        )
+        db.add(slot)
+        db.flush()
+        appt = Appointment(
+            hospital_id=HOSPITAL_A,
+            patient_id=201,
+            doctor_id=101,
+            slot_id=slot.slot_id,
+            appointment_mode="InPerson",
+            appointment_status="Booked",
+        )
+        db.add(appt)
+        db.commit()
+        appt_id = appt.appointment_id
+
+    doc_headers = headers("doctor_a", HOSPITAL_A)
+    start_resp = world.client.post(
+        "/api/v1/consultations/me",
+        headers=doc_headers,
+        json={
+            "appointment_id": appt_id,
+            "subjective": "Persistent dry cough for 5 days.",
+            "objective": "Afebrile, SpO2 98%, lungs clear.",
+            "assessment": "Mild viral bronchitis.",
+            "plan": "Hydration, rest, and CBC if fever develops.",
+        },
+    )
+    assert start_resp.status_code == 201
+    cid = start_resp.json()["consultation_id"]
+    note1 = start_resp.json()["notes"][0]
+    assert note1["subjective"] == "Persistent dry cough for 5 days."
+    assert note1["objective"] == "Afebrile, SpO2 98%, lungs clear."
+    assert note1["assessment"] == "Mild viral bronchitis."
+    assert note1["plan"] == "Hydration, rest, and CBC if fever develops."
+
+    complete_resp = world.client.patch(
+        f"/api/v1/consultations/me/{cid}/complete",
+        headers=doc_headers,
+        json={
+            "completion_summary": "Cleared for home care",
+            "digital_attestation": True,
+            "attestation_statement": "Attested by attending physician",
+        },
+    )
+    assert complete_resp.status_code == 200
+    assert complete_resp.json()["consultation_status"] == "Completed"
+    with sf() as db:
+        from app.modules.audit.models import AuditEvent
+
+        events = db.execute(
+            select(AuditEvent).where(AuditEvent.entity_name == "Consultation")
+        ).scalars().all()
+        assert any(
+            e.event_summary and "Attested by attending physician" in e.event_summary
+            for e in events
+        )
+
+    # Silent modification of finalized consultation is blocked
+    locked_resp = world.client.post(
+        f"/api/v1/consultations/me/{cid}/notes",
+        headers=doc_headers,
+        json={"plan": "Attempted silent edit"},
+    )
+    assert locked_resp.status_code in (400, 409, 422)

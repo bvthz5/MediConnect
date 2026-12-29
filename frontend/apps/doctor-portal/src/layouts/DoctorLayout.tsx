@@ -5,6 +5,7 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useDoctorAuth } from "../auth/useDoctorAuth";
 import { BrandMark } from "../components/BrandMark";
 import { DoctorNavIcon, type DoctorNavIconName } from "../components/DoctorNavIcons";
+import { DoctorNotificationCenter } from "../components/DoctorNotificationCenter";
 import { resolveDoctorDisplayName } from "../utils/doctorName";
 
 interface DoctorNavDefinition {
@@ -22,8 +23,12 @@ const NAV_ITEMS: DoctorNavDefinition[] = [
   { label: "Entitled Patients", href: "/patients", icon: "patients", group: "clinical" },
   { label: "Consultations", href: "/consultations", icon: "consultations", group: "clinical" },
   { label: "Prescriptions", href: "/prescriptions", icon: "prescriptions", group: "clinical" },
+  { label: "Investigations", href: "/investigations", icon: "investigations", group: "clinical" },
+  { label: "Reports & Analytics", href: "/analytics", icon: "analytics", group: "clinical" },
+  { label: "Secure Messaging", href: "/messages", icon: "messages", group: "clinical" },
   { label: "Telehealth", href: "/telehealth", icon: "telehealth", group: "clinical", plannedPhase: "Phase 9" },
   { label: "Profile & Leave", href: "/profile", icon: "profile", group: "account" },
+  { label: "Settings & Security", href: "/settings", icon: "settings", group: "account" },
 ];
 
 function getInitials(name: string): string {
@@ -255,6 +260,7 @@ export function DoctorLayout() {
 
             <div className="flex flex-wrap items-center justify-end gap-2.5">
               <HospitalSelector />
+              <DoctorNotificationCenter />
               {isSigningIn ? (
                 <StatusBadge tone="neutral">Authenticating...</StatusBadge>
               ) : (

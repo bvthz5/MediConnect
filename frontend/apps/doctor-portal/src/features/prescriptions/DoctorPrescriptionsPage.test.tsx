@@ -19,6 +19,7 @@ const apiMocks = vi.hoisted(() => ({
   getDoctorPrescriptionDetail: vi.fn(),
   amendDoctorPrescription: vi.fn(),
   withdrawDoctorPrescription: vi.fn(),
+  downloadDoctorPrescriptionPdf: vi.fn(),
 }));
 
 vi.mock("@mediconnect/ui", async () => {
@@ -128,6 +129,7 @@ describe("DoctorPrescriptionsPage", () => {
     apiMocks.getDoctorPrescriptionDetail.mockReset();
     apiMocks.amendDoctorPrescription.mockReset();
     apiMocks.withdrawDoctorPrescription.mockReset();
+    apiMocks.downloadDoctorPrescriptionPdf.mockReset();
   });
 
   it("renders prescription history, filters, read-only detail, and withdrawal confirmation", async () => {
@@ -340,5 +342,70 @@ describe("DoctorPrescriptionsPage", () => {
     tenantMock.selectedHospitalId = null;
     renderPage();
     expect(screen.getByText("No Active Hospital Selected")).toBeInTheDocument();
+  });
+
+  it("shows duplicate medication safety warnings, supports draft discard, PDF export, and print", async () => {
+    apiMocks.listDoctorPrescriptions.mockResolvedValue({
+      items: [RX1_SUMMARY],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+      status_counts: { issued: 1, amended: 0, withdrawn: 0 },
+    } satisfies DoctorPrescriptionListResponse);
+    apiMocks.listEligiblePrescriptionConsultations.mockResolvedValue(ELIGIBLE_CONSULTATIONS);
+    apiMocks.getDoctorPrescriptionDetail.mockResolvedValue(RX1_DETAIL);
+    apiMocks.downloadDoctorPrescriptionPdf.mockResolvedValue(
+      new Blob(["%PDF-1.4 mock"], { type: "application/pdf" }),
+    );
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-rx-pdf");
+    const revokeObjectUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    try {
+      renderPage();
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Download PDF" })).toBeInTheDocument();
+      });
+
+      // Print & PDF export actions
+      fireEvent.click(screen.getByRole("button", { name: "Print Prescription" }));
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Download PDF" }));
+      await waitFor(() => {
+        expect(apiMocks.downloadDoctorPrescriptionPdf).toHaveBeenCalledWith(701);
+      });
+      expect(screen.getByRole("button", { name: "Copy Rx Reference" })).toBeInTheDocument();
+
+      // Composer: duplicate medication safety warning + honest clinical notice + discard draft
+      fireEvent.click(screen.getByRole("button", { name: "New Prescription" }));
+      expect(
+        screen.getByText(/Automated allergy and drug-drug interaction screening is not active/i),
+      ).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Medicine Name *"), {
+        target: { value: "Amoxicillin" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Add Medicine" }));
+      const nameInputs = screen.getAllByLabelText("Medicine Name *");
+      fireEvent.change(nameInputs[1]!, { target: { value: "amoxicillin" } });
+
+      expect(screen.getByLabelText("Medication safety warnings")).toBeInTheDocument();
+      expect(screen.getByText(/Duplicate medication in draft/i)).toBeInTheDocument();
+      expect(screen.getByText(/Active overlap: "Amoxicillin" is already prescribed/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Discard Draft" }));
+      expect(screen.getAllByLabelText("Medicine Name *")).toHaveLength(1);
+      expect(screen.getByLabelText("Medicine Name *")).toHaveValue("");
+    } finally {
+      printSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+    }
   });
 });

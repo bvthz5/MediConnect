@@ -3,10 +3,12 @@ import type {
   DoctorConsultationNoteCreateRequest,
   DoctorConsultationStartRequest,
   EligibleConsultationAppointmentItem,
+  InvestigationCategory,
+  InvestigationPriority,
 } from "@mediconnect/shared-types";
 import { StatePanel, StatusBadge, useTenantContext, type BadgeTone } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { doctorApiClient } from "../../lib/api";
 
 const PAGE_SIZE = 10;
@@ -73,7 +75,10 @@ interface ConsultationDetailPanelProps {
   detail: DoctorConsultationDetailResponse;
   onSelectConsultation: (consultationId: number) => void;
   onSaveNote: (payload: DoctorConsultationNoteCreateRequest) => void;
-  onCompleteConsultation: (completionSummary: string | null) => void;
+  onCompleteConsultation: (
+    completionSummary: string | null,
+    digitalAttestation: boolean,
+  ) => void;
   isSavingNote: boolean;
   isCompleting: boolean;
   noteSuccess: string | null;
@@ -93,30 +98,123 @@ function ConsultationDetailPanel({
   completeError,
 }: ConsultationDetailPanelProps) {
   const latestNote = detail.notes[detail.notes.length - 1] ?? null;
+  const draftStorageKey = `mediconnect.doctor.consult_draft.${detail.hospital_id}.${detail.consultation_id}`;
+  const queryClient = useQueryClient();
 
-  const [symptoms, setSymptoms] = useState(latestNote?.symptoms ?? "");
-  const [observations, setObservations] = useState(latestNote?.clinical_observations ?? "");
-  const [assessmentNotes, setAssessmentNotes] = useState(latestNote?.assessment_notes ?? "");
+  const readSavedDraft = () => {
+    try {
+      const raw = window.sessionStorage?.getItem(draftStorageKey);
+      if (!raw) return null;
+      return JSON.parse(raw) as { s?: string; o?: string; a?: string; p?: string };
+    } catch {
+      return null;
+    }
+  };
+  const savedDraft = readSavedDraft();
+
+  const [symptoms, setSymptoms] = useState(
+    savedDraft?.s ?? latestNote?.subjective ?? latestNote?.symptoms ?? "",
+  );
+  const [observations, setObservations] = useState(
+    savedDraft?.o ?? latestNote?.objective ?? latestNote?.clinical_observations ?? "",
+  );
+  const [assessmentNotes, setAssessmentNotes] = useState(
+    savedDraft?.a ?? latestNote?.assessment ?? latestNote?.assessment_notes ?? "",
+  );
+  const [planNotes, setPlanNotes] = useState(savedDraft?.p ?? latestNote?.plan ?? "");
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [completionSummary, setCompletionSummary] = useState("");
+  const [digitalAttestation, setDigitalAttestation] = useState(false);
+  const [attestationError, setAttestationError] = useState<string | null>(null);
   const [confirmingComplete, setConfirmingComplete] = useState(false);
+
+  const [showOrderInv, setShowOrderInv] = useState(false);
+  const [invCategory, setInvCategory] = useState<InvestigationCategory>("Lab");
+  const [invTestName, setInvTestName] = useState("");
+  const [invPriority, setInvPriority] = useState<InvestigationPriority>("Routine");
+  const [invIndication, setInvIndication] = useState("");
+
+  useEffect(() => {
+    if (detail.consultation_status !== "Open") return;
+    if (!symptoms && !observations && !assessmentNotes && !planNotes) return;
+    const timer = window.setTimeout(() => {
+      try {
+        window.sessionStorage?.setItem(
+          draftStorageKey,
+          JSON.stringify({ s: symptoms, o: observations, a: assessmentNotes, p: planNotes }),
+        );
+        setDraftSavedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    assessmentNotes,
+    detail.consultation_status,
+    draftStorageKey,
+    observations,
+    planNotes,
+    symptoms,
+  ]);
+
+  const linkedInvestigationsQuery = useQuery({
+    queryKey: ["doctor-investigations", detail.hospital_id, "consultation", detail.consultation_id],
+    queryFn: () =>
+      doctorApiClient.listMyInvestigations({
+        consultation_id: detail.consultation_id,
+        page: 1,
+        page_size: 20,
+      }),
+    retry: false,
+  });
+
+  const orderInvestigationMutation = useMutation({
+    mutationFn: () =>
+      doctorApiClient.createMyInvestigation({
+        patient_id: detail.patient_id,
+        consultation_id: detail.consultation_id,
+        investigation_category: invCategory,
+        test_name: invTestName.trim(),
+        clinical_indication: invIndication.trim() || null,
+        priority: invPriority,
+      }),
+    onSuccess: () => {
+      setInvTestName("");
+      setInvIndication("");
+      setShowOrderInv(false);
+      void queryClient.invalidateQueries({ queryKey: ["doctor-investigations"] });
+    },
+  });
 
   const handleSubmitNote = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const s = symptoms.trim();
     const o = observations.trim();
     const a = assessmentNotes.trim();
-    if (!s && !o && !a) {
+    const p = planNotes.trim();
+    if (!s && !o && !a && !p) {
       setValidationError(
-        "Enter symptoms, clinical observations, or clinical notes before saving a note version.",
+        "Enter Subjective, Objective, Assessment, or Plan notes before saving a note version.",
       );
       return;
     }
     setValidationError(null);
+    try {
+      window.sessionStorage?.removeItem(draftStorageKey);
+    } catch {
+      // Ignore storage errors.
+    }
+    setDraftSavedAt(null);
     onSaveNote({
       symptoms: s || null,
       clinical_observations: o || null,
       assessment_notes: a || null,
+      subjective: s || null,
+      objective: o || null,
+      assessment: a || null,
+      plan: p || null,
     });
   };
 
@@ -213,13 +311,39 @@ function ConsultationDetailPanel({
                   placeholder="Optional summary note for audit log (e.g., Follow-up in 2 weeks)"
                   className="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#0B6F70] focus:outline-none"
                 />
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-[#0F172A]">
+                  <input
+                    type="checkbox"
+                    checked={digitalAttestation}
+                    onChange={(e) => {
+                      setDigitalAttestation(e.target.checked);
+                      if (attestationError) setAttestationError(null);
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0B6F70]"
+                  />
+                  <span>
+                    I digitally attest that I personally conducted this consultation and reviewed the
+                    clinical notes.
+                  </span>
+                </label>
+                {attestationError && (
+                  <p role="alert" className="text-xs text-rose-700">
+                    {attestationError}
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={isCompleting}
-                    onClick={() =>
-                      onCompleteConsultation(completionSummary.trim() || null)
-                    }
+                    onClick={() => {
+                      if (!digitalAttestation) {
+                        setAttestationError(
+                          "Please confirm the digital attestation before finalizing this consultation.",
+                        );
+                        return;
+                      }
+                      onCompleteConsultation(completionSummary.trim() || null, true);
+                    }}
                     className="rounded-lg bg-[#0B6F70] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#075557] disabled:opacity-60"
                   >
                     {isCompleting ? "Completing..." : "Confirm Completion"}
@@ -252,21 +376,33 @@ function ConsultationDetailPanel({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5EAF0] pb-3">
             <div>
               <h3 className="text-base font-semibold text-[#0F172A]">
-                Author Clinical Note (Version {nextVersionNumber})
+                Author SOAP Clinical Note (Version {nextVersionNumber})
               </h3>
               <p className="mt-0.5 text-xs text-[#64748B]">
                 Saving creates a new immutable note version; previous versions are never modified
                 or deleted.
+                {draftSavedAt && (
+                  <span className="ml-2 font-medium text-[#0B6F70]">
+                    · Draft autosaved at {draftSavedAt}
+                  </span>
+                )}
               </p>
             </div>
-            {(symptoms || observations || assessmentNotes) && (
+            {(symptoms || observations || assessmentNotes || planNotes) && (
               <button
                 type="button"
                 onClick={() => {
                   setSymptoms("");
                   setObservations("");
                   setAssessmentNotes("");
+                  setPlanNotes("");
                   setValidationError(null);
+                  setDraftSavedAt(null);
+                  try {
+                    window.sessionStorage?.removeItem(draftStorageKey);
+                  } catch {
+                    // Ignore.
+                  }
                 }}
                 className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#334155] hover:bg-slate-50"
               >
@@ -296,7 +432,7 @@ function ConsultationDetailPanel({
                 htmlFor="note-symptoms"
                 className="block text-xs font-semibold text-[#0F172A]"
               >
-                Symptoms
+                Subjective (Symptoms)
               </label>
               <textarea
                 id="note-symptoms"
@@ -314,7 +450,7 @@ function ConsultationDetailPanel({
                 htmlFor="note-observations"
                 className="block text-xs font-semibold text-[#0F172A]"
               >
-                Clinical Observations
+                Objective (Clinical Observations)
               </label>
               <textarea
                 id="note-observations"
@@ -336,11 +472,29 @@ function ConsultationDetailPanel({
               </label>
               <textarea
                 id="note-assessment"
-                rows={3}
+                rows={2}
                 maxLength={3000}
                 value={assessmentNotes}
                 onChange={(e) => setAssessmentNotes(e.target.value)}
-                placeholder="Clinical impression, differential, treatment plan, follow-up advice..."
+                placeholder="Clinical impression, differential diagnosis..."
+                className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#1E40AF] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/15"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="note-plan"
+                className="block text-xs font-semibold text-[#0F172A]"
+              >
+                Plan (Treatment &amp; Follow-up)
+              </label>
+              <textarea
+                id="note-plan"
+                rows={2}
+                maxLength={3000}
+                value={planNotes}
+                onChange={(e) => setPlanNotes(e.target.value)}
+                placeholder="Medications, investigations ordered, follow-up instructions..."
                 className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#1E40AF] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/15"
               />
             </div>
@@ -357,6 +511,98 @@ function ConsultationDetailPanel({
           </form>
         </section>
       )}
+
+      <section className="rounded-xl border border-[#E5EAF0] bg-white p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold text-[#0F172A]">
+            Linked Investigations ({linkedInvestigationsQuery.data?.items.length ?? 0})
+          </h3>
+          {isOpen && (
+            <button
+              type="button"
+              onClick={() => setShowOrderInv((prev) => !prev)}
+              className="rounded-lg border border-[#0B6F70] px-3 py-1.5 text-xs font-semibold text-[#0B6F70] hover:bg-teal-50"
+            >
+              {showOrderInv ? "Cancel Order" : "Order Investigation"}
+            </button>
+          )}
+        </div>
+
+        {showOrderInv && isOpen && (
+          <div className="mt-3 grid gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-3">
+            <select
+              aria-label="Investigation Category"
+              value={invCategory}
+              onChange={(e) => setInvCategory(e.target.value as InvestigationCategory)}
+              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+            >
+              <option value="Lab">Lab</option>
+              <option value="Imaging">Imaging</option>
+            </select>
+            <input
+              aria-label="Investigation Test Name"
+              type="text"
+              value={invTestName}
+              onChange={(e) => setInvTestName(e.target.value)}
+              placeholder="Test name (e.g., CBC, Chest X-Ray)"
+              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+            />
+            <select
+              aria-label="Investigation Priority"
+              value={invPriority}
+              onChange={(e) => setInvPriority(e.target.value as InvestigationPriority)}
+              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+            >
+              <option value="Routine">Routine</option>
+              <option value="Urgent">Urgent</option>
+              <option value="Stat">Stat</option>
+            </select>
+            <input
+              aria-label="Investigation Indication"
+              type="text"
+              value={invIndication}
+              onChange={(e) => setInvIndication(e.target.value)}
+              placeholder="Clinical indication (optional)"
+              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs sm:col-span-2"
+            />
+            <button
+              type="button"
+              disabled={invTestName.trim().length < 2 || orderInvestigationMutation.isPending}
+              onClick={() => orderInvestigationMutation.mutate()}
+              className="h-9 rounded-lg bg-[#0B6F70] px-3 text-xs font-semibold text-white hover:bg-[#075557] disabled:opacity-50"
+            >
+              {orderInvestigationMutation.isPending ? "Ordering..." : "Submit Order"}
+            </button>
+          </div>
+        )}
+
+        {(linkedInvestigationsQuery.data?.items.length ?? 0) === 0 ? (
+          <p className="mt-2 text-xs text-[#64748B]">
+            No investigations linked to this consultation yet.
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-2">
+            {linkedInvestigationsQuery.data!.items.map((inv) => (
+              <li
+                key={inv.investigation_request_id}
+                className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#0F172A]">
+                    {inv.test_name} ({inv.investigation_category})
+                  </span>
+                  <StatusBadge tone="info">{inv.investigation_status}</StatusBadge>
+                </div>
+                {inv.clinical_interpretation && (
+                  <p className="mt-1 text-[#475569]">
+                    Interpretation: {inv.clinical_interpretation}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="rounded-xl border border-[#E5EAF0] bg-white p-6 shadow-sm">
         <h3 className="text-base font-semibold text-[#0F172A]">
@@ -564,12 +810,15 @@ export function DoctorConsultationsPage() {
     mutationFn: ({
       consultationId,
       completionSummary,
+      digitalAttestation,
     }: {
       consultationId: number;
       completionSummary: string | null;
+      digitalAttestation: boolean;
     }) =>
       doctorApiClient.completeDoctorConsultation(consultationId, {
         completion_summary: completionSummary,
+        digital_attestation: digitalAttestation,
       }),
     onSuccess: async (updated) => {
       setCompleteError(null);
@@ -989,10 +1238,11 @@ export function DoctorConsultationsPage() {
                     payload,
                   });
                 }}
-                onCompleteConsultation={(completionSummary) => {
+                onCompleteConsultation={(completionSummary, digitalAttestation) => {
                   completeMutation.mutate({
                     consultationId: detailQuery.data.consultation_id,
                     completionSummary,
+                    digitalAttestation,
                   });
                 }}
                 isSavingNote={addNoteMutation.isPending}

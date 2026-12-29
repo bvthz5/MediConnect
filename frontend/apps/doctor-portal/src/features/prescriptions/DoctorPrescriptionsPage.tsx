@@ -8,7 +8,7 @@ import type {
 } from "@mediconnect/shared-types";
 import { StatePanel, StatusBadge, useTenantContext, type BadgeTone } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { doctorApiClient } from "../../lib/api";
 
 const PAGE_SIZE = 10;
@@ -105,6 +105,76 @@ function validateAndNormalizeMedicines(rows: MedicineDraftRow[]): {
     });
   }
   return { items: normalized, error: null };
+}
+
+function analyzeMedicationSafety(
+  rows: MedicineDraftRow[],
+  existingPrescriptions: DoctorPrescriptionSummary[],
+  patientId: number | null,
+): string[] {
+  const warnings: string[] = [];
+  const seenInDraft = new Map<string, number>();
+
+  rows.forEach((row, idx) => {
+    const normalized = row.medication_name.trim().toLowerCase();
+    if (!normalized) return;
+    const prevIdx = seenInDraft.get(normalized);
+    if (prevIdx !== undefined) {
+      warnings.push(
+        `Duplicate medication in draft: "${row.medication_name.trim()}" appears in lines #${prevIdx + 1} and #${idx + 1}.`,
+      );
+    } else {
+      seenInDraft.set(normalized, idx);
+    }
+  });
+
+  if (patientId !== null) {
+    const activeRx = existingPrescriptions.filter(
+      (rx) => rx.patient_id === patientId && rx.prescription_status === "Issued",
+    );
+    for (const [medLower] of seenInDraft) {
+      const matchingRx = activeRx.find((rx) =>
+        rx.items.some((item) => item.medication_name.trim().toLowerCase() === medLower),
+      );
+      if (matchingRx) {
+        const displayName =
+          rows.find((r) => r.medication_name.trim().toLowerCase() === medLower)?.medication_name.trim() ??
+          medLower;
+        warnings.push(
+          `Active overlap: "${displayName}" is already prescribed on Issued Rx ${matchingRx.prescription_number}.`,
+        );
+      }
+    }
+  }
+
+  return warnings;
+}
+
+function MedicationSafetyBanner({ warnings }: { warnings: string[] }) {
+  return (
+    <div className="space-y-2">
+      {warnings.length > 0 && (
+        <div
+          role="alert"
+          aria-label="Medication safety warnings"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+        >
+          <p className="font-bold text-amber-900">Duplicate Medication Warning</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {warnings.map((w, idx) => (
+              <li key={idx}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-[11px] text-[#475569]">
+        <span className="font-semibold text-[#0F172A]">Clinical Safety Notice:</span> Automated
+        allergy and drug-drug interaction screening is not active because patient allergy and
+        formulary records are not yet configured in MediConnect. Verify patient allergies and
+        interactions clinically before issuing.
+      </div>
+    </div>
+  );
 }
 
 function PrescriptionsSkeleton() {
@@ -272,7 +342,9 @@ function MedicineRowsEditor({
 }
 
 interface PrescriptionComposerModalProps {
+  hospitalId: number;
   eligibleConsultations: EligiblePrescriptionConsultationItem[];
+  existingPrescriptions: DoctorPrescriptionSummary[];
   isLoadingConsultations: boolean;
   isSubmitting: boolean;
   submitError: string | null;
@@ -280,8 +352,34 @@ interface PrescriptionComposerModalProps {
   onIssue: (payload: DoctorPrescriptionCreateRequest) => void;
 }
 
+function getRxDraftKey(hospitalId: number, consultationId: number): string {
+  return `mediconnect.doctor.rx_draft.${hospitalId}.${consultationId}`;
+}
+
+function readRxDraft(hospitalId: number, consultationId: number | null): MedicineDraftRow[] | null {
+  if (consultationId === null) return null;
+  try {
+    const raw = window.sessionStorage?.getItem(getRxDraftKey(hospitalId, consultationId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as MedicineDraftRow[];
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    return parsed.map((row, idx) => ({
+      rowKey: typeof row.rowKey === "number" ? row.rowKey : idx + 1,
+      medication_name: typeof row.medication_name === "string" ? row.medication_name : "",
+      dosage: typeof row.dosage === "string" ? row.dosage : "",
+      frequency: typeof row.frequency === "string" ? row.frequency : "",
+      duration: typeof row.duration === "string" ? row.duration : "",
+      instructions: typeof row.instructions === "string" ? row.instructions : "",
+    }));
+  } catch {
+    return null;
+  }
+}
+
 function PrescriptionComposerPanel({
+  hospitalId,
   eligibleConsultations,
+  existingPrescriptions,
   isLoadingConsultations,
   isSubmitting,
   submitError,
@@ -291,8 +389,12 @@ function PrescriptionComposerPanel({
   const [selectedConsultationId, setSelectedConsultationId] = useState<number | null>(
     eligibleConsultations[0]?.consultation_id ?? null,
   );
-  const [nextRowKey, setNextRowKey] = useState(2);
-  const [rows, setRows] = useState<MedicineDraftRow[]>([createEmptyMedicineRow(1)]);
+  const initialConsultId = selectedConsultationId ?? eligibleConsultations[0]?.consultation_id ?? null;
+  const [rows, setRows] = useState<MedicineDraftRow[]>(
+    () => readRxDraft(hospitalId, initialConsultId) ?? [createEmptyMedicineRow(1)],
+  );
+  const [nextRowKey, setNextRowKey] = useState(() => rows.length + 2);
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [reviewItems, setReviewItems] = useState<PrescriptionItemInput[] | null>(null);
 
@@ -300,6 +402,56 @@ function PrescriptionComposerPanel({
     eligibleConsultations.find((c) => c.consultation_id === selectedConsultationId) ??
     eligibleConsultations[0] ??
     null;
+
+  useEffect(() => {
+    if (!selectedConsultation) return;
+    const hasContent = rows.some(
+      (r) =>
+        r.medication_name.trim() ||
+        r.dosage.trim() ||
+        r.frequency.trim() ||
+        r.duration.trim() ||
+        r.instructions.trim(),
+    );
+    if (!hasContent) return;
+    const timer = window.setTimeout(() => {
+      try {
+        window.sessionStorage?.setItem(
+          getRxDraftKey(hospitalId, selectedConsultation.consultation_id),
+          JSON.stringify(rows),
+        );
+        setDraftSavedAt(
+          new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [hospitalId, selectedConsultation, rows]);
+
+  const safetyWarnings = analyzeMedicationSafety(
+    rows,
+    existingPrescriptions,
+    selectedConsultation?.patient_id ?? null,
+  );
+
+  const handleDiscardDraft = () => {
+    if (selectedConsultation) {
+      try {
+        window.sessionStorage?.removeItem(
+          getRxDraftKey(hospitalId, selectedConsultation.consultation_id),
+        );
+      } catch {
+        // Ignore
+      }
+    }
+    setRows([createEmptyMedicineRow(1)]);
+    setNextRowKey(2);
+    setDraftSavedAt(null);
+    setFormError(null);
+    setReviewItems(null);
+  };
 
   const handleReviewSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -400,6 +552,8 @@ function PrescriptionComposerPanel({
             />
           )}
 
+          <MedicationSafetyBanner warnings={safetyWarnings} />
+
           <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
@@ -484,20 +638,34 @@ function PrescriptionComposerPanel({
             />
           )}
 
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onCancel}
-              className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#334155]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-[#1E40AF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E3A8A]"
-            >
-              Review Prescription
-            </button>
+          <MedicationSafetyBanner warnings={safetyWarnings} />
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] text-[#64748B]">
+              {draftSavedAt && <span>Draft autosaved at {draftSavedAt}</span>}
+              <button
+                type="button"
+                onClick={handleDiscardDraft}
+                className="font-semibold text-[#475569] underline hover:text-[#0F172A]"
+              >
+                Discard Draft
+              </button>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={onCancel}
+                className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#334155]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#1E40AF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E3A8A]"
+              >
+                Review Prescription
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -542,8 +710,44 @@ function PrescriptionDetailPanel({
   const [amendError, setAmendError] = useState<string | null>(null);
   const [confirmWithdrawOpen, setConfirmWithdrawOpen] = useState(false);
   const [withdrawReason, setWithdrawReason] = useState("");
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [referenceCopied, setReferenceCopied] = useState(false);
 
   const isIssued = detail.prescription_status === "Issued";
+
+  const handleDownloadPdf = async () => {
+    setIsDownloadingPdf(true);
+    setPdfError(null);
+    try {
+      const blob = await doctorApiClient.downloadDoctorPrescriptionPdf(detail.prescription_id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${detail.prescription_number}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setPdfError(
+        err instanceof Error ? err.message : "Unable to generate prescription PDF. Please retry.",
+      );
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const handleCopyReference = async () => {
+    const refText = `${detail.prescription_number} (${detail.hospital_name})`;
+    try {
+      await navigator.clipboard?.writeText(refText);
+      setReferenceCopied(true);
+      window.setTimeout(() => setReferenceCopied(false), 2500);
+    } catch {
+      setReferenceCopied(false);
+    }
+  };
 
   const handleSubmitAmend = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -654,31 +858,66 @@ function PrescriptionDetailPanel({
           ))}
         </div>
 
-        {isIssued && (
-          <div className="mt-5 flex flex-wrap items-center gap-2.5 border-t border-[#E5EAF0] pt-4">
-            <button
-              type="button"
-              onClick={() => {
-                setAmendMode((prev) => !prev);
-                setConfirmWithdrawOpen(false);
-                setAmendError(null);
-              }}
-              className="rounded-lg bg-[#1E40AF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1E3A8A]"
-            >
-              {amendMode ? "Close Amendment Builder" : "Amend Prescription"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmWithdrawOpen((prev) => !prev);
-                setAmendMode(false);
-              }}
-              className="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100"
-            >
-              Withdraw Prescription
-            </button>
+        <div className="mt-5 flex flex-wrap items-center gap-2.5 border-t border-[#E5EAF0] pt-4 print:hidden">
+          <button
+            type="button"
+            disabled={isDownloadingPdf}
+            onClick={() => void handleDownloadPdf()}
+            className="rounded-lg border border-[#0B6F70] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B6F70] hover:bg-[#EAF7F5] disabled:opacity-60"
+          >
+            {isDownloadingPdf ? "Generating PDF..." : "Download PDF"}
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-slate-50"
+          >
+            Print Prescription
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopyReference()}
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-slate-50"
+          >
+            {referenceCopied ? "Reference Copied" : "Copy Rx Reference"}
+          </button>
+          {isIssued && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setAmendMode((prev) => !prev);
+                  setConfirmWithdrawOpen(false);
+                  setAmendError(null);
+                }}
+                className="rounded-lg bg-[#1E40AF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1E3A8A]"
+              >
+                {amendMode ? "Close Amendment Builder" : "Amend Prescription"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmWithdrawOpen((prev) => !prev);
+                  setAmendMode(false);
+                }}
+                className="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+              >
+                Withdraw Prescription
+              </button>
+            </>
+          )}
+        </div>
+
+        {pdfError && (
+          <div className="mt-3">
+            <StatePanel variant="error" title="PDF Export Failed" description={pdfError} />
           </div>
         )}
+
+        <p className="mt-3 text-[11px] text-[#64748B] print:hidden">
+          Secure Sharing: Issued prescriptions are automatically available to the patient in their
+          authenticated MediConnect Patient Portal and via audited PDF download.
+        </p>
 
         {confirmWithdrawOpen && isIssued && (
           <div
@@ -940,6 +1179,13 @@ export function DoctorPrescriptionsPage() {
     onSuccess: async (created) => {
       setIssueError(null);
       setActionError(null);
+      if (selectedHospitalId !== null) {
+        try {
+          window.sessionStorage?.removeItem(getRxDraftKey(selectedHospitalId, created.consultation_id));
+        } catch {
+          // Ignore
+        }
+      }
       setActionSuccess(
         `Issued prescription ${created.prescription_number} with ${created.items.length} medicine(s).`,
       );
@@ -1141,9 +1387,11 @@ export function DoctorPrescriptionsPage() {
         </div>
       </section>
 
-      {composerOpen && (
+      {composerOpen && selectedHospitalId !== null && (
         <PrescriptionComposerPanel
+          hospitalId={selectedHospitalId}
           eligibleConsultations={eligibleConsultations}
+          existingPrescriptions={prescriptions}
           isLoadingConsultations={eligibleConsultationsQuery.isLoading}
           isSubmitting={issueMutation.isPending}
           submitError={issueError}

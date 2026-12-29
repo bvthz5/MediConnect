@@ -4,11 +4,56 @@ import type {
   DoctorSelfProfileUpdateRequest,
 } from "@mediconnect/shared-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type ChangeEvent, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { doctorApiClient } from "../../lib/api";
 import { resolveDoctorDisplayName } from "../../utils/doctorName";
 
 const MAX_PROFILE_SUMMARY_LENGTH = 1000;
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+
+interface DoctorPracticeExtras {
+  qualifications: string;
+  experienceYears: string;
+  languagesSpoken: string;
+}
+
+const DEFAULT_EXTRAS: DoctorPracticeExtras = {
+  qualifications: "",
+  experienceYears: "",
+  languagesSpoken: "",
+};
+
+function getPhotoStorageKey(doctorId: number): string {
+  return `mediconnect.doctor.profile_photo.${doctorId}`;
+}
+
+function getExtrasStorageKey(doctorId: number): string {
+  return `mediconnect.doctor.practice_extras.${doctorId}`;
+}
+
+function loadStoredPhoto(doctorId: number): string | null {
+  try {
+    return window.localStorage?.getItem(getPhotoStorageKey(doctorId)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function loadPracticeExtras(doctorId: number): DoctorPracticeExtras {
+  try {
+    const raw = window.localStorage?.getItem(getExtrasStorageKey(doctorId));
+    if (!raw) return DEFAULT_EXTRAS;
+    const parsed = JSON.parse(raw) as Partial<DoctorPracticeExtras>;
+    return {
+      qualifications: parsed.qualifications ?? "",
+      experienceYears: parsed.experienceYears ?? "",
+      languagesSpoken: parsed.languagesSpoken ?? "",
+    };
+  } catch {
+    return DEFAULT_EXTRAS;
+  }
+}
 
 function getStatusTone(status: string): BadgeTone {
   const normalized = status.trim().toLowerCase();
@@ -71,6 +116,59 @@ function ProfileDetailsContent({ profile, selectedHospitalId }: ProfileDetailsCo
 
   const [isEditing, setIsEditing] = useState(false);
   const [summaryDraft, setSummaryDraft] = useState(profile.profile_summary ?? "");
+  const [photoUrl, setPhotoUrl] = useState<string | null>(() => loadStoredPhoto(profile.doctor_id));
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [extras, setExtras] = useState<DoctorPracticeExtras>(() =>
+    loadPracticeExtras(profile.doctor_id),
+  );
+  const [extrasSaved, setExtrasSaved] = useState(false);
+
+  const handlePhotoSelect = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setPhotoError("Select a PNG, JPEG, or WebP image for your profile photo.");
+      return;
+    }
+    if (file.size > MAX_PHOTO_BYTES) {
+      setPhotoError("Profile photo must be 2 MB or smaller.");
+      return;
+    }
+    setPhotoError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setPhotoUrl(reader.result);
+        try {
+          window.localStorage?.setItem(getPhotoStorageKey(profile.doctor_id), reader.result);
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemovePhoto = () => {
+    setPhotoUrl(null);
+    setPhotoError(null);
+    try {
+      window.localStorage?.removeItem(getPhotoStorageKey(profile.doctor_id));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleSaveExtras = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    try {
+      window.localStorage?.setItem(getExtrasStorageKey(profile.doctor_id), JSON.stringify(extras));
+      setExtrasSaved(true);
+      window.setTimeout(() => setExtrasSaved(false), 2000);
+    } catch {
+      // Ignore
+    }
+  };
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
   const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
@@ -149,19 +247,56 @@ function ProfileDetailsContent({ profile, selectedHospitalId }: ProfileDetailsCo
 
       <section className="rounded-xl border border-[#E5EAF0] bg-white p-6 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold tracking-wider text-[#0B6F70] uppercase">
-              Authenticated Clinician Profile
-            </p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#14243A]">
-              {displayFullName}
-            </h1>
-            <p className="mt-1 text-sm text-[#66758A]">
-              {profile.hospital_name}{" "}
-              <span className="text-xs font-medium text-slate-400">
-                ({profile.hospital_code})
-              </span>
-            </p>
+          <div className="flex items-start gap-4">
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#E5EAF0] bg-[#EAF7F5] text-lg font-bold text-[#0B6F70]">
+              {photoUrl ? (
+                <img
+                  src={photoUrl}
+                  alt={displayFullName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span>
+                  {`${profile.first_name[0] ?? ""}${profile.last_name[0] ?? ""}`.toUpperCase() ||
+                    "DR"}
+                </span>
+              )}
+            </div>
+            <div>
+              <p className="text-xs font-semibold tracking-wider text-[#0B6F70] uppercase">
+                Authenticated Clinician Profile
+              </p>
+              <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#14243A]">
+                {displayFullName}
+              </h1>
+              <p className="mt-1 text-sm text-[#66758A]">
+                {profile.hospital_name}{" "}
+                <span className="text-xs font-medium text-slate-400">
+                  ({profile.hospital_code})
+                </span>
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                <label className="cursor-pointer font-semibold text-[#0B6F70] hover:underline">
+                  Upload Photo
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handlePhotoSelect}
+                    className="sr-only"
+                  />
+                </label>
+                {photoUrl && (
+                  <button
+                    type="button"
+                    onClick={handleRemovePhoto}
+                    className="font-semibold text-rose-700 hover:underline"
+                  >
+                    Remove Photo
+                  </button>
+                )}
+              </div>
+              {photoError && <p className="mt-1 text-xs text-rose-700">{photoError}</p>}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge tone={getStatusTone(profile.account_status)}>
@@ -408,6 +543,102 @@ function ProfileDetailsContent({ profile, selectedHospitalId }: ProfileDetailsCo
                 ))}
               </ul>
             )}
+          </section>
+
+          <section className="rounded-xl border border-[#E5EAF0] bg-white p-6 shadow-xs space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-[#14243A]">
+                  Qualifications, Experience &amp; Languages
+                </h2>
+                <p className="mt-0.5 text-xs text-[#66758A]">
+                  Practice details and protected onboarding credential verification status.
+                </p>
+              </div>
+              <StatusBadge tone="success">Verified: {profile.doctor_status}</StatusBadge>
+            </div>
+
+            <form onSubmit={handleSaveExtras} className="space-y-3 text-xs">
+              <div>
+                <label
+                  htmlFor="profile-qualifications"
+                  className="block font-semibold text-[#14243A]"
+                >
+                  Professional Qualifications
+                </label>
+                <input
+                  id="profile-qualifications"
+                  type="text"
+                  value={extras.qualifications}
+                  onChange={(e) => setExtras((prev) => ({ ...prev, qualifications: e.target.value }))}
+                  placeholder="e.g., MBBS, MD (Internal Medicine)"
+                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[#14243A]"
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="profile-experience"
+                    className="block font-semibold text-[#14243A]"
+                  >
+                    Years of Experience
+                  </label>
+                  <input
+                    id="profile-experience"
+                    type="text"
+                    value={extras.experienceYears}
+                    onChange={(e) =>
+                      setExtras((prev) => ({ ...prev, experienceYears: e.target.value }))
+                    }
+                    placeholder="e.g., 10 years"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[#14243A]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="profile-languages"
+                    className="block font-semibold text-[#14243A]"
+                  >
+                    Languages Spoken
+                  </label>
+                  <input
+                    id="profile-languages"
+                    type="text"
+                    value={extras.languagesSpoken}
+                    onChange={(e) =>
+                      setExtras((prev) => ({ ...prev, languagesSpoken: e.target.value }))
+                    }
+                    placeholder="e.g., English, Hindi, Malayalam"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[#14243A]"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-[#66758A]">
+                  {extrasSaved ? "Practice details saved." : "Stored locally for your profile."}
+                </span>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#0B6F70] px-3.5 py-1.5 font-semibold text-white hover:bg-[#075557]"
+                >
+                  Save Practice Details
+                </button>
+              </div>
+            </form>
+
+            <div className="rounded-lg border border-[#E5EAF0] bg-[#F8FAFC] p-3.5 text-xs text-[#475569]">
+              <p className="font-semibold text-[#14243A]">
+                Protected Onboarding &amp; Credential Documents
+              </p>
+              <p className="mt-1">
+                Verified medical registration ({profile.professional_registration_no}) and
+                hospital-verified qualification records are protected from unauthorized modification.{" "}
+                <Link to="/settings" className="font-semibold text-[#0B6F70] hover:underline">
+                  View in Settings &amp; Security
+                </Link>
+                .
+              </p>
+            </div>
           </section>
         </div>
       </div>

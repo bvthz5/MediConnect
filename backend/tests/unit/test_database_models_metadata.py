@@ -438,6 +438,70 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "AdminComment",
         "UpdatedAt",
     ],
+    "InvestigationRequest": [
+        "InvestigationRequestID",
+        "HospitalID",
+        "PatientID",
+        "DoctorID",
+        "ConsultationID",
+        "MedicalDocumentID",
+        "InvestigationCategory",
+        "TestName",
+        "ClinicalIndication",
+        "Priority",
+        "InvestigationStatus",
+        "FindingsSummary",
+        "ClinicalInterpretation",
+        "RequestedAt",
+        "CompletedAt",
+        "UpdatedAt",
+    ],
+    "DoctorCredentialDocument": [
+        "CredentialDocumentID",
+        "DoctorID",
+        "HospitalID",
+        "DocumentCategory",
+        "Title",
+        "OriginalFileName",
+        "BlobObjectKey",
+        "ContentType",
+        "VerificationStatus",
+        "UploadedAt",
+        "ReviewedAt",
+        "ReviewerNotes",
+    ],
+    "HospitalAnnouncement": [
+        "AnnouncementID",
+        "HospitalID",
+        "CreatedByUserID",
+        "Title",
+        "Body",
+        "TargetAudience",
+        "Priority",
+        "IsActive",
+        "PublishedAt",
+        "ExpiresAt",
+    ],
+    "ConversationThread": [
+        "ThreadID",
+        "HospitalID",
+        "DoctorID",
+        "PatientID",
+        "ConsultationID",
+        "Subject",
+        "ThreadStatus",
+        "CreatedAt",
+        "LastMessageAt",
+    ],
+    "ThreadMessage": [
+        "MessageID",
+        "ThreadID",
+        "SenderUserID",
+        "SenderRole",
+        "Body",
+        "IsRead",
+        "SentAt",
+    ],
 }
 
 EXPECTED_INDEXES = {
@@ -475,6 +539,12 @@ EXPECTED_INDEXES = {
     "IX_MFARecoveryCode_UserID",
     "IX_DoctorAvailabilityRequest_Hospital_Status_StartAt",
     "IX_DoctorAvailabilityRequest_Doctor_StartAt",
+    "IX_InvestigationRequest_Hospital_Doctor",
+    "IX_InvestigationRequest_Patient",
+    "IX_DoctorCredentialDocument_Doctor_Hospital",
+    "IX_HospitalAnnouncement_Hospital_Active",
+    "IX_ConversationThread_Doctor_Hospital",
+    "IX_ThreadMessage_Thread_SentAt",
 }
 
 EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
@@ -571,19 +641,34 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("DoctorAvailabilityRequest", "HospitalID", "Hospital", "HospitalID"),
     ("DoctorAvailabilityRequest", "SubmittedByUserID", "UserAccount", "UserID"),
     ("DoctorAvailabilityRequest", "ReviewedByUserID", "UserAccount", "UserID"),
+    ("InvestigationRequest", "HospitalID", "Hospital", "HospitalID"),
+    ("InvestigationRequest", "PatientID", "Patient", "PatientID"),
+    ("InvestigationRequest", "DoctorID", "Doctor", "DoctorID"),
+    ("InvestigationRequest", "ConsultationID", "Consultation", "ConsultationID"),
+    ("InvestigationRequest", "MedicalDocumentID", "MedicalDocument", "MedicalDocumentID"),
+    ("DoctorCredentialDocument", "DoctorID", "Doctor", "DoctorID"),
+    ("DoctorCredentialDocument", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalAnnouncement", "HospitalID", "Hospital", "HospitalID"),
+    ("HospitalAnnouncement", "CreatedByUserID", "UserAccount", "UserID"),
+    ("ConversationThread", "HospitalID", "Hospital", "HospitalID"),
+    ("ConversationThread", "DoctorID", "Doctor", "DoctorID"),
+    ("ConversationThread", "PatientID", "Patient", "PatientID"),
+    ("ConversationThread", "ConsultationID", "Consultation", "ConsultationID"),
+    ("ThreadMessage", "ThreadID", "ConversationThread", "ThreadID"),
+    ("ThreadMessage", "SenderUserID", "UserAccount", "UserID"),
 }
 
 
 def test_registry_exports_all_33_models() -> None:
-    assert len(registry.__all__) == 43
+    assert len(registry.__all__) == 48
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
 def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 43
+    assert len(tables) == 48
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 365
+    assert total_columns == 419
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
@@ -604,7 +689,7 @@ def test_exact_70_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 93
+    assert len(actual_fks) == 108
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
@@ -622,7 +707,7 @@ def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
                 check_constraints.append(constraint.name)
 
     assert len(unique_constraints) == 31
-    assert len(check_constraints) == 46
+    assert len(check_constraints) == 55
 
 
 def test_exact_19_secondary_filtered_and_covering_indexes() -> None:

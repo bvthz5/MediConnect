@@ -488,6 +488,13 @@ def test_prescriptions_enforce_doctor_ownership_and_cross_hospital_isolation(
         ).status_code
         == 404
     )
+    assert (
+        world.client.get(
+            f"/api/v1/prescriptions/me/{rx_b_id}/pdf",
+            headers=headers("doctor_a", HOSPITAL_B),
+        ).status_code
+        == 404
+    )
 
     with sf() as db:
         unauthorized_logs = (
@@ -501,3 +508,70 @@ def test_prescriptions_enforce_doctor_ownership_and_cross_hospital_isolation(
             .all()
         )
         assert unauthorized_logs == []
+
+
+def test_prescription_pdf_generation_and_audit(
+    hospital_ops_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, sf, _graph = hospital_ops_world
+    with sf() as db:
+        slot = AppointmentSlot(
+            hospital_id=HOSPITAL_A,
+            doctor_id=101,
+            start_at=datetime(2027, 2, 1, 9, 0),
+            end_at=datetime(2027, 2, 1, 9, 30),
+            slot_status="Booked",
+        )
+        db.add(slot)
+        db.flush()
+        appt = Appointment(
+            hospital_id=HOSPITAL_A,
+            patient_id=201,
+            doctor_id=101,
+            slot_id=slot.slot_id,
+            appointment_mode="InPerson",
+            appointment_status="Booked",
+        )
+        db.add(appt)
+        db.flush()
+        consult = Consultation(
+            appointment_id=appt.appointment_id,
+            patient_id=201,
+            doctor_id=101,
+            consultation_status="Open",
+            hospital_id=HOSPITAL_A,
+        )
+        db.add(consult)
+        db.commit()
+        consult_id = int(consult.consultation_id)
+
+    create_resp = world.client.post(
+        "/api/v1/prescriptions/me",
+        headers=headers("doctor_a", HOSPITAL_A),
+        json={
+            "consultation_id": consult_id,
+            "items": [
+                {
+                    "medication_name": "Amoxicillin",
+                    "dosage": "500mg",
+                    "frequency": "TID",
+                    "duration": "7 days",
+                    "instructions": "Take after meals",
+                }
+            ],
+        },
+    )
+    assert create_resp.status_code == 201
+    rx_id = create_resp.json()["prescription_id"]
+    rx_number = create_resp.json()["prescription_number"]
+
+    pdf_resp = world.client.get(
+        f"/api/v1/prescriptions/me/{rx_id}/pdf",
+        headers=headers("doctor_a", HOSPITAL_A),
+    )
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"] == "application/pdf"
+    assert f'filename="{rx_number}.pdf"' in pdf_resp.headers["content-disposition"]
+    assert pdf_resp.content.startswith(b"%PDF-1.4")
+    assert b"Amoxicillin" in pdf_resp.content
+    assert rx_number.encode("latin-1") in pdf_resp.content

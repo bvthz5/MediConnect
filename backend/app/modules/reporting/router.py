@@ -1,15 +1,20 @@
 """Read-only operational reporting and KPI aggregation route group."""
 
+from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db_session
 from app.modules.hospital.context import HospitalContext
-from app.modules.hospital.dependencies import require_hospital_admin_context
+from app.modules.hospital.dependencies import (
+    require_doctor_hospital_context,
+    require_hospital_admin_context,
+)
+from app.modules.reporting.doctor_analytics import get_doctor_analytics
 from app.modules.reporting.repository import ReportingRepositoryProtocol, SqlReportingRepository
-from app.modules.reporting.schemas import AdminDashboardResponse
+from app.modules.reporting.schemas import AdminDashboardResponse, DoctorAnalyticsResponse
 from app.modules.reporting.service import ReportingService
 
 router = APIRouter(prefix="/reporting", tags=["Operational Reporting"])
@@ -36,3 +41,19 @@ def get_admin_dashboard(
 ) -> AdminDashboardResponse:
     """Return read-only operational KPIs scoped to the verified HospitalAdmin's hospital."""
     return service.get_admin_dashboard(context)
+
+
+@router.get("/me/analytics", response_model=DoctorAnalyticsResponse)
+def get_my_doctor_analytics(
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+) -> DoctorAnalyticsResponse:
+    """Return doctor-specific consultation, follow-up, and appointment utilization analytics."""
+    return get_doctor_analytics(
+        context=context,
+        db=db,
+        date_from=date_from,
+        date_to=date_to,
+    )

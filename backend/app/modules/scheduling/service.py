@@ -9,6 +9,7 @@ from app.modules.hospital.context import HospitalContext
 from app.modules.scheduling.repository import (
     AvailabilityRequestRecord,
     SchedulingRepositoryProtocol,
+    WorkingHourInputRecord,
     WorkingHourRecord,
 )
 from app.modules.scheduling.schemas import (
@@ -26,6 +27,9 @@ from app.modules.scheduling.schemas import (
     DoctorScheduleSlotItem,
     DoctorScheduleSummary,
     DoctorScheduleWorkingHourItem,
+    DoctorSlotCreateRequest,
+    DoctorSlotStatusUpdateRequest,
+    DoctorWorkingHoursUpdateRequest,
 )
 from app.shared.constants.roles import RoleName
 from app.shared.constants.statuses import AvailabilityRequestStatus, AvailabilityRequestType
@@ -329,3 +333,102 @@ class DoctorSchedulingService:
                 f"Availability request #{request_id} was not found in this hospital."
             )
         return self._to_request_item(record)
+
+    def update_my_working_hours(
+        self,
+        *,
+        context: HospitalContext,
+        payload: DoctorWorkingHoursUpdateRequest,
+        correlation_id: str | None,
+    ) -> list[DoctorScheduleWorkingHourItem]:
+        """Update recurring weekly working hours for the doctor in the active hospital."""
+        doctor_id = self._require_doctor(context)
+        records = self._repository.update_working_hours(
+            user_id=context.user_id,
+            hospital_id=context.hospital_id,
+            expected_doctor_id=doctor_id,
+            working_hours=[
+                WorkingHourInputRecord(
+                    day_of_week=item.day_of_week,
+                    start_time=item.start_time,
+                    end_time=item.end_time,
+                    is_active=item.is_active,
+                )
+                for item in payload.working_hours
+            ],
+            correlation_id=correlation_id,
+        )
+        if records is None:
+            raise NotFoundError("Doctor roster membership was not found in the active hospital.")
+        return [
+            DoctorScheduleWorkingHourItem(
+                working_hour_id=row.working_hour_id,
+                day_of_week=row.day_of_week,
+                start_time=row.start_time,
+                end_time=row.end_time,
+                is_active=row.is_active,
+            )
+            for row in records
+        ]
+
+    def create_my_slot(
+        self,
+        *,
+        context: HospitalContext,
+        payload: DoctorSlotCreateRequest,
+        correlation_id: str | None,
+    ) -> DoctorScheduleSlotItem:
+        """Create an individual appointment slot with overlap and conflict checks."""
+        doctor_id = self._require_doctor(context)
+        record = self._repository.create_slot(
+            user_id=context.user_id,
+            hospital_id=context.hospital_id,
+            expected_doctor_id=doctor_id,
+            slot_date=payload.slot_date,
+            start_time=payload.start_time,
+            end_time=payload.end_time,
+            correlation_id=correlation_id,
+        )
+        if record is None:
+            raise NotFoundError("Doctor roster membership was not found in the active hospital.")
+        return DoctorScheduleSlotItem(
+            slot_id=record.slot_id,
+            slot_date=record.start_at.date(),
+            start_time=record.start_at.time(),
+            end_time=record.end_at.time(),
+            start_at=record.start_at,
+            end_at=record.end_at,
+            slot_status=record.slot_status,
+            appointment_mode=record.appointment_mode,
+        )
+
+    def update_my_slot_status(
+        self,
+        *,
+        context: HospitalContext,
+        slot_id: int,
+        payload: DoctorSlotStatusUpdateRequest,
+        correlation_id: str | None,
+    ) -> DoctorScheduleSlotItem:
+        """Toggle an unbooked slot between Available and Blocked."""
+        doctor_id = self._require_doctor(context)
+        record = self._repository.update_slot_status(
+            user_id=context.user_id,
+            hospital_id=context.hospital_id,
+            expected_doctor_id=doctor_id,
+            slot_id=slot_id,
+            slot_status=payload.slot_status,
+            correlation_id=correlation_id,
+        )
+        if record is None:
+            raise NotFoundError(f"Slot #{slot_id} was not found in this hospital.")
+        return DoctorScheduleSlotItem(
+            slot_id=record.slot_id,
+            slot_date=record.start_at.date(),
+            start_time=record.start_at.time(),
+            end_time=record.end_at.time(),
+            start_at=record.start_at,
+            end_at=record.end_at,
+            slot_status=record.slot_status,
+            appointment_mode=record.appointment_mode,
+        )

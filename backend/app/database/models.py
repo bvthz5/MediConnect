@@ -18,7 +18,11 @@ from app.modules.consultation.models import Consultation, ConsultationNote
 from app.modules.doctor.models import Doctor, DoctorDepartment, DoctorSpecialization
 
 # Wave 10: Documents
-from app.modules.documents.models import MedicalDocument
+from app.modules.documents.models import (
+    DoctorCredentialDocument,
+    InvestigationRequest,
+    MedicalDocument,
+)
 
 # Wave 2: Hospital
 from app.modules.hospital.models import (
@@ -48,7 +52,14 @@ from app.modules.identity.models import (
 )
 
 # Wave 11: Notification
-from app.modules.notification.models import Notification, NotificationDelivery
+from app.modules.notification.models import (
+    HospitalAnnouncement,
+    Notification,
+    NotificationDelivery,
+)
+
+# Messaging
+from app.modules.messaging.models import ConversationThread, ThreadMessage
 
 # Wave 4: Patient
 from app.modules.patient.models import Patient, PatientConsent
@@ -75,10 +86,12 @@ __all__ = [
     "AuthActionToken",
     "Consultation",
     "ConsultationNote",
+    "ConversationThread",
     "Department",
     "DepartmentSpecialization",
     "Doctor",
     "DoctorAvailabilityRequest",
+    "DoctorCredentialDocument",
     "DoctorDepartment",
     "DoctorInvitationAuthMethod",
     "DoctorLeave",
@@ -87,6 +100,7 @@ __all__ = [
     "GraphCircuitBreakerState",
     "Hospital",
     "HospitalAdminInvitation",
+    "HospitalAnnouncement",
     "HospitalConfiguration",
     "HospitalDoctor",
     "HospitalHoliday",
@@ -94,6 +108,7 @@ __all__ = [
     "HospitalNameChangeRequest",
     "HospitalPatient",
     "HospitalSpecialization",
+    "InvestigationRequest",
     "MFAFactor",
     "MFARecoveryCode",
     "MedicalDocument",
@@ -107,6 +122,7 @@ __all__ = [
     "Role",
     "Specialization",
     "TelehealthSession",
+    "ThreadMessage",
     "UserAccount",
     "UserLocalCredential",
     "UserOAuthIdentity",

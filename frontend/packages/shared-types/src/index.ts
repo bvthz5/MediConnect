@@ -2321,6 +2321,27 @@ export interface DoctorAvailabilityRequestActionResponse {
   message: string;
 }
 
+export interface DoctorWorkingHourInput {
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  is_active?: boolean;
+}
+
+export interface DoctorWorkingHoursUpdateRequest {
+  working_hours: DoctorWorkingHourInput[];
+}
+
+export interface DoctorSlotCreateRequest {
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+}
+
+export interface DoctorSlotStatusUpdateRequest {
+  slot_status: "Available" | "Blocked";
+}
+
 export type DoctorAppointmentModeValue = "InPerson" | "Online";
 export type DoctorAppointmentStatusValue = "Booked" | "Completed" | "Cancelled" | "NoShow";
 export type DoctorMutableAppointmentStatusValue = "Completed" | "Cancelled" | "NoShow";
@@ -2474,6 +2495,10 @@ export interface ConsultationNoteItem {
   symptoms: string | null;
   clinical_observations: string | null;
   assessment_notes: string | null;
+  subjective?: string | null;
+  objective?: string | null;
+  assessment?: string | null;
+  plan?: string | null;
   created_at: string;
 }
 
@@ -2548,11 +2573,17 @@ export interface DoctorConsultationNoteCreateRequest {
   symptoms?: string | null;
   clinical_observations?: string | null;
   assessment_notes?: string | null;
+  subjective?: string | null;
+  objective?: string | null;
+  assessment?: string | null;
+  plan?: string | null;
   note_text?: string | null;
 }
 
 export interface DoctorConsultationCompleteRequest {
   completion_summary?: string | null;
+  digital_attestation?: boolean;
+  attestation_statement?: string | null;
 }
 
 export interface PrescriptionItemInput {
@@ -2657,4 +2688,232 @@ export interface DoctorPrescriptionDetailResponse extends DoctorPrescriptionSumm
   supersedes: DoctorPrescriptionAmendmentLink | null;
   superseded_by: DoctorPrescriptionAmendmentLink | null;
   amendment_history: DoctorPrescriptionAmendmentLink[];
+}
+
+export type InvestigationCategory = "Lab" | "Imaging";
+export type InvestigationPriority = "Routine" | "Urgent" | "Stat";
+export type InvestigationStatus = "Requested" | "InProgress" | "Completed" | "Cancelled";
+export type MedicalDocumentType =
+  | "LabReport"
+  | "ImagingReport"
+  | "ClinicalDocument"
+  | "DischargeSummary";
+
+export interface MedicalDocumentItem {
+  medical_document_id: number;
+  hospital_id: number;
+  patient_id: number;
+  consultation_id: number | null;
+  uploaded_by_user_id: number;
+  document_type: string;
+  original_file_name: string;
+  content_type: string;
+  uploaded_at: string;
+  is_released: boolean;
+}
+
+export interface InvestigationRequestCreateRequest {
+  patient_id: number;
+  consultation_id?: number | null;
+  investigation_category: InvestigationCategory;
+  test_name: string;
+  clinical_indication?: string | null;
+  priority?: InvestigationPriority;
+}
+
+export interface InvestigationRequestUpdateRequest {
+  investigation_status?: InvestigationStatus;
+  findings_summary?: string | null;
+  clinical_interpretation?: string | null;
+  consultation_id?: number | null;
+  medical_document_id?: number | null;
+}
+
+export interface InvestigationRequestItem {
+  investigation_request_id: number;
+  hospital_id: number;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  doctor_id: number;
+  consultation_id: number | null;
+  medical_document_id: number | null;
+  document: MedicalDocumentItem | null;
+  investigation_category: InvestigationCategory;
+  test_name: string;
+  clinical_indication: string | null;
+  priority: InvestigationPriority;
+  investigation_status: InvestigationStatus;
+  findings_summary: string | null;
+  clinical_interpretation: string | null;
+  requested_at: string;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export interface InvestigationRequestListResponse {
+  items: InvestigationRequestItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface PatientInvestigationHistoryResponse {
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  investigations: InvestigationRequestItem[];
+  documents: MedicalDocumentItem[];
+}
+
+export type DoctorNotificationCategory =
+  | "Appointments"
+  | "Schedule"
+  | "Investigations"
+  | "Reminders";
+
+export interface DoctorNotificationItem {
+  notification_id: string;
+  notification_type: string;
+  category: DoctorNotificationCategory;
+  title: string;
+  message: string;
+  timestamp: string;
+  target_route: string;
+  severity: "info" | "success" | "warning" | "danger";
+}
+
+export interface DoctorNotificationsResponse {
+  hospital_id: number;
+  total: number;
+  items: DoctorNotificationItem[];
+}
+
+export interface ConsultationVolumePoint {
+  period_label: string;
+  count: number;
+}
+
+export interface DoctorFollowUpTrends {
+  total_unique_patients: number;
+  repeat_visit_patients: number;
+  single_visit_patients: number;
+  follow_up_rate_percent: number;
+}
+
+export interface DoctorAppointmentUtilization {
+  total_appointments: number;
+  booked_appointments: number;
+  completed_appointments: number;
+  cancelled_appointments: number;
+  no_show_appointments: number;
+  available_slots: number;
+  booked_slots: number;
+  blocked_slots: number;
+  utilization_rate_percent: number;
+}
+
+export interface DoctorAnalyticsResponse {
+  doctor_id: number;
+  hospital_id: number;
+  date_from: string;
+  date_to: string;
+  total_consultations: number;
+  completed_consultations: number;
+  open_consultations: number;
+  daily_volume: ConsultationVolumePoint[];
+  weekly_volume: ConsultationVolumePoint[];
+  monthly_volume: ConsultationVolumePoint[];
+  follow_up_trends: DoctorFollowUpTrends;
+  utilization: DoctorAppointmentUtilization;
+}
+
+export type CredentialDocumentCategory =
+  | "Qualification"
+  | "MedicalRegistration"
+  | "BoardCertificate"
+  | "Other";
+
+export type CredentialVerificationStatus = "Pending" | "Verified" | "Rejected";
+
+export interface DoctorCredentialDocumentItem {
+  credential_document_id: number;
+  doctor_id: number;
+  hospital_id: number;
+  document_category: CredentialDocumentCategory;
+  title: string;
+  original_file_name: string;
+  content_type: string;
+  verification_status: CredentialVerificationStatus;
+  uploaded_at: string;
+  reviewed_at: string | null;
+  reviewer_notes: string | null;
+}
+
+export interface DoctorCredentialDocumentListResponse {
+  items: DoctorCredentialDocumentItem[];
+  total: number;
+}
+
+export interface HospitalAnnouncementItem {
+  announcement_id: number;
+  hospital_id: number;
+  title: string;
+  body: string;
+  target_audience: "All" | "Doctors" | "Admins";
+  priority: "Normal" | "Important" | "Urgent";
+  published_at: string;
+  expires_at: string | null;
+}
+
+export interface HospitalAnnouncementListResponse {
+  hospital_id: number;
+  total: number;
+  items: HospitalAnnouncementItem[];
+}
+
+export interface ThreadMessageItem {
+  message_id: number;
+  thread_id: number;
+  sender_user_id: number;
+  sender_role: "Doctor" | "Patient";
+  body: string;
+  is_read: boolean;
+  sent_at: string;
+}
+
+export interface DoctorMessageThreadSummary {
+  thread_id: number;
+  hospital_id: number;
+  doctor_id: number;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  consultation_id: number | null;
+  subject: string;
+  thread_status: "Open" | "Closed";
+  unread_count: number;
+  last_message_preview: string | null;
+  created_at: string;
+  last_message_at: string;
+}
+
+export interface DoctorMessageThreadListResponse {
+  items: DoctorMessageThreadSummary[];
+  total: number;
+}
+
+export interface DoctorMessageThreadDetailResponse extends DoctorMessageThreadSummary {
+  messages: ThreadMessageItem[];
+}
+
+export interface DoctorMessageThreadCreateRequest {
+  patient_id: number;
+  consultation_id?: number | null;
+  subject: string;
+  initial_message: string;
+}
+
+export interface DoctorMessageSendRequest {
+  body: string;
 }

@@ -4,6 +4,7 @@ import type {
 } from "@mediconnect/shared-types";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DoctorProfilePage } from "./DoctorProfilePage";
 
@@ -47,7 +48,9 @@ function renderProfilePage() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <DoctorProfilePage />
+      <MemoryRouter>
+        <DoctorProfilePage />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -282,5 +285,29 @@ describe("DoctorProfilePage", () => {
 
     expect(screen.getByText("No active hospital selected")).toBeInTheDocument();
     expect(apiMocks.getDoctorProfile).not.toHaveBeenCalled();
+  });
+
+  it("supports qualifications, experience, languages spoken, and protected credential notice", async () => {
+    apiMocks.getDoctorProfile.mockResolvedValue(SAMPLE_PROFILE);
+
+    renderProfilePage();
+
+    expect(await screen.findByText("Verified: Active")).toBeInTheDocument();
+    expect(screen.getByText(/Protected Onboarding & Credential Documents/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Professional Qualifications"), {
+      target: { value: "MBBS, DM Cardiology" },
+    });
+    fireEvent.change(screen.getByLabelText("Years of Experience"), {
+      target: { value: "14 years" },
+    });
+    fireEvent.change(screen.getByLabelText("Languages Spoken"), {
+      target: { value: "English, Malayalam" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Practice Details" }));
+
+    expect(screen.getByLabelText("Professional Qualifications")).toHaveValue("MBBS, DM Cardiology");
+    expect(screen.getByLabelText("Years of Experience")).toHaveValue("14 years");
+    expect(screen.getByLabelText("Languages Spoken")).toHaveValue("English, Malayalam");
   });
 });

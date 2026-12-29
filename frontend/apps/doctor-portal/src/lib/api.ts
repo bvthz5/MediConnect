@@ -23,6 +23,16 @@ export function setStoredDoctorLocalToken(token: string | null): void {
       window.sessionStorage.setItem(DOCTOR_LOCAL_TOKEN_STORAGE_KEY, token);
     } else {
       window.sessionStorage.removeItem(DOCTOR_LOCAL_TOKEN_STORAGE_KEY);
+      for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+        const key = window.sessionStorage.key(i);
+        if (
+          key &&
+          (key.startsWith("mediconnect.doctor.consult_draft.") ||
+            key.startsWith("mediconnect.doctor.rx_draft."))
+        ) {
+          window.sessionStorage.removeItem(key);
+        }
+      }
     }
   } catch {
     // Ignore storage access errors in restricted environments

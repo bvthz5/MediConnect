@@ -15,11 +15,15 @@ import { DoctorLoginPage } from "./features/auth/DoctorLoginPage";
 import { DoctorMfaPage } from "./features/auth/DoctorMfaPage";
 import { DoctorResetPasswordPage } from "./features/auth/DoctorResetPasswordPage";
 import { DoctorOverviewPage } from "./features/overview/DoctorOverviewPage";
+import { DoctorAnalyticsPage } from "./features/analytics/DoctorAnalyticsPage";
+import { DoctorMessagingPage } from "./features/messaging/DoctorMessagingPage";
 import { DoctorAppointmentsPage } from "./features/appointments/DoctorAppointmentsPage";
 import { DoctorConsultationsPage } from "./features/consultations/DoctorConsultationsPage";
+import { DoctorInvestigationsPage } from "./features/investigations/DoctorInvestigationsPage";
 import { DoctorPatientsPage } from "./features/patients/DoctorPatientsPage";
 import { DoctorPrescriptionsPage } from "./features/prescriptions/DoctorPrescriptionsPage";
 import { DoctorProfilePage } from "./features/profile/DoctorProfilePage";
+import { DoctorSettingsPage } from "./features/settings/DoctorSettingsPage";
 import { DoctorSchedulePage } from "./features/schedule/DoctorSchedulePage";
 import { PlannedDoctorModulePage } from "./features/planned/PlannedDoctorModulePage";
 import { DoctorLayout } from "./layouts/DoctorLayout";
@@ -128,6 +132,30 @@ export function App({ msal = msalInstance }: AppProps) {
                   }
                 />
                 <Route
+                  path="/investigations"
+                  element={
+                    <DoctorRouteGuard>
+                      <DoctorInvestigationsPage />
+                    </DoctorRouteGuard>
+                  }
+                />
+                <Route
+                  path="/analytics"
+                  element={
+                    <DoctorRouteGuard>
+                      <DoctorAnalyticsPage />
+                    </DoctorRouteGuard>
+                  }
+                />
+                <Route
+                  path="/messages"
+                  element={
+                    <DoctorRouteGuard>
+                      <DoctorMessagingPage />
+                    </DoctorRouteGuard>
+                  }
+                />
+                <Route
                   path="/telehealth"
                   element={
                     <DoctorRouteGuard>
@@ -144,6 +172,14 @@ export function App({ msal = msalInstance }: AppProps) {
                   element={
                     <DoctorRouteGuard>
                       <DoctorProfilePage />
+                    </DoctorRouteGuard>
+                  }
+                />
+                <Route
+                  path="/settings"
+                  element={
+                    <DoctorRouteGuard>
+                      <DoctorSettingsPage />
                     </DoctorRouteGuard>
                   }
                 />
