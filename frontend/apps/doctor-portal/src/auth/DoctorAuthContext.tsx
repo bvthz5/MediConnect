@@ -1,7 +1,7 @@
 import { InteractionStatus } from "@azure/msal-browser";
 import { useIsAuthenticated, useMsal } from "@azure/msal-react";
 import { ApiRequestError } from "@mediconnect/api-client";
-import { TenantProvider } from "@mediconnect/ui";
+import { TenantProvider, useTenantContext } from "@mediconnect/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
@@ -20,6 +20,7 @@ import {
   registerDoctorUnauthorizedHandler,
   setStoredDoctorLocalToken,
 } from "../lib/api";
+import { formatDoctorDisplayName } from "../utils/doctorName";
 import { doctorLoginRequest } from "./msalConfig";
 import {
   DoctorAuthContext,
@@ -30,6 +31,20 @@ import {
 export type { DoctorAuthContextValue, DoctorAuthStatus };
 
 const DOCTOR_TENANT_ROLES = ["Doctor"] as const;
+
+function DoctorTenantHospitalSync({
+  onSyncHospitalContext,
+}: {
+  onSyncHospitalContext: (hospitalId: number | null) => void;
+}) {
+  const { selectedHospitalId } = useTenantContext();
+
+  useLayoutEffect(() => {
+    onSyncHospitalContext(selectedHospitalId);
+  });
+
+  return null;
+}
 
 export function DoctorAuthProvider({ children }: { children: ReactNode }) {
   const isMsalAuthenticated = useIsAuthenticated();
@@ -43,6 +58,7 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [isPasswordSigningIn, setIsPasswordSigningIn] = useState(false);
   const activeHospitalIdRef = useRef<number | null>(null);
+  const hospitalIdProviderRef = useRef<() => number | null>(() => activeHospitalIdRef.current);
 
   const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
   const isMsalBusy = inProgress !== InteractionStatus.None;
@@ -55,10 +71,10 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
   }, [isMsalAuthenticated, hasLocalSession]);
 
   useLayoutEffect(() => {
-    registerDoctorHospitalIdProvider?.(() => activeHospitalIdRef.current);
+    const provider = hospitalIdProviderRef.current;
+    registerDoctorHospitalIdProvider?.(provider);
     return () => {
       registerDoctorHospitalIdProvider?.(null);
-      activeHospitalIdRef.current = null;
     };
   }, []);
 
@@ -240,8 +256,9 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
   }, [identityQuery]);
 
   const value = useMemo<DoctorAuthContextValue>(() => {
-    const displayName =
-      identityQuery.data?.display_name || activeAccount?.name || activeAccount?.username || null;
+    const displayName = formatDoctorDisplayName(
+      identityQuery.data?.display_name || activeAccount?.name || activeAccount?.username,
+    );
 
     const makeValue = (partial: DoctorAuthContextValue): DoctorAuthContextValue => partial;
 
@@ -552,6 +569,11 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
     signOut,
   ]);
 
+  const syncHospitalContext = useCallback((hospitalId: number | null) => {
+    activeHospitalIdRef.current = hospitalId;
+    registerDoctorHospitalIdProvider?.(hospitalIdProviderRef.current);
+  }, []);
+
   const handleActiveHospitalChange = useCallback((hospitalId: number | null) => {
     activeHospitalIdRef.current = hospitalId;
   }, []);
@@ -560,10 +582,22 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
     (nextHospitalId: number | null, prevHospitalId: number | null) => {
       activeHospitalIdRef.current = nextHospitalId;
       void queryClient.cancelQueries({ queryKey: ["doctor-schedule"] });
+      void queryClient.cancelQueries({ queryKey: ["doctor-availability-requests"] });
+      void queryClient.cancelQueries({ queryKey: ["doctor-appointments"] });
       void queryClient.cancelQueries({ queryKey: ["doctor-patients"] });
+      void queryClient.cancelQueries({ queryKey: ["doctor-consultations"] });
+      void queryClient.cancelQueries({ queryKey: ["doctor-prescriptions"] });
+      void queryClient.cancelQueries({ queryKey: ["doctor-profile"] });
       if (prevHospitalId !== null) {
         queryClient.removeQueries({ queryKey: ["doctor-schedule", prevHospitalId] });
+        queryClient.removeQueries({
+          queryKey: ["doctor-availability-requests", prevHospitalId],
+        });
+        queryClient.removeQueries({ queryKey: ["doctor-appointments", prevHospitalId] });
         queryClient.removeQueries({ queryKey: ["doctor-patients", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["doctor-consultations", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["doctor-prescriptions", prevHospitalId] });
+        queryClient.removeQueries({ queryKey: ["doctor-profile", prevHospitalId] });
       }
     },
     [queryClient],
@@ -577,6 +611,7 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
         onActiveHospitalChange={handleActiveHospitalChange}
         onHospitalSwitch={handleHospitalSwitch}
       >
+        <DoctorTenantHospitalSync onSyncHospitalContext={syncHospitalContext} />
         {children}
       </TenantProvider>
     </DoctorAuthContext.Provider>

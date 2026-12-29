@@ -4,7 +4,12 @@ import type {
   DoctorStatus,
   HospitalAppointmentDetailResponse,
   HospitalAppointmentListResponse,
+  HospitalAppointmentRescheduleRequest,
   HospitalAppointmentStatusUpdateRequest,
+  HospitalAvailabilityRequestImpactResponse,
+  HospitalAvailabilityRequestListResponse,
+  HospitalAvailabilityRequestReviewRequest,
+  HospitalAvailabilityRequestReviewResponse,
   HospitalDoctorCreateRequest,
   HospitalDoctorDetailResponse,
   HospitalDoctorLeaveItem,
@@ -35,7 +40,6 @@ import type {
   HospitalWaitingListPromoteRequest,
   HospitalWaitingListResponse,
   HospitalWaitingListUpdateRequest,
-  HospitalAppointmentRescheduleRequest,
   SlotGenerateRequest,
   SlotGenerateResponse,
   WorkingHourCreateRequest,
@@ -54,6 +58,12 @@ export const hospitalKeys = {
     ["hospital", hospitalId, "staff", params ?? {}] as const,
   schedules: (hospitalId: number | null, params?: Record<string, string>) =>
     ["hospital", hospitalId, "schedules", params ?? {}] as const,
+  availabilityRequests: (
+    hospitalId: number | null,
+    params?: { request_status?: string; request_type?: string; doctor_id?: number },
+  ) => ["hospital", hospitalId, "availability-requests", params ?? {}] as const,
+  availabilityRequestImpact: (hospitalId: number | null, requestId: number | null) =>
+    ["hospital", hospitalId, "availability-request-impact", requestId] as const,
   appointments: (hospitalId: number | null, params?: Record<string, string>) =>
     ["hospital", hospitalId, "appointments", params ?? {}] as const,
   appointmentDetail: (hospitalId: number | null, appointmentId: number | null) =>
@@ -308,4 +318,25 @@ export function updateHospitalPreferences(
   payload: HospitalPreferencesUpdateRequest,
 ): Promise<HospitalPreferencesResponse> {
   return adminApiClient.updateHospitalPreferences(payload);
+}
+
+export function fetchHospitalAvailabilityRequests(params?: {
+  request_status?: string;
+  request_type?: string;
+  doctor_id?: number;
+}): Promise<HospitalAvailabilityRequestListResponse> {
+  return adminApiClient.listHospitalAvailabilityRequests(params);
+}
+
+export function fetchHospitalAvailabilityRequestImpact(
+  requestId: number,
+): Promise<HospitalAvailabilityRequestImpactResponse> {
+  return adminApiClient.getHospitalAvailabilityRequestImpact(requestId);
+}
+
+export function reviewHospitalAvailabilityRequest(
+  requestId: number,
+  payload: HospitalAvailabilityRequestReviewRequest,
+): Promise<HospitalAvailabilityRequestReviewResponse> {
+  return adminApiClient.reviewHospitalAvailabilityRequest(requestId, payload);
 }

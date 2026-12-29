@@ -3,6 +3,7 @@ import { useId, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useDoctorAuth } from "../../auth/useDoctorAuth";
 import { doctorApiClient } from "../../lib/api";
+import { formatDoctorDisplayName } from "../../utils/doctorName";
 import { DoctorBrandPanel } from "./DoctorBrandPanel";
 import { DoctorLoginLayout } from "./DoctorLoginLayout";
 import { PasswordRequirementsList } from "./PasswordRequirementsList";
@@ -12,6 +13,7 @@ import { isPasswordPolicySatisfied } from "./passwordPolicy";
 export function DoctorChangePasswordPage() {
   const navigate = useNavigate();
   const { completePasswordChange, signOut, displayName } = useDoctorAuth();
+  const formattedDisplayName = formatDoctorDisplayName(displayName);
 
   const currentId = useId();
   const newId = useId();
@@ -79,7 +81,7 @@ export function DoctorChangePasswordPage() {
           Update Your Password
         </h1>
         <p className="mt-1.5 text-sm text-slate-600">
-          {displayName ? `Signed in as ${displayName}. ` : ""}
+          {formattedDisplayName ? `Signed in as ${formattedDisplayName}. ` : ""}
           Create a permanent password before accessing your clinical workspace.
         </p>
 

@@ -310,4 +310,40 @@ describe("Doctor Portal Dual Auth, Activation, Password Reset & UI Redesign", ()
 
     expect(await screen.findByRole("status")).toHaveTextContent(/reset link has been sent/i);
   });
+
+  it("deduplicates duplicate Dr. prefix returned by DoctorAuthContext identity response", async () => {
+    localTokenState.token = "valid-doctor-jwt";
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      user_id: 47,
+      subject_id: "local-user:47",
+      identity_provider: "EntraID",
+      roles: ["Doctor"],
+      email: "justinglory350@gmail.com",
+      display_name: "Dr. Dr. Emerin John",
+      account_status: "Active",
+      mfa_verified: true,
+      mfa_required: true,
+      auth_method: "local_password",
+      must_change_password: false,
+      doctor_id: 2,
+      hospital_memberships: [
+        {
+          hospital_id: 7,
+          hospital_code: "TRINITY_HOSP",
+          hospital_name: "Trinity Specialty Hospital",
+          hospital_status: "Active",
+          role: "Doctor",
+          is_active: true,
+        },
+      ],
+    });
+
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Welcome, Dr. Emerin John" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Dr. Emerin John")).toHaveLength(2);
+    expect(screen.queryByText(/Dr\.\s+Dr\./i)).not.toBeInTheDocument();
+  });
 });

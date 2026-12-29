@@ -59,6 +59,7 @@ from app.modules.prescription.models import Prescription, PrescriptionItem
 # Wave 5: Scheduling
 from app.modules.scheduling.models import (
     AppointmentSlot,
+    DoctorAvailabilityRequest,
     DoctorLeave,
     DoctorWorkingHour,
     HospitalHoliday,
@@ -77,6 +78,7 @@ __all__ = [
     "Department",
     "DepartmentSpecialization",
     "Doctor",
+    "DoctorAvailabilityRequest",
     "DoctorDepartment",
     "DoctorInvitationAuthMethod",
     "DoctorLeave",

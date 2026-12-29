@@ -98,6 +98,21 @@ class NotificationStatus(StrEnum):
     CANCELLED = "Cancelled"
 
 
+class AvailabilityRequestType(StrEnum):
+    PLANNED_UNAVAILABILITY = "PlannedUnavailability"
+    EMERGENCY_UNAVAILABILITY = "EmergencyUnavailability"
+    TEMPORARY_SCHEDULE_CHANGE = "TemporaryScheduleChange"
+
+
+class AvailabilityRequestStatus(StrEnum):
+    PENDING = "Pending"
+    APPROVED = "Approved"
+    REJECTED = "Rejected"
+    EMERGENCY_REPORTED = "EmergencyReported"
+    RESOLVED = "Resolved"
+    WITHDRAWN = "Withdrawn"
+
+
 class DeliveryStatus(StrEnum):
     ACCEPTED = "Accepted"
     DELIVERED = "Delivered"

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from app.modules.prescription.models import Prescription
     from app.modules.scheduling.models import (
         AppointmentSlot,
+        DoctorAvailabilityRequest,
         DoctorLeave,
         DoctorWorkingHour,
     )
@@ -98,6 +99,9 @@ class Doctor(Base):
     )
     leaves: Mapped[list["DoctorLeave"]] = relationship(
         "DoctorLeave", back_populates="doctor", passive_deletes=True
+    )
+    availability_requests: Mapped[list["DoctorAvailabilityRequest"]] = relationship(
+        "DoctorAvailabilityRequest", back_populates="doctor", passive_deletes=True
     )
     appointment_slots: Mapped[list["AppointmentSlot"]] = relationship(
         "AppointmentSlot", back_populates="doctor", passive_deletes=True

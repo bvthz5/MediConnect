@@ -1734,6 +1734,104 @@ export interface HospitalScheduleBundleResponse {
   slots: AppointmentSlotItem[];
 }
 
+export type AvailabilityRequestTypeValue =
+  | "PlannedUnavailability"
+  | "EmergencyUnavailability"
+  | "TemporaryScheduleChange";
+
+export type AvailabilityRequestStatusValue =
+  | "Pending"
+  | "Approved"
+  | "Rejected"
+  | "EmergencyReported"
+  | "Resolved"
+  | "Withdrawn";
+
+export interface HospitalAvailabilityRequestAffectedAppointmentItem {
+  appointment_id: number;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  slot_id: number;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  appointment_mode: string;
+  appointment_status: string;
+}
+
+export interface HospitalAvailabilityRequestWaitingListItem {
+  waiting_list_id: number;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  preferred_date: string;
+  entry_status: string;
+  queue_position: number;
+  created_at: string;
+}
+
+export interface HospitalAvailabilityRequestItem {
+  request_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  registration_no: string;
+  hospital_id: number;
+  request_type: AvailabilityRequestTypeValue | string;
+  request_date: string;
+  start_at: string;
+  end_at: string;
+  is_full_day: boolean;
+  reason: string;
+  request_status: AvailabilityRequestStatusValue | string;
+  submitted_at: string;
+  reviewed_by_user_id: number | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  admin_comment: string | null;
+  updated_at: string;
+  blocked_slots_count: number;
+  affected_booked_appointments_count: number;
+  affected_waiting_list_count: number;
+}
+
+export interface HospitalAvailabilityRequestSummary {
+  pending_count: number;
+  emergency_reported_count: number;
+  approved_count: number;
+  rejected_count: number;
+  resolved_count: number;
+  withdrawn_count: number;
+}
+
+export interface HospitalAvailabilityRequestListResponse {
+  hospital_timezone: string;
+  items: HospitalAvailabilityRequestItem[];
+  summary: HospitalAvailabilityRequestSummary;
+}
+
+export interface HospitalAvailabilityRequestImpactResponse {
+  request: HospitalAvailabilityRequestItem;
+  affected_appointments: HospitalAvailabilityRequestAffectedAppointmentItem[];
+  affected_waiting_list: HospitalAvailabilityRequestWaitingListItem[];
+  alternative_slots: HospitalRescheduleSlotItem[];
+}
+
+export interface HospitalAvailabilityRequestReviewRequest {
+  decision: "approve" | "reject" | "resolve";
+  admin_comment?: string | null;
+  block_overlapping_slots?: boolean | null;
+}
+
+export interface HospitalAvailabilityRequestReviewResponse {
+  request: HospitalAvailabilityRequestItem;
+  blocked_slots_created: number;
+  preserved_slots_count: number;
+  affected_booked_appointments_count: number;
+  affected_waiting_list_count: number;
+  message: string;
+}
+
 export interface HospitalAppointmentListResponse {
   items: HospitalUpcomingAppointmentItem[];
   total: number;
@@ -2044,4 +2142,519 @@ export interface DoctorMfaRecoveryRegenerateResponse {
   status: "recovery_codes_regenerated";
   recovery_codes: string[];
   message: string;
+}
+
+export interface DoctorSelfDepartmentRef {
+  department_id: number;
+  department_name: string;
+  is_active: boolean;
+}
+
+export interface DoctorSelfSpecializationRef {
+  specialization_id: number;
+  specialization_name: string;
+  source_type: string;
+  is_active: boolean;
+}
+
+export interface DoctorSelfProfileResponse {
+  doctor_id: number;
+  user_id: number;
+  first_name: string;
+  last_name: string;
+  full_name: string;
+  email: string | null;
+  professional_registration_no: string;
+  profile_summary: string | null;
+  account_status: string;
+  doctor_status: string;
+  hospital_doctor_status: string;
+  is_online_enabled: boolean;
+  hospital_id: number;
+  hospital_code: string;
+  hospital_name: string;
+  joined_at: string;
+  activated_at: string | null;
+  departments: DoctorSelfDepartmentRef[];
+  specializations: DoctorSelfSpecializationRef[];
+}
+
+export interface DoctorSelfProfileUpdateRequest {
+  profile_summary: string | null;
+}
+
+export interface DoctorScheduleSettings {
+  timezone: string;
+  slot_duration_minutes: number;
+  buffer_minutes: number;
+}
+
+export interface DoctorScheduleWorkingHourItem {
+  working_hour_id: number;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  is_active: boolean;
+}
+
+export interface DoctorScheduleBreakItem {
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+}
+
+export interface DoctorScheduleHolidayItem {
+  holiday_id: number;
+  holiday_date: string;
+  holiday_name: string;
+  is_active: boolean;
+}
+
+export interface DoctorScheduleLeaveItem {
+  leave_id: number;
+  start_date: string;
+  end_date: string;
+  leave_reason: string | null;
+  is_active: boolean;
+  approval_status: string;
+}
+
+export interface DoctorScheduleSlotItem {
+  slot_id: number;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  start_at: string;
+  end_at: string;
+  slot_status: string;
+  appointment_mode: string | null;
+}
+
+export interface DoctorScheduleSummary {
+  available_slots: number;
+  booked_slots: number;
+  reserved_slots: number;
+  blocked_slots: number;
+  holiday_days: number;
+  leave_periods: number;
+}
+
+export interface DoctorScheduleResponse {
+  doctor_id: number;
+  hospital_id: number;
+  hospital_name: string;
+  date_from: string;
+  date_to: string;
+  settings: DoctorScheduleSettings;
+  working_hours: DoctorScheduleWorkingHourItem[];
+  breaks: DoctorScheduleBreakItem[];
+  holidays: DoctorScheduleHolidayItem[];
+  leaves: DoctorScheduleLeaveItem[];
+  slots: DoctorScheduleSlotItem[];
+  summary: DoctorScheduleSummary;
+  request_workflow_supported: boolean;
+  request_workflow_message: string;
+}
+
+export interface DoctorAvailabilityRequestCreate {
+  request_type: AvailabilityRequestTypeValue;
+  request_date: string;
+  is_full_day: boolean;
+  start_time?: string | null;
+  end_time?: string | null;
+  reason: string;
+}
+
+export interface DoctorAffectedAppointmentSummary {
+  appointment_id: number;
+  slot_id: number;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  appointment_mode: string;
+  appointment_status: string;
+}
+
+export interface DoctorAvailabilityRequestItem {
+  request_id: number;
+  doctor_id: number;
+  hospital_id: number;
+  request_type: AvailabilityRequestTypeValue | string;
+  request_date: string;
+  start_at: string;
+  end_at: string;
+  is_full_day: boolean;
+  reason: string;
+  request_status: AvailabilityRequestStatusValue | string;
+  submitted_at: string;
+  reviewed_at: string | null;
+  reviewed_by_name: string | null;
+  admin_comment: string | null;
+  updated_at: string;
+  blocked_slots_count: number;
+  affected_booked_appointments_count: number;
+  affected_appointments: DoctorAffectedAppointmentSummary[];
+}
+
+export interface DoctorAvailabilityRequestSummary {
+  pending_count: number;
+  approved_count: number;
+  rejected_count: number;
+  emergency_reported_count: number;
+  resolved_count: number;
+  withdrawn_count: number;
+  total_affected_booked_appointments: number;
+}
+
+export interface DoctorAvailabilityRequestListResponse {
+  doctor_id: number;
+  hospital_id: number;
+  hospital_timezone: string;
+  items: DoctorAvailabilityRequestItem[];
+  summary: DoctorAvailabilityRequestSummary;
+}
+
+export interface DoctorAvailabilityRequestActionResponse {
+  request: DoctorAvailabilityRequestItem;
+  blocked_slots_created: number;
+  preserved_slots_count: number;
+  message: string;
+}
+
+export type DoctorAppointmentModeValue = "InPerson" | "Online";
+export type DoctorAppointmentStatusValue = "Booked" | "Completed" | "Cancelled" | "NoShow";
+export type DoctorMutableAppointmentStatusValue = "Completed" | "Cancelled" | "NoShow";
+
+export interface DoctorAppointmentItem {
+  appointment_id: number;
+  slot_id: number;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  start_at: string;
+  end_at: string;
+  doctor_id: number;
+  hospital_id: number;
+  hospital_name: string;
+  department_name: string | null;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  appointment_mode: string;
+  appointment_status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DoctorAppointmentStatusCounts {
+  booked: number;
+  completed: number;
+  cancelled: number;
+  no_show: number;
+}
+
+export interface DoctorAppointmentListResponse {
+  items: DoctorAppointmentItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  status_counts: DoctorAppointmentStatusCounts;
+}
+
+export interface DoctorAppointmentStatusUpdateRequest {
+  appointment_status: DoctorMutableAppointmentStatusValue;
+  reason?: string | null;
+}
+
+export interface DoctorEntitledPatientSummary {
+  patient_id: number;
+  first_name: string;
+  last_name: string;
+  full_name: string;
+  medical_record_number: string | null;
+  date_of_birth: string | null;
+  is_active: boolean;
+  enrolled_at: string;
+  appointment_count: number;
+  upcoming_appointments_count: number;
+  last_visit_at: string | null;
+}
+
+export interface DoctorEntitledPatientListResponse {
+  items: DoctorEntitledPatientSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface DoctorPatientAppointmentItem {
+  appointment_id: number;
+  slot_id: number;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  start_at: string;
+  end_at: string;
+  appointment_mode: string;
+  appointment_status: string;
+  is_upcoming: boolean;
+}
+
+export interface DoctorPatientConsultationNoteItem {
+  note_id: number;
+  version_no: number;
+  author_doctor_id: number;
+  author_doctor_name: string;
+  note_text: string;
+  created_at: string;
+}
+
+export interface DoctorPatientConsultationItem {
+  consultation_id: number;
+  appointment_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  consultation_status: string;
+  started_at: string;
+  completed_at: string | null;
+  notes: DoctorPatientConsultationNoteItem[];
+}
+
+export interface DoctorPatientPrescriptionItemDetail {
+  prescription_item_id: number;
+  medication_name: string;
+  dosage: string;
+  frequency: string;
+  duration: string | null;
+  instructions: string | null;
+  display_order: number;
+}
+
+export interface DoctorPatientPrescriptionItem {
+  prescription_id: number;
+  prescription_number: string;
+  consultation_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  prescription_status: string;
+  prescribed_at: string;
+  supersedes_prescription_id: number | null;
+  items: DoctorPatientPrescriptionItemDetail[];
+}
+
+export interface DoctorPatientDocumentItem {
+  medical_document_id: number;
+  consultation_id: number | null;
+  document_type: string;
+  original_file_name: string;
+  content_type: string;
+  uploaded_at: string;
+  is_released: boolean;
+}
+
+export interface DoctorEntitledPatientDetailResponse extends DoctorEntitledPatientSummary {
+  hospital_id: number;
+  hospital_name: string;
+  appointments: DoctorPatientAppointmentItem[];
+  consultations: DoctorPatientConsultationItem[];
+  prescriptions: DoctorPatientPrescriptionItem[];
+  released_documents: DoctorPatientDocumentItem[];
+  clinical_schema_notes: string;
+}
+
+export interface ConsultationNoteItem {
+  note_id: number;
+  consultation_id: number;
+  version_no: number;
+  author_doctor_id: number;
+  author_doctor_name: string;
+  note_text: string;
+  symptoms: string | null;
+  clinical_observations: string | null;
+  assessment_notes: string | null;
+  created_at: string;
+}
+
+export interface EligibleConsultationAppointmentItem {
+  appointment_id: number;
+  slot_id: number;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  start_at: string;
+  end_at: string;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  date_of_birth: string | null;
+  appointment_mode: string;
+  appointment_status: string;
+}
+
+export interface DoctorConsultationSummary {
+  consultation_id: number;
+  appointment_id: number;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  date_of_birth: string | null;
+  doctor_id: number;
+  doctor_name: string;
+  hospital_id: number;
+  hospital_name: string;
+  appointment_mode: string;
+  appointment_status: string;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  consultation_status: ConsultationStatus | string;
+  started_at: string;
+  completed_at: string | null;
+  note_count: number;
+  latest_note_version: number | null;
+  latest_note_preview: string | null;
+}
+
+export interface DoctorConsultationStatusCounts {
+  open: number;
+  completed: number;
+}
+
+export interface DoctorConsultationListResponse {
+  items: DoctorConsultationSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  status_counts: DoctorConsultationStatusCounts;
+}
+
+export interface DoctorConsultationDetailResponse extends DoctorConsultationSummary {
+  notes: ConsultationNoteItem[];
+  previous_consultations: DoctorConsultationSummary[];
+}
+
+export interface DoctorConsultationStartRequest {
+  appointment_id: number;
+  symptoms?: string | null;
+  clinical_observations?: string | null;
+  assessment_notes?: string | null;
+  note_text?: string | null;
+}
+
+export interface DoctorConsultationNoteCreateRequest {
+  symptoms?: string | null;
+  clinical_observations?: string | null;
+  assessment_notes?: string | null;
+  note_text?: string | null;
+}
+
+export interface DoctorConsultationCompleteRequest {
+  completion_summary?: string | null;
+}
+
+export interface PrescriptionItemInput {
+  medication_name: string;
+  dosage: string;
+  frequency: string;
+  duration?: string | null;
+  instructions?: string | null;
+}
+
+export interface DoctorPrescriptionCreateRequest {
+  consultation_id: number;
+  items: PrescriptionItemInput[];
+}
+
+export interface DoctorPrescriptionAmendRequest {
+  items: PrescriptionItemInput[];
+  amendment_reason?: string | null;
+}
+
+export interface DoctorPrescriptionWithdrawRequest {
+  withdrawal_reason?: string | null;
+}
+
+export interface DoctorPrescriptionItemResponse {
+  prescription_item_id: number;
+  medication_name: string;
+  dosage: string;
+  frequency: string;
+  duration: string | null;
+  instructions: string | null;
+  display_order: number;
+}
+
+export interface EligiblePrescriptionConsultationItem {
+  consultation_id: number;
+  appointment_id: number;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  date_of_birth: string | null;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  appointment_mode: string;
+  consultation_status: ConsultationStatus | string;
+  started_at: string;
+  completed_at: string | null;
+  existing_prescription_count: number;
+}
+
+export interface DoctorPrescriptionAmendmentLink {
+  prescription_id: number;
+  prescription_number: string;
+  prescription_status: PrescriptionStatus | string;
+  prescribed_at: string;
+  supersedes_prescription_id: number | null;
+}
+
+export interface DoctorPrescriptionSummary {
+  prescription_id: number;
+  prescription_number: string;
+  consultation_id: number;
+  consultation_status: ConsultationStatus | string;
+  consultation_started_at: string;
+  appointment_id: number;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  appointment_mode: string;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  date_of_birth: string | null;
+  doctor_id: number;
+  doctor_name: string;
+  hospital_id: number;
+  hospital_name: string;
+  prescribed_at: string;
+  prescription_status: PrescriptionStatus | string;
+  supersedes_prescription_id: number | null;
+  item_count: number;
+  items: DoctorPrescriptionItemResponse[];
+}
+
+export interface DoctorPrescriptionStatusCounts {
+  issued: number;
+  amended: number;
+  withdrawn: number;
+}
+
+export interface DoctorPrescriptionListResponse {
+  items: DoctorPrescriptionSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  status_counts: DoctorPrescriptionStatusCounts;
+}
+
+export interface DoctorPrescriptionDetailResponse extends DoctorPrescriptionSummary {
+  supersedes: DoctorPrescriptionAmendmentLink | null;
+  superseded_by: DoctorPrescriptionAmendmentLink | null;
+  amendment_history: DoctorPrescriptionAmendmentLink[];
 }

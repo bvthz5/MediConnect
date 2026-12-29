@@ -23,6 +23,10 @@ _POST_INITIAL_TABLES = frozenset(
         "UserOAuthIdentity",
         "AuthActionToken",
         "GraphCircuitBreakerState",
+        "MFAFactor",
+        "MFARecoveryCode",
+        "DoctorInvitationAuthMethod",
+        "DoctorAvailabilityRequest",
     }
 )
 _POST_INITIAL_INDEXES = frozenset(
@@ -44,6 +48,9 @@ _POST_INITIAL_INDEXES = frozenset(
         "IX_AuthActionToken_UserID_Type_Status",
         "IX_AuthActionToken_MembershipID",
         "IX_AuthActionToken_InvitationID",
+        "IX_MFARecoveryCode_UserID",
+        "IX_DoctorAvailabilityRequest_Hospital_Status_StartAt",
+        "IX_DoctorAvailabilityRequest_Doctor_StartAt",
     }
 )
 _INITIAL_TABLES = frozenset(EXPECTED_TABLE_COLUMNS.keys()) - _POST_INITIAL_TABLES

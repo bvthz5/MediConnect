@@ -465,6 +465,108 @@ class HospitalScheduleBundleResponse(BaseModel):
     slots: list[AppointmentSlotItem]
 
 
+class HospitalAvailabilityRequestAffectedAppointmentItem(BaseModel):
+    appointment_id: int
+    patient_id: int
+    patient_name: str
+    medical_record_number: str | None = None
+    slot_id: int
+    slot_date: date
+    start_time: time
+    end_time: time
+    appointment_mode: str
+    appointment_status: str
+
+
+class HospitalAvailabilityRequestWaitingListItem(BaseModel):
+    waiting_list_id: int
+    patient_id: int
+    patient_name: str
+    medical_record_number: str | None = None
+    preferred_date: date
+    entry_status: str
+    queue_position: int
+    created_at: datetime
+
+
+class HospitalAvailabilityRequestItem(BaseModel):
+    request_id: int
+    doctor_id: int
+    doctor_name: str
+    registration_no: str
+    hospital_id: int
+    request_type: str
+    request_date: date
+    start_at: datetime
+    end_at: datetime
+    is_full_day: bool
+    reason: str
+    request_status: str
+    submitted_at: datetime
+    reviewed_by_user_id: int | None = None
+    reviewed_by_name: str | None = None
+    reviewed_at: datetime | None = None
+    admin_comment: str | None = None
+    updated_at: datetime
+    blocked_slots_count: int = 0
+    affected_booked_appointments_count: int = 0
+    affected_waiting_list_count: int = 0
+
+
+class HospitalAvailabilityRequestSummary(BaseModel):
+    pending_count: int = 0
+    emergency_reported_count: int = 0
+    approved_count: int = 0
+    rejected_count: int = 0
+    resolved_count: int = 0
+    withdrawn_count: int = 0
+
+
+class HospitalAvailabilityRequestListResponse(BaseModel):
+    hospital_timezone: str
+    items: list[HospitalAvailabilityRequestItem] = Field(default_factory=list)
+    summary: HospitalAvailabilityRequestSummary
+
+
+class HospitalAvailabilityRequestImpactResponse(BaseModel):
+    request: HospitalAvailabilityRequestItem
+    affected_appointments: list[HospitalAvailabilityRequestAffectedAppointmentItem] = Field(
+        default_factory=list
+    )
+    affected_waiting_list: list[HospitalAvailabilityRequestWaitingListItem] = Field(
+        default_factory=list
+    )
+    alternative_slots: list[HospitalRescheduleSlotItem] = Field(default_factory=list)
+
+
+class HospitalAvailabilityRequestReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approve", "reject", "resolve"]
+    admin_comment: str | None = Field(default=None, max_length=500)
+    block_overlapping_slots: bool | None = None
+
+    @field_validator("admin_comment")
+    @classmethod
+    def normalize_comment(cls, value: str | None) -> str | None:
+        return _clean_optional(value)
+
+    @model_validator(mode="after")
+    def validate_reject_reason(self) -> HospitalAvailabilityRequestReviewRequest:
+        if self.decision == "reject" and not self.admin_comment:
+            raise ValueError("Administrator comment is required when rejecting a request.")
+        return self
+
+
+class HospitalAvailabilityRequestReviewResponse(BaseModel):
+    request: HospitalAvailabilityRequestItem
+    blocked_slots_created: int = 0
+    preserved_slots_count: int = 0
+    affected_booked_appointments_count: int = 0
+    affected_waiting_list_count: int = 0
+    message: str
+
+
 # ---------------------------------------------------------------------------
 # Appointments (Hospital-scoped operational view; zero clinical PHI)
 # ---------------------------------------------------------------------------

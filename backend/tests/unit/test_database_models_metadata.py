@@ -398,6 +398,46 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "ResetAt",
         "UpdatedAt",
     ],
+    "MFAFactor": [
+        "MFAFactorID",
+        "UserID",
+        "FactorType",
+        "EncryptedSecret",
+        "Status",
+        "VerifiedAt",
+        "CreatedAt",
+    ],
+    "MFARecoveryCode": [
+        "RecoveryCodeID",
+        "UserID",
+        "CodeHash",
+        "UsedAt",
+        "CreatedAt",
+    ],
+    "DoctorInvitationAuthMethod": [
+        "InvitationAuthMethodID",
+        "InvitationID",
+        "AuthMethod",
+        "IsEnabled",
+    ],
+    "DoctorAvailabilityRequest": [
+        "RequestID",
+        "DoctorID",
+        "HospitalID",
+        "RequestType",
+        "RequestDate",
+        "StartAt",
+        "EndAt",
+        "IsFullDay",
+        "Reason",
+        "RequestStatus",
+        "SubmittedByUserID",
+        "SubmittedAt",
+        "ReviewedByUserID",
+        "ReviewedAt",
+        "AdminComment",
+        "UpdatedAt",
+    ],
 }
 
 EXPECTED_INDEXES = {
@@ -432,6 +472,9 @@ EXPECTED_INDEXES = {
     "IX_AuthActionToken_UserID_Type_Status",
     "IX_AuthActionToken_MembershipID",
     "IX_AuthActionToken_InvitationID",
+    "IX_MFARecoveryCode_UserID",
+    "IX_DoctorAvailabilityRequest_Hospital_Status_StartAt",
+    "IX_DoctorAvailabilityRequest_Doctor_StartAt",
 }
 
 EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
@@ -521,19 +564,26 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("AuthActionToken", "InvitationID", "HospitalAdminInvitation", "InvitationID"),
     ("AuthActionToken", "CreatedByUserID", "UserAccount", "UserID"),
     ("GraphCircuitBreakerState", "ResetByUserID", "UserAccount", "UserID"),
+    ("MFAFactor", "UserID", "UserAccount", "UserID"),
+    ("MFARecoveryCode", "UserID", "UserAccount", "UserID"),
+    ("DoctorInvitationAuthMethod", "InvitationID", "HospitalAdminInvitation", "InvitationID"),
+    ("DoctorAvailabilityRequest", "DoctorID", "Doctor", "DoctorID"),
+    ("DoctorAvailabilityRequest", "HospitalID", "Hospital", "HospitalID"),
+    ("DoctorAvailabilityRequest", "SubmittedByUserID", "UserAccount", "UserID"),
+    ("DoctorAvailabilityRequest", "ReviewedByUserID", "UserAccount", "UserID"),
 }
 
 
 def test_registry_exports_all_33_models() -> None:
-    assert len(registry.__all__) == 39
+    assert len(registry.__all__) == 43
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
 def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 39
+    assert len(tables) == 43
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 333
+    assert total_columns == 365
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
@@ -554,7 +604,7 @@ def test_exact_70_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 86
+    assert len(actual_fks) == 93
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
@@ -571,8 +621,8 @@ def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
                 assert isinstance(constraint.name, str)
                 check_constraints.append(constraint.name)
 
-    assert len(unique_constraints) == 28
-    assert len(check_constraints) == 40
+    assert len(unique_constraints) == 31
+    assert len(check_constraints) == 46
 
 
 def test_exact_19_secondary_filtered_and_covering_indexes() -> None:

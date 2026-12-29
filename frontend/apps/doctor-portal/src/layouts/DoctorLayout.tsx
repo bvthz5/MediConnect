@@ -5,6 +5,7 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useDoctorAuth } from "../auth/useDoctorAuth";
 import { BrandMark } from "../components/BrandMark";
 import { DoctorNavIcon, type DoctorNavIconName } from "../components/DoctorNavIcons";
+import { resolveDoctorDisplayName } from "../utils/doctorName";
 
 interface DoctorNavDefinition {
   label: string;
@@ -16,12 +17,13 @@ interface DoctorNavDefinition {
 
 const NAV_ITEMS: DoctorNavDefinition[] = [
   { label: "Overview", href: "/", icon: "overview", group: "clinical" },
-  { label: "Daily Schedule", href: "/schedule", icon: "schedule", group: "clinical", plannedPhase: "Phase 5" },
-  { label: "Entitled Patients", href: "/patients", icon: "patients", group: "clinical", plannedPhase: "Phase 5" },
-  { label: "Consultations", href: "/consultations", icon: "consultations", group: "clinical", plannedPhase: "Phase 8" },
-  { label: "Prescriptions", href: "/prescriptions", icon: "prescriptions", group: "clinical", plannedPhase: "Phase 8" },
+  { label: "Daily Schedule", href: "/schedule", icon: "schedule", group: "clinical" },
+  { label: "Appointments", href: "/appointments", icon: "appointments", group: "clinical" },
+  { label: "Entitled Patients", href: "/patients", icon: "patients", group: "clinical" },
+  { label: "Consultations", href: "/consultations", icon: "consultations", group: "clinical" },
+  { label: "Prescriptions", href: "/prescriptions", icon: "prescriptions", group: "clinical" },
   { label: "Telehealth", href: "/telehealth", icon: "telehealth", group: "clinical", plannedPhase: "Phase 9" },
-  { label: "Profile & Leave", href: "/profile", icon: "profile", group: "account", plannedPhase: "Phase 5" },
+  { label: "Profile & Leave", href: "/profile", icon: "profile", group: "account" },
 ];
 
 function getInitials(name: string): string {
@@ -80,8 +82,11 @@ export function DoctorLayout() {
     return <Outlet />;
   }
 
-  const resolvedName =
-    displayName || activeAccount?.name || activeAccount?.username || "Doctor";
+  const resolvedName = resolveDoctorDisplayName(
+    displayName,
+    activeAccount?.name,
+    activeAccount?.username,
+  );
   const sidebarMfaLabel = principal
     ? principal.mfa_verified
       ? "Doctor · MFA Verified"
@@ -111,17 +116,15 @@ export function DoctorLayout() {
             type="button"
             onClick={() => navigate(item.href)}
             aria-current={active ? "page" : undefined}
-            className={`group flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-[13.5px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B6F70] motion-reduce:transition-none ${
-              active
-                ? "bg-[#EAF7F5] text-[#0B6F70]"
-                : "text-[#475569] hover:bg-slate-50 hover:text-[#172338]"
-            }`}
+            className={`group flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-[13.5px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B6F70] motion-reduce:transition-none ${active
+              ? "bg-[#EAF7F5] text-[#0B6F70]"
+              : "text-[#475569] hover:bg-slate-50 hover:text-[#172338]"
+              }`}
           >
             <span className="flex min-w-0 items-center gap-2.5">
               <span
-                className={`shrink-0 transition-colors duration-150 motion-reduce:transition-none ${
-                  active ? "text-[#0B6F70]" : "text-[#8793A5] group-hover:text-[#172338]"
-                }`}
+                className={`shrink-0 transition-colors duration-150 motion-reduce:transition-none ${active ? "text-[#0B6F70]" : "text-[#8793A5] group-hover:text-[#172338]"
+                  }`}
               >
                 <DoctorNavIcon name={item.icon} />
               </span>
@@ -129,11 +132,10 @@ export function DoctorLayout() {
             </span>
             {item.plannedPhase && (
               <span
-                className={`ml-2 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
-                  active
-                    ? "bg-white/80 text-[#075557]"
-                    : "bg-slate-100 text-[#66758A]"
-                }`}
+                className={`ml-2 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${active
+                  ? "bg-white/80 text-[#075557]"
+                  : "bg-slate-100 text-[#66758A]"
+                  }`}
               >
                 {item.plannedPhase}
               </span>

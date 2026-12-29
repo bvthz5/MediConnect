@@ -1,6 +1,7 @@
 """SQLAlchemy 2.x ORM models for the scheduling module (Wave 5).
 
-Owns: DoctorWorkingHour, HospitalHoliday, DoctorLeave, AppointmentSlot (4 tables, 23 columns).
+Owns: DoctorWorkingHour, HospitalHoliday, DoctorLeave, AppointmentSlot,
+DoctorAvailabilityRequest (5 tables).
 """
 
 from datetime import date, datetime, time
@@ -25,6 +26,7 @@ from app.database.base import Base
 if TYPE_CHECKING:
     from app.modules.appointment.models import Appointment
     from app.modules.doctor.models import Doctor
+    from app.modules.identity.models import UserAccount
 
 
 class DoctorWorkingHour(Base):
@@ -183,4 +185,109 @@ class AppointmentSlot(Base):
     )
     appointments: Mapped[list["Appointment"]] = relationship(
         "Appointment", back_populates="slot", passive_deletes=True
+    )
+
+
+class DoctorAvailabilityRequest(Base):
+    """Doctor-submitted planned unavailability, emergency, or temporary change request."""
+
+    __tablename__ = "DoctorAvailabilityRequest"
+    __table_args__ = (
+        CheckConstraint("EndAt > StartAt", name="TimeRange"),
+        CheckConstraint(
+            "RequestType IN ("
+            "N'PlannedUnavailability', "
+            "N'EmergencyUnavailability', "
+            "N'TemporaryScheduleChange'"
+            ")",
+            name="RequestType",
+        ),
+        CheckConstraint(
+            "RequestStatus IN ("
+            "N'Pending', "
+            "N'Approved', "
+            "N'Rejected', "
+            "N'EmergencyReported', "
+            "N'Resolved', "
+            "N'Withdrawn'"
+            ")",
+            name="RequestStatus",
+        ),
+        Index(
+            "IX_DoctorAvailabilityRequest_Hospital_Status_StartAt",
+            "HospitalID",
+            "RequestStatus",
+            "StartAt",
+        ),
+        Index("IX_DoctorAvailabilityRequest_Doctor_StartAt", "DoctorID", "StartAt"),
+    )
+
+    request_id: Mapped[int] = mapped_column(
+        "RequestID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    doctor_id: Mapped[int] = mapped_column(
+        "DoctorID",
+        BigInteger,
+        ForeignKey("Doctor.DoctorID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    request_type: Mapped[str] = mapped_column("RequestType", NVARCHAR(30), nullable=False)
+    request_date: Mapped[date] = mapped_column("RequestDate", DATE, nullable=False)
+    start_at: Mapped[datetime] = mapped_column("StartAt", DATETIME2(precision=3), nullable=False)
+    end_at: Mapped[datetime] = mapped_column("EndAt", DATETIME2(precision=3), nullable=False)
+    is_full_day: Mapped[bool] = mapped_column(
+        "IsFullDay", BIT, nullable=False, server_default=text("0")
+    )
+    reason: Mapped[str] = mapped_column("Reason", NVARCHAR(500), nullable=False)
+    request_status: Mapped[str] = mapped_column(
+        "RequestStatus",
+        NVARCHAR(30),
+        nullable=False,
+        server_default=text("N'Pending'"),
+    )
+    submitted_by_user_id: Mapped[int] = mapped_column(
+        "SubmittedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    submitted_at: Mapped[datetime] = mapped_column(
+        "SubmittedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(
+        "ReviewedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        "ReviewedAt", DATETIME2(precision=3), nullable=True
+    )
+    admin_comment: Mapped[str | None] = mapped_column(
+        "AdminComment", NVARCHAR(500), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        "UpdatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+    doctor: Mapped["Doctor"] = relationship(
+        "Doctor", back_populates="availability_requests", passive_deletes=True
+    )
+    submitted_by: Mapped["UserAccount"] = relationship(
+        "UserAccount", foreign_keys=[submitted_by_user_id], passive_deletes=True
+    )
+    reviewed_by: Mapped["UserAccount | None"] = relationship(
+        "UserAccount", foreign_keys=[reviewed_by_user_id], passive_deletes=True
     )

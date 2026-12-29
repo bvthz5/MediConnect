@@ -15,6 +15,7 @@ import {
   SemanticBadge,
 } from "../platform/components/PlatformPrimitives";
 import { useToast } from "../platform/components/ToastProvider";
+import { HospitalAvailabilityRequestsPanel } from "./HospitalAvailabilityRequestsPanel";
 import {
   createHospitalDoctorLeave,
   createHospitalHoliday,
@@ -22,6 +23,7 @@ import {
   deleteHospitalDoctorLeave,
   deleteHospitalHoliday,
   deleteHospitalWorkingHour,
+  fetchHospitalAvailabilityRequests,
   fetchHospitalDoctors,
   fetchHospitalSchedules,
   generateHospitalSlots,
@@ -29,7 +31,7 @@ import {
   updateHospitalWorkingHour,
 } from "./hospitalApi";
 
-type ScheduleTab = "weekly" | "monthly" | "leaves_holidays";
+type ScheduleTab = "weekly" | "monthly" | "leaves_holidays" | "availability_requests";
 
 const WEEKDAYS = [
   { id: 1, short: "Mon", label: "Monday" },
@@ -121,6 +123,23 @@ export function HospitalSchedulesPage() {
     queryFn: () => fetchHospitalDoctors({ page: "1", page_size: "100" }),
     enabled: selectedHospitalId !== null,
   });
+
+  const availabilityRequestsQuery = useQuery({
+    queryKey: hospitalKeys.availabilityRequests(
+      selectedHospitalId,
+      doctorFilter ? { doctor_id: Number(doctorFilter) } : {},
+    ),
+    queryFn: () =>
+      fetchHospitalAvailabilityRequests(
+        doctorFilter ? { doctor_id: Number(doctorFilter) } : undefined,
+      ),
+    enabled: selectedHospitalId !== null,
+  });
+
+  const openRequestCount =
+    (availabilityRequestsQuery.data?.summary.pending_count ?? 0) +
+    (availabilityRequestsQuery.data?.summary.emergency_reported_count ?? 0);
+  const emergencyCount = availabilityRequestsQuery.data?.summary.emergency_reported_count ?? 0;
 
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: ["hospital", selectedHospitalId] });
@@ -397,11 +416,45 @@ export function HospitalSchedulesPage() {
               count: leaves.length + holidays.length,
               icon: "sliders",
             },
+            {
+              id: "availability_requests",
+              label: "Availability Requests",
+              count: openRequestCount,
+              icon: "alertTriangle",
+            },
           ]}
         />
       </div>
 
-      {scheduleQuery.isError ? (
+      {emergencyCount > 0 && tab !== "availability_requests" && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900"
+        >
+          <div>
+            <span className="font-bold">Urgent: </span>
+            {emergencyCount} doctor emergency unavailability report(s) require affected appointment
+            review and resolution.
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab("availability_requests")}
+            className="rounded-md bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+          >
+            Review Emergency Alerts
+          </button>
+        </div>
+      )}
+
+      {tab === "availability_requests" && selectedHospitalId !== null ? (
+        <HospitalAvailabilityRequestsPanel
+          hospitalId={selectedHospitalId}
+          doctorFilterId={doctorFilter ? Number(doctorFilter) : undefined}
+          onSchedulesUpdated={() => {
+            void scheduleQuery.refetch();
+          }}
+        />
+      ) : scheduleQuery.isError ? (
         <ErrorState
           title="Unable to Load Hospital Schedules"
           description={errMsg(scheduleQuery.error, "Failed to fetch schedules.")}

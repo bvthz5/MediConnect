@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useDoctorAuth } from "../../auth/useDoctorAuth";
 import { DoctorNavIcon, type DoctorNavIconName } from "../../components/DoctorNavIcons";
 import { doctorApiClient } from "../../lib/api";
+import { resolveDoctorDisplayName } from "../../utils/doctorName";
 
 interface WorkspaceModuleCard {
   title: string;
@@ -17,29 +18,36 @@ const WORKSPACE_MODULES: WorkspaceModuleCard[] = [
   {
     title: "Daily Schedule & Availability",
     href: "/schedule",
-    phase: "Phase 5",
+    phase: "Schedule",
     description: "Chronological daily appointments, working hours, and leave periods.",
     icon: "schedule",
   },
   {
+    title: "Doctor Appointments",
+    href: "/appointments",
+    phase: "Active",
+    description: "Review booked outpatient appointments, details, and visit status transitions.",
+    icon: "appointments",
+  },
+  {
     title: "Entitled Patient Records",
     href: "/patients",
-    phase: "Phase 5",
+    phase: "Active",
     description: "Patient history strictly scoped to authorized care relationships.",
     icon: "patients",
   },
   {
     title: "Consultations & Clinical Notes",
     href: "/consultations",
-    phase: "Phase 8",
+    phase: "Active",
     description: "Eligible appointments and append-only versioned clinical notes.",
     icon: "consultations",
   },
   {
     title: "Electronic Prescriptions",
     href: "/prescriptions",
-    phase: "Phase 8",
-    description: "Structured e-prescriptions, private PDFs, and formal amendments.",
+    phase: "Active",
+    description: "Structured e-prescriptions, medicine items, and formal amendments.",
     icon: "prescriptions",
   },
   {
@@ -105,8 +113,11 @@ export function DoctorOverviewPage() {
     retry: false,
   });
 
-  const resolvedDoctorName =
-    displayName || activeAccount?.name || activeAccount?.username || "Doctor";
+  const resolvedDoctorName = resolveDoctorDisplayName(
+    displayName,
+    activeAccount?.name,
+    activeAccount?.username,
+  );
   const isMfaVerified = principalQuery.isSuccess && principalQuery.data.mfa_verified === true;
   const isMfaRequired =
     principalQuery.isSuccess && principalQuery.data.mfa_required === true;

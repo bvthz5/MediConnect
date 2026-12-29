@@ -19,6 +19,10 @@ from app.modules.hospital.operations_schemas import (
     HospitalAppointmentListResponse,
     HospitalAppointmentRescheduleRequest,
     HospitalAppointmentStatusUpdateRequest,
+    HospitalAvailabilityRequestImpactResponse,
+    HospitalAvailabilityRequestListResponse,
+    HospitalAvailabilityRequestReviewRequest,
+    HospitalAvailabilityRequestReviewResponse,
     HospitalDoctorCreateRequest,
     HospitalDoctorDepartmentsRequest,
     HospitalDoctorDetailResponse,
@@ -406,6 +410,51 @@ def generate_hospital_slots(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> SlotGenerateResponse:
     return service.generate_slots(context, payload, correlation_id)
+
+
+@router.get(
+    "/schedules/availability-requests",
+    response_model=HospitalAvailabilityRequestListResponse,
+)
+def list_hospital_availability_requests(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    request_status: Annotated[str | None, Query(max_length=30)] = None,
+    request_type: Annotated[str | None, Query(max_length=30)] = None,
+    doctor_id: Annotated[int | None, Query(ge=1)] = None,
+) -> HospitalAvailabilityRequestListResponse:
+    return service.list_availability_requests(
+        context,
+        request_status=request_status,
+        request_type=request_type,
+        doctor_id=doctor_id,
+    )
+
+
+@router.get(
+    "/schedules/availability-requests/{request_id}/impact",
+    response_model=HospitalAvailabilityRequestImpactResponse,
+)
+def get_hospital_availability_request_impact(
+    request_id: int,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+) -> HospitalAvailabilityRequestImpactResponse:
+    return service.get_availability_request_impact(context, request_id)
+
+
+@router.patch(
+    "/schedules/availability-requests/{request_id}/review",
+    response_model=HospitalAvailabilityRequestReviewResponse,
+)
+def review_hospital_availability_request(
+    request_id: int,
+    payload: HospitalAvailabilityRequestReviewRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalAvailabilityRequestReviewResponse:
+    return service.review_availability_request(context, request_id, payload, correlation_id)
 
 
 # ---------------------------------------------------------------------------
