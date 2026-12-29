@@ -768,8 +768,8 @@ class Settings(BaseSettings):
             return "entra_managed_identity"
         if self.db_auth_mode == "entra_default":
             return "entra_default"
-        # `entra`: Managed Identity in Azure / with AZURE_CLIENT_ID; Entra Default locally.
-        if self.environment in ("staging", "production") or bool(self.azure_client_id):
+        # `entra`: Managed Identity in staging/prod; Entra Default locally.
+        if self.environment in ("staging", "production"):
             return "entra_managed_identity"
         return "entra_default"
 

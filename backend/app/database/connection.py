@@ -304,6 +304,8 @@ def create_database_engine(
             _cargs: Any,
             cparams: dict[str, Any],
         ) -> None:
+            for conflict_key in ("authentication", "Authentication", "uid", "UID", "pwd", "PWD"):
+                cparams.pop(conflict_key, None)
             access_token = credential.get_token(AZURE_SQL_TOKEN_SCOPE)
             attrs_before = dict(cparams.get("attrs_before") or {})
             attrs_before[SQL_COPT_SS_ACCESS_TOKEN] = _encode_azure_sql_token(access_token.token)

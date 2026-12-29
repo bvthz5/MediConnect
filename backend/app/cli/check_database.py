@@ -37,6 +37,9 @@ class DatabaseDiagnosticReport:
     azure_sql_port: int | None = None
     configured_database: str | None = None
     live_database_name: str | None = None
+    current_user: str | None = None
+    login_name: str | None = None
+    is_db_owner: bool | None = None
     runtime_auth_mode: str | None = None
     migration_auth_mode: str | None = None
     driver: str | None = None
@@ -119,17 +122,21 @@ def run_database_diagnostics(
         report.connection_status = "connected"
 
         try:
-            # 1. Basic query, DB_NAME(), version, and EngineEdition (5 = Azure SQL Database)
+            # 1. Basic query, DB_NAME(), identity/role, version, and EngineEdition
             probe = conn.execute(
                 text(
                     "SELECT 1, DB_NAME(), CAST(@@VERSION AS NVARCHAR(256)), "
-                    "CAST(SERVERPROPERTY('EngineEdition') AS INT)"
+                    "CAST(SERVERPROPERTY('EngineEdition') AS INT), "
+                    "USER_NAME(), ORIGINAL_LOGIN(), IS_ROLEMEMBER('db_owner')"
                 )
             ).one()
             report.query_status = "ok" if int(probe[0]) == 1 else "failed"
             report.live_database_name = str(probe[1])
             report.sql_version = str(probe[2]).splitlines()[0].strip()
             report.engine_edition = int(probe[3]) if probe[3] is not None else None
+            report.current_user = str(probe[4]) if probe[4] is not None else None
+            report.login_name = str(probe[5]) if probe[5] is not None else None
+            report.is_db_owner = bool(int(probe[6]) == 1) if probe[6] is not None else None
             # EngineEdition 5 = Azure SQL Database, 8 = Azure SQL Managed Instance
             report.azure_sql_compatible = report.engine_edition in (5, 8)
 
