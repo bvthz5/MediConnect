@@ -15,6 +15,12 @@ import { DoctorLoginPage } from "./features/auth/DoctorLoginPage";
 import { DoctorMfaPage } from "./features/auth/DoctorMfaPage";
 import { DoctorResetPasswordPage } from "./features/auth/DoctorResetPasswordPage";
 import { DoctorOverviewPage } from "./features/overview/DoctorOverviewPage";
+import { DoctorAppointmentsPage } from "./features/appointments/DoctorAppointmentsPage";
+import { DoctorConsultationsPage } from "./features/consultations/DoctorConsultationsPage";
+import { DoctorPatientsPage } from "./features/patients/DoctorPatientsPage";
+import { DoctorPrescriptionsPage } from "./features/prescriptions/DoctorPrescriptionsPage";
+import { DoctorProfilePage } from "./features/profile/DoctorProfilePage";
+import { DoctorSchedulePage } from "./features/schedule/DoctorSchedulePage";
 import { PlannedDoctorModulePage } from "./features/planned/PlannedDoctorModulePage";
 import { DoctorLayout } from "./layouts/DoctorLayout";
 import { DoctorRouteGuard } from "./routes/DoctorRouteGuard";
@@ -85,11 +91,15 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/schedule"
                   element={
                     <DoctorRouteGuard>
-                      <PlannedDoctorModulePage
-                        title="Daily Schedule & Availability"
-                        phase="Phase 5"
-                        summary="View chronological daily appointments, configured working hours, and leave periods."
-                      />
+                      <DoctorSchedulePage />
+                    </DoctorRouteGuard>
+                  }
+                />
+                <Route
+                  path="/appointments"
+                  element={
+                    <DoctorRouteGuard>
+                      <DoctorAppointmentsPage />
                     </DoctorRouteGuard>
                   }
                 />
@@ -97,11 +107,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/patients"
                   element={
                     <DoctorRouteGuard>
-                      <PlannedDoctorModulePage
-                        title="Entitled Patient Records"
-                        phase="Phase 5"
-                        summary="Access patient history strictly where an authorized care relationship exists (every read audited)."
-                      />
+                      <DoctorPatientsPage />
                     </DoctorRouteGuard>
                   }
                 />
@@ -109,11 +115,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/consultations"
                   element={
                     <DoctorRouteGuard>
-                      <PlannedDoctorModulePage
-                        title="Consultations & Versioned Clinical Notes"
-                        phase="Phase 8"
-                        summary="Open eligible appointments, author append-only versioned notes, and complete consultations."
-                      />
+                      <DoctorConsultationsPage />
                     </DoctorRouteGuard>
                   }
                 />
@@ -121,11 +123,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/prescriptions"
                   element={
                     <DoctorRouteGuard>
-                      <PlannedDoctorModulePage
-                        title="Electronic Prescriptions"
-                        phase="Phase 8"
-                        summary="Issue structured e-prescriptions, generate private PDFs, and track formal amendments."
-                      />
+                      <DoctorPrescriptionsPage />
                     </DoctorRouteGuard>
                   }
                 />
@@ -145,11 +143,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/profile"
                   element={
                     <DoctorRouteGuard>
-                      <PlannedDoctorModulePage
-                        title="Doctor Profile & Leave"
-                        phase="Phase 5"
-                        summary="Review assigned departments/specializations and permitted professional details."
-                      />
+                      <DoctorProfilePage />
                     </DoctorRouteGuard>
                   }
                 />

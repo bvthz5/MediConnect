@@ -3,6 +3,7 @@ import type {
   AdminDashboardResponse,
   ApiHealthResponse,
   AuditLogListResponse,
+  ConsultationNoteItem,
   CurrentPrincipal,
   DepartmentCreateRequest,
   DepartmentListResponse,
@@ -12,8 +13,22 @@ import type {
   DoctorActivateAccountRequest,
   DoctorActivateAccountResponse,
   DoctorActivationStatusResponse,
+  DoctorAppointmentItem,
+  DoctorAppointmentListResponse,
+  DoctorAppointmentStatusUpdateRequest,
+  DoctorAvailabilityRequestActionResponse,
+  DoctorAvailabilityRequestCreate,
+  DoctorAvailabilityRequestItem,
+  DoctorAvailabilityRequestListResponse,
   DoctorChangePasswordRequest,
   DoctorChangePasswordResponse,
+  DoctorConsultationCompleteRequest,
+  DoctorConsultationDetailResponse,
+  DoctorConsultationListResponse,
+  DoctorConsultationNoteCreateRequest,
+  DoctorConsultationStartRequest,
+  DoctorEntitledPatientDetailResponse,
+  DoctorEntitledPatientListResponse,
   DoctorForgotPasswordRequest,
   DoctorGenericMessageResponse,
   DoctorGoogleLinkResponse,
@@ -31,8 +46,18 @@ import type {
   DoctorMfaVerifyResponse,
   DoctorPasswordLoginRequest,
   DoctorPasswordLoginResponse,
+  DoctorPrescriptionAmendRequest,
+  DoctorPrescriptionCreateRequest,
+  DoctorPrescriptionDetailResponse,
+  DoctorPrescriptionListResponse,
+  DoctorPrescriptionWithdrawRequest,
   DoctorResetPasswordRequest,
+  DoctorScheduleResponse,
+  DoctorSelfProfileResponse,
+  DoctorSelfProfileUpdateRequest,
   DoctorStatus,
+  EligibleConsultationAppointmentItem,
+  EligiblePrescriptionConsultationItem,
   ErrorDetail,
   ErrorEnvelope,
   HospitalAdminInvitationAcceptResponse,
@@ -40,6 +65,10 @@ import type {
   HospitalAppointmentListResponse,
   HospitalAppointmentRescheduleRequest,
   HospitalAppointmentStatusUpdateRequest,
+  HospitalAvailabilityRequestImpactResponse,
+  HospitalAvailabilityRequestListResponse,
+  HospitalAvailabilityRequestReviewRequest,
+  HospitalAvailabilityRequestReviewResponse,
   HospitalConfigurationDraftRequest,
   HospitalConfigurationResponse,
   HospitalConfigurationUpsertRequest,
@@ -406,6 +435,18 @@ export interface MediConnectApiClient {
   createHospitalHoliday: (payload: HospitalHolidayCreateRequest) => Promise<HospitalHolidayItem>;
   deleteHospitalHoliday: (holidayId: number) => Promise<void>;
   generateHospitalSlots: (payload: SlotGenerateRequest) => Promise<SlotGenerateResponse>;
+  listHospitalAvailabilityRequests: (params?: {
+    request_status?: string;
+    request_type?: string;
+    doctor_id?: number;
+  }) => Promise<HospitalAvailabilityRequestListResponse>;
+  getHospitalAvailabilityRequestImpact: (
+    requestId: number,
+  ) => Promise<HospitalAvailabilityRequestImpactResponse>;
+  reviewHospitalAvailabilityRequest: (
+    requestId: number,
+    payload: HospitalAvailabilityRequestReviewRequest,
+  ) => Promise<HospitalAvailabilityRequestReviewResponse>;
   listHospitalAppointments: (
     params?: Record<string, string>,
   ) => Promise<HospitalAppointmentListResponse>;
@@ -684,6 +725,88 @@ export interface MediConnectApiClient {
     payload: DoctorGoogleOAuthCallbackRequest,
   ) => Promise<DoctorGoogleLinkResponse>;
   regenerateDoctorMfaRecoveryCodes: () => Promise<DoctorMfaRecoveryRegenerateResponse>;
+  getDoctorProfile: () => Promise<DoctorSelfProfileResponse>;
+  updateDoctorProfile: (
+    payload: DoctorSelfProfileUpdateRequest,
+  ) => Promise<DoctorSelfProfileResponse>;
+  getDoctorSchedule: (params?: {
+    date_from?: string;
+    date_to?: string;
+  }) => Promise<DoctorScheduleResponse>;
+  listDoctorAvailabilityRequests: (params?: {
+    request_status?: string;
+    request_type?: string;
+  }) => Promise<DoctorAvailabilityRequestListResponse>;
+  createDoctorAvailabilityRequest: (
+    payload: DoctorAvailabilityRequestCreate,
+  ) => Promise<DoctorAvailabilityRequestActionResponse>;
+  withdrawDoctorAvailabilityRequest: (
+    requestId: number,
+  ) => Promise<DoctorAvailabilityRequestItem>;
+  listDoctorAppointments: (params?: {
+    appointment_status?: string;
+    appointment_mode?: string;
+    date_from?: string;
+    date_to?: string;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => Promise<DoctorAppointmentListResponse>;
+  getDoctorAppointmentDetail: (appointmentId: number) => Promise<DoctorAppointmentItem>;
+  updateDoctorAppointmentStatus: (
+    appointmentId: number,
+    payload: DoctorAppointmentStatusUpdateRequest,
+  ) => Promise<DoctorAppointmentItem>;
+  listDoctorPatients: (params?: {
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => Promise<DoctorEntitledPatientListResponse>;
+  getDoctorPatientDetail: (patientId: number) => Promise<DoctorEntitledPatientDetailResponse>;
+  listDoctorConsultations: (params?: {
+    consultation_status?: string;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => Promise<DoctorConsultationListResponse>;
+  listEligibleConsultationAppointments: () => Promise<EligibleConsultationAppointmentItem[]>;
+  startDoctorConsultation: (
+    payload: DoctorConsultationStartRequest,
+  ) => Promise<DoctorConsultationDetailResponse>;
+  getDoctorConsultationDetail: (
+    consultationId: number,
+  ) => Promise<DoctorConsultationDetailResponse>;
+  addDoctorConsultationNote: (
+    consultationId: number,
+    payload: DoctorConsultationNoteCreateRequest,
+  ) => Promise<ConsultationNoteItem>;
+  completeDoctorConsultation: (
+    consultationId: number,
+    payload?: DoctorConsultationCompleteRequest,
+  ) => Promise<DoctorConsultationDetailResponse>;
+  listDoctorPrescriptions: (params?: {
+    prescription_status?: string;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => Promise<DoctorPrescriptionListResponse>;
+  listEligiblePrescriptionConsultations: () => Promise<
+    EligiblePrescriptionConsultationItem[]
+  >;
+  issueDoctorPrescription: (
+    payload: DoctorPrescriptionCreateRequest,
+  ) => Promise<DoctorPrescriptionDetailResponse>;
+  getDoctorPrescriptionDetail: (
+    prescriptionId: number,
+  ) => Promise<DoctorPrescriptionDetailResponse>;
+  amendDoctorPrescription: (
+    prescriptionId: number,
+    payload: DoctorPrescriptionAmendRequest,
+  ) => Promise<DoctorPrescriptionDetailResponse>;
+  withdrawDoctorPrescription: (
+    prescriptionId: number,
+    payload?: DoctorPrescriptionWithdrawRequest,
+  ) => Promise<DoctorPrescriptionDetailResponse>;
 }
 
 /**
@@ -1184,6 +1307,35 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     async generateHospitalSlots(payload: SlotGenerateRequest): Promise<SlotGenerateResponse> {
       const response = await http.post<SlotGenerateResponse>(
         "/api/v1/hospital/schedules/slots/generate",
+        payload,
+      );
+      return response.data;
+    },
+    async listHospitalAvailabilityRequests(params?: {
+      request_status?: string;
+      request_type?: string;
+      doctor_id?: number;
+    }): Promise<HospitalAvailabilityRequestListResponse> {
+      const response = await http.get<HospitalAvailabilityRequestListResponse>(
+        "/api/v1/hospital/schedules/availability-requests",
+        { params },
+      );
+      return response.data;
+    },
+    async getHospitalAvailabilityRequestImpact(
+      requestId: number,
+    ): Promise<HospitalAvailabilityRequestImpactResponse> {
+      const response = await http.get<HospitalAvailabilityRequestImpactResponse>(
+        `/api/v1/hospital/schedules/availability-requests/${requestId}/impact`,
+      );
+      return response.data;
+    },
+    async reviewHospitalAvailabilityRequest(
+      requestId: number,
+      payload: HospitalAvailabilityRequestReviewRequest,
+    ): Promise<HospitalAvailabilityRequestReviewResponse> {
+      const response = await http.patch<HospitalAvailabilityRequestReviewResponse>(
+        `/api/v1/hospital/schedules/availability-requests/${requestId}/review`,
         payload,
       );
       return response.data;
@@ -2128,6 +2280,214 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     async regenerateDoctorMfaRecoveryCodes(): Promise<DoctorMfaRecoveryRegenerateResponse> {
       const response = await http.post<DoctorMfaRecoveryRegenerateResponse>(
         "/api/v1/auth/doctor/mfa/recovery/regenerate",
+      );
+      return response.data;
+    },
+    async getDoctorProfile(): Promise<DoctorSelfProfileResponse> {
+      const response = await http.get<DoctorSelfProfileResponse>("/api/v1/doctors/me");
+      return response.data;
+    },
+    async updateDoctorProfile(
+      payload: DoctorSelfProfileUpdateRequest,
+    ): Promise<DoctorSelfProfileResponse> {
+      const response = await http.patch<DoctorSelfProfileResponse>(
+        "/api/v1/doctors/me",
+        payload,
+      );
+      return response.data;
+    },
+    async getDoctorSchedule(params?: {
+      date_from?: string;
+      date_to?: string;
+    }): Promise<DoctorScheduleResponse> {
+      const response = await http.get<DoctorScheduleResponse>("/api/v1/scheduling/me", {
+        params,
+      });
+      return response.data;
+    },
+    async listDoctorAvailabilityRequests(params?: {
+      request_status?: string;
+      request_type?: string;
+    }): Promise<DoctorAvailabilityRequestListResponse> {
+      const response = await http.get<DoctorAvailabilityRequestListResponse>(
+        "/api/v1/scheduling/me/availability-requests",
+        { params },
+      );
+      return response.data;
+    },
+    async createDoctorAvailabilityRequest(
+      payload: DoctorAvailabilityRequestCreate,
+    ): Promise<DoctorAvailabilityRequestActionResponse> {
+      const response = await http.post<DoctorAvailabilityRequestActionResponse>(
+        "/api/v1/scheduling/me/availability-requests",
+        payload,
+      );
+      return response.data;
+    },
+    async withdrawDoctorAvailabilityRequest(
+      requestId: number,
+    ): Promise<DoctorAvailabilityRequestItem> {
+      const response = await http.patch<DoctorAvailabilityRequestItem>(
+        `/api/v1/scheduling/me/availability-requests/${requestId}/withdraw`,
+      );
+      return response.data;
+    },
+    async listDoctorAppointments(params?: {
+      appointment_status?: string;
+      appointment_mode?: string;
+      date_from?: string;
+      date_to?: string;
+      search?: string;
+      page?: number;
+      page_size?: number;
+    }): Promise<DoctorAppointmentListResponse> {
+      const response = await http.get<DoctorAppointmentListResponse>("/api/v1/appointments/me", {
+        params,
+      });
+      return response.data;
+    },
+    async getDoctorAppointmentDetail(appointmentId: number): Promise<DoctorAppointmentItem> {
+      const response = await http.get<DoctorAppointmentItem>(
+        `/api/v1/appointments/me/${appointmentId}`,
+      );
+      return response.data;
+    },
+    async updateDoctorAppointmentStatus(
+      appointmentId: number,
+      payload: DoctorAppointmentStatusUpdateRequest,
+    ): Promise<DoctorAppointmentItem> {
+      const response = await http.patch<DoctorAppointmentItem>(
+        `/api/v1/appointments/me/${appointmentId}/status`,
+        payload,
+      );
+      return response.data;
+    },
+    async listDoctorPatients(params?: {
+      search?: string;
+      page?: number;
+      page_size?: number;
+    }): Promise<DoctorEntitledPatientListResponse> {
+      const response = await http.get<DoctorEntitledPatientListResponse>(
+        "/api/v1/doctors/me/patients",
+        { params },
+      );
+      return response.data;
+    },
+    async getDoctorPatientDetail(patientId: number): Promise<DoctorEntitledPatientDetailResponse> {
+      const response = await http.get<DoctorEntitledPatientDetailResponse>(
+        `/api/v1/doctors/me/patients/${patientId}`,
+      );
+      return response.data;
+    },
+    async listDoctorConsultations(params?: {
+      consultation_status?: string;
+      search?: string;
+      page?: number;
+      page_size?: number;
+    }): Promise<DoctorConsultationListResponse> {
+      const response = await http.get<DoctorConsultationListResponse>("/api/v1/consultations/me", {
+        params,
+      });
+      return response.data;
+    },
+    async listEligibleConsultationAppointments(): Promise<
+      EligibleConsultationAppointmentItem[]
+    > {
+      const response = await http.get<EligibleConsultationAppointmentItem[]>(
+        "/api/v1/consultations/me/eligible-appointments",
+      );
+      return response.data;
+    },
+    async startDoctorConsultation(
+      payload: DoctorConsultationStartRequest,
+    ): Promise<DoctorConsultationDetailResponse> {
+      const response = await http.post<DoctorConsultationDetailResponse>(
+        "/api/v1/consultations/me",
+        payload,
+      );
+      return response.data;
+    },
+    async getDoctorConsultationDetail(
+      consultationId: number,
+    ): Promise<DoctorConsultationDetailResponse> {
+      const response = await http.get<DoctorConsultationDetailResponse>(
+        `/api/v1/consultations/me/${consultationId}`,
+      );
+      return response.data;
+    },
+    async addDoctorConsultationNote(
+      consultationId: number,
+      payload: DoctorConsultationNoteCreateRequest,
+    ): Promise<ConsultationNoteItem> {
+      const response = await http.post<ConsultationNoteItem>(
+        `/api/v1/consultations/me/${consultationId}/notes`,
+        payload,
+      );
+      return response.data;
+    },
+    async completeDoctorConsultation(
+      consultationId: number,
+      payload?: DoctorConsultationCompleteRequest,
+    ): Promise<DoctorConsultationDetailResponse> {
+      const response = await http.patch<DoctorConsultationDetailResponse>(
+        `/api/v1/consultations/me/${consultationId}/complete`,
+        payload ?? {},
+      );
+      return response.data;
+    },
+    async listDoctorPrescriptions(params?: {
+      prescription_status?: string;
+      search?: string;
+      page?: number;
+      page_size?: number;
+    }): Promise<DoctorPrescriptionListResponse> {
+      const response = await http.get<DoctorPrescriptionListResponse>("/api/v1/prescriptions/me", {
+        params,
+      });
+      return response.data;
+    },
+    async listEligiblePrescriptionConsultations(): Promise<
+      EligiblePrescriptionConsultationItem[]
+    > {
+      const response = await http.get<EligiblePrescriptionConsultationItem[]>(
+        "/api/v1/prescriptions/me/eligible-consultations",
+      );
+      return response.data;
+    },
+    async issueDoctorPrescription(
+      payload: DoctorPrescriptionCreateRequest,
+    ): Promise<DoctorPrescriptionDetailResponse> {
+      const response = await http.post<DoctorPrescriptionDetailResponse>(
+        "/api/v1/prescriptions/me",
+        payload,
+      );
+      return response.data;
+    },
+    async getDoctorPrescriptionDetail(
+      prescriptionId: number,
+    ): Promise<DoctorPrescriptionDetailResponse> {
+      const response = await http.get<DoctorPrescriptionDetailResponse>(
+        `/api/v1/prescriptions/me/${prescriptionId}`,
+      );
+      return response.data;
+    },
+    async amendDoctorPrescription(
+      prescriptionId: number,
+      payload: DoctorPrescriptionAmendRequest,
+    ): Promise<DoctorPrescriptionDetailResponse> {
+      const response = await http.post<DoctorPrescriptionDetailResponse>(
+        `/api/v1/prescriptions/me/${prescriptionId}/amend`,
+        payload,
+      );
+      return response.data;
+    },
+    async withdrawDoctorPrescription(
+      prescriptionId: number,
+      payload?: DoctorPrescriptionWithdrawRequest,
+    ): Promise<DoctorPrescriptionDetailResponse> {
+      const response = await http.patch<DoctorPrescriptionDetailResponse>(
+        `/api/v1/prescriptions/me/${prescriptionId}/withdraw`,
+        payload ?? {},
       );
       return response.data;
     },

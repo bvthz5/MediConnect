@@ -14,7 +14,7 @@ import uuid
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -75,6 +75,14 @@ from app.modules.hospital.operations_schemas import (
     HospitalAppointmentListResponse,
     HospitalAppointmentRescheduleRequest,
     HospitalAppointmentStatusUpdateRequest,
+    HospitalAvailabilityRequestAffectedAppointmentItem,
+    HospitalAvailabilityRequestImpactResponse,
+    HospitalAvailabilityRequestItem,
+    HospitalAvailabilityRequestListResponse,
+    HospitalAvailabilityRequestReviewRequest,
+    HospitalAvailabilityRequestReviewResponse,
+    HospitalAvailabilityRequestSummary,
+    HospitalAvailabilityRequestWaitingListItem,
     HospitalDoctorAvailabilityItem,
     HospitalDoctorCreateRequest,
     HospitalDoctorDepartmentRef,
@@ -175,14 +183,33 @@ from app.modules.identity.models import (
 from app.modules.patient.models import Patient, PatientConsent
 from app.modules.platform.schemas import AuditLogItem
 from app.modules.platform.service import PENDING_INVITE_PREFIX, _derive_membership_status
+from app.modules.scheduling.availability_helpers import (
+    ACTIVE_BLOCKING_REQUEST_STATUSES,
+    block_overlapping_available_slots,
+    count_blocked_slots_in_window,
+    has_active_blocking_request_for_slot,
+    inclusive_request_date_span,
+    is_slot_blocked_by_hospital_schedule,
+    list_affected_booked_appointments,
+    list_affected_waiting_list,
+    list_alternative_slots,
+    release_or_block_slot_after_appointment_release,
+    resolve_hospital_timezone,
+)
 from app.modules.scheduling.models import (
     AppointmentSlot,
+    DoctorAvailabilityRequest,
     DoctorLeave,
     DoctorWorkingHour,
     HospitalHoliday,
 )
 from app.shared.constants.roles import RoleName
-from app.shared.constants.statuses import AccountStatus, IdentityProvider
+from app.shared.constants.statuses import (
+    AccountStatus,
+    AvailabilityRequestStatus,
+    AvailabilityRequestType,
+    IdentityProvider,
+)
 
 _HOSPITAL_STAFF_ROLES = (RoleName.HOSPITAL_ADMIN.value, RoleName.DOCTOR.value)
 _MANDATORY_CONFIG_KEYS = REQUIRED_DATA_KEYS
@@ -564,6 +591,59 @@ class HospitalOperationsService:
                     count=unscheduled_active_doctors,
                 )
             )
+
+        if inspect(self._session.get_bind()).has_table("DoctorAvailabilityRequest"):
+            emergency_unavail_count = int(
+                self._session.execute(
+                    select(func.count(DoctorAvailabilityRequest.request_id)).where(
+                        DoctorAvailabilityRequest.hospital_id == hid,
+                        DoctorAvailabilityRequest.request_status
+                        == AvailabilityRequestStatus.EMERGENCY_REPORTED.value,
+                    )
+                ).scalar_one()
+                or 0
+            )
+            if emergency_unavail_count > 0:
+                pending_tasks.insert(
+                    0,
+                    HospitalPendingTaskItem(
+                        task_id="emergency-unavailability",
+                        category="schedules",
+                        severity="critical",
+                        title="Emergency Doctor Unavailability Reported",
+                        description=(
+                            f"{emergency_unavail_count} emergency unavailability report(s) require "
+                            "affected appointment review and resolution."
+                        ),
+                        target_path="/hospital/schedules",
+                        count=emergency_unavail_count,
+                    ),
+                )
+            pending_avail_count = int(
+                self._session.execute(
+                    select(func.count(DoctorAvailabilityRequest.request_id)).where(
+                        DoctorAvailabilityRequest.hospital_id == hid,
+                        DoctorAvailabilityRequest.request_status
+                        == AvailabilityRequestStatus.PENDING.value,
+                    )
+                ).scalar_one()
+                or 0
+            )
+            if pending_avail_count > 0:
+                pending_tasks.append(
+                    HospitalPendingTaskItem(
+                        task_id="availability-requests-pending",
+                        category="schedules",
+                        severity="warning",
+                        title="Pending Doctor Availability Requests",
+                        description=(
+                            f"{pending_avail_count} planned unavailability or schedule-change "
+                            "request(s) awaiting administrator review."
+                        ),
+                        target_path="/hospital/schedules",
+                        count=pending_avail_count,
+                    )
+                )
 
         appt_status_rows = self._session.execute(
             select(Appointment.appointment_status, func.count(Appointment.appointment_id))
@@ -3105,6 +3185,7 @@ class HospitalOperationsService:
         for w in wh_rows:
             by_dow[int(w.day_of_week)].append(w)
 
+        has_avail_table = inspect(self._session.get_bind()).has_table("DoctorAvailabilityRequest")
         created = 0
         skipped = 0
         delta = timedelta(minutes=payload.slot_duration_minutes)
@@ -3118,7 +3199,14 @@ class HospitalOperationsService:
                     while cursor + delta <= limit_dt:
                         slot_start = cursor
                         slot_end = cursor + delta
-                        if slot_start in existing_starts:
+                        blocked_by_req = has_avail_table and has_active_blocking_request_for_slot(
+                            self._session,
+                            hospital_id=hid,
+                            doctor_id=payload.doctor_id,
+                            slot_start_at=slot_start,
+                            slot_end_at=slot_end,
+                        )
+                        if slot_start in existing_starts or blocked_by_req:
                             skipped += 1
                         else:
                             self._session.add(
@@ -3359,8 +3447,12 @@ class HospitalOperationsService:
             )
         appt.appointment_status = payload.appointment_status
         appt.updated_at = datetime.now(UTC)
-        if payload.appointment_status == "Cancelled" and slot.slot_status == "Reserved":
-            slot.slot_status = "Available"
+        if payload.appointment_status == "Cancelled":
+            release_or_block_slot_after_appointment_release(
+                self._session,
+                hospital_id=hid,
+                slot=slot,
+            )
         self._add_audit(
             context,
             event_type="HospitalAppointmentStatusUpdated",
@@ -3852,6 +3944,17 @@ class HospitalOperationsService:
             .order_by(AppointmentSlot.start_at.asc())
             .limit(100)
         ).all()
+        filtered_rows = [
+            (slot, doc)
+            for slot, doc in rows
+            if not is_slot_blocked_by_hospital_schedule(
+                self._session,
+                hospital_id=hid,
+                doctor_id=slot.doctor_id,
+                slot_start_at=slot.start_at,
+                slot_end_at=slot.end_at,
+            )
+        ]
         return HospitalRescheduleSlotListResponse(
             items=[
                 HospitalRescheduleSlotItem(
@@ -3863,7 +3966,7 @@ class HospitalOperationsService:
                     end_time=slot.end_at.time(),
                     slot_status=slot.slot_status,
                 )
-                for slot, doc in rows
+                for slot, doc in filtered_rows
             ]
         )
 
@@ -3931,6 +4034,19 @@ class HospitalOperationsService:
         if leave is not None:
             raise ConflictError("Target doctor is on approved leave on that date.")
 
+        if inspect(self._session.get_bind()).has_table(
+            "DoctorAvailabilityRequest"
+        ) and has_active_blocking_request_for_slot(
+            self._session,
+            hospital_id=hid,
+            doctor_id=new_slot.doctor_id,
+            slot_start_at=new_slot.start_at,
+            slot_end_at=new_slot.end_at,
+        ):
+            raise ConflictError(
+                "Target doctor has an approved or emergency unavailability during this slot."
+            )
+
         existing_booked = self._session.execute(
             select(Appointment.appointment_id).where(
                 Appointment.slot_id == new_slot.slot_id,
@@ -3940,8 +4056,11 @@ class HospitalOperationsService:
         if existing_booked is not None:
             raise ConflictError("Selected slot already has an active booked appointment.")
 
-        if old_slot.slot_status == "Reserved":
-            old_slot.slot_status = "Available"
+        release_or_block_slot_after_appointment_release(
+            self._session,
+            hospital_id=hid,
+            slot=old_slot,
+        )
         new_slot.slot_status = "Reserved"
         appt.slot_id = new_slot.slot_id
         appt.doctor_id = new_slot.doctor_id
@@ -3966,6 +4085,358 @@ class HospitalOperationsService:
             self._session.rollback()
             raise ConflictError("Selected slot is no longer available.") from exc
         return self.get_appointment_detail(context, appointment_id)
+
+    # ------------------------------------------------------------------
+    # Doctor Availability & Unavailability Requests
+    # ------------------------------------------------------------------
+
+    def _hydrate_hospital_availability_request(
+        self,
+        req: DoctorAvailabilityRequest,
+        doc: Doctor,
+        reviewer_names: dict[int, str],
+    ) -> HospitalAvailabilityRequestItem:
+        blocked_count = 0
+        if req.request_status in (
+            *ACTIVE_BLOCKING_REQUEST_STATUSES,
+            AvailabilityRequestStatus.RESOLVED.value,
+        ):
+            blocked_count = count_blocked_slots_in_window(
+                self._session,
+                hospital_id=req.hospital_id,
+                doctor_id=req.doctor_id,
+                start_at=req.start_at,
+                end_at=req.end_at,
+            )
+
+        affected_booked = 0
+        affected_waiting = 0
+        if req.request_status != AvailabilityRequestStatus.WITHDRAWN.value:
+            affected_booked = len(
+                list_affected_booked_appointments(
+                    self._session,
+                    hospital_id=req.hospital_id,
+                    doctor_id=req.doctor_id,
+                    start_at=req.start_at,
+                    end_at=req.end_at,
+                )
+            )
+            start_d, end_d = inclusive_request_date_span(req)
+            affected_waiting = len(
+                list_affected_waiting_list(
+                    self._session,
+                    hospital_id=req.hospital_id,
+                    doctor_id=req.doctor_id,
+                    start_date=start_d,
+                    end_date=end_d,
+                )
+            )
+
+        reviewer_name = (
+            reviewer_names.get(req.reviewed_by_user_id)
+            if req.reviewed_by_user_id is not None
+            else None
+        )
+        return HospitalAvailabilityRequestItem(
+            request_id=req.request_id,
+            doctor_id=req.doctor_id,
+            doctor_name=f"Dr. {doc.first_name} {doc.last_name}".strip(),
+            registration_no=doc.professional_registration_no,
+            hospital_id=req.hospital_id,
+            request_type=req.request_type,
+            request_date=req.request_date,
+            start_at=req.start_at,
+            end_at=req.end_at,
+            is_full_day=bool(req.is_full_day),
+            reason=req.reason,
+            request_status=req.request_status,
+            submitted_at=req.submitted_at,
+            reviewed_by_user_id=req.reviewed_by_user_id,
+            reviewed_by_name=reviewer_name,
+            reviewed_at=req.reviewed_at,
+            admin_comment=req.admin_comment,
+            updated_at=req.updated_at,
+            blocked_slots_count=blocked_count,
+            affected_booked_appointments_count=affected_booked,
+            affected_waiting_list_count=affected_waiting,
+        )
+
+    def list_availability_requests(
+        self,
+        context: HospitalContext,
+        *,
+        request_status: str | None = None,
+        request_type: str | None = None,
+        doctor_id: int | None = None,
+    ) -> HospitalAvailabilityRequestListResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        tz_name = resolve_hospital_timezone(self._session, hid)
+
+        stmt = (
+            select(DoctorAvailabilityRequest, Doctor)
+            .join(Doctor, Doctor.doctor_id == DoctorAvailabilityRequest.doctor_id)
+            .where(DoctorAvailabilityRequest.hospital_id == hid)
+        )
+        if request_status:
+            stmt = stmt.where(DoctorAvailabilityRequest.request_status == request_status)
+        if request_type:
+            stmt = stmt.where(DoctorAvailabilityRequest.request_type == request_type)
+        if doctor_id is not None:
+            stmt = stmt.where(DoctorAvailabilityRequest.doctor_id == doctor_id)
+
+        rows = self._session.execute(
+            stmt.order_by(
+                DoctorAvailabilityRequest.submitted_at.desc(),
+                DoctorAvailabilityRequest.request_id.desc(),
+            )
+        ).all()
+
+        reviewer_ids = sorted(
+            {req.reviewed_by_user_id for req, _ in rows if req.reviewed_by_user_id is not None}
+        )
+        reviewer_names: dict[int, str] = {}
+        if reviewer_ids:
+            rev_rows = self._session.execute(
+                select(UserAccount.user_id, UserAccount.display_name).where(
+                    UserAccount.user_id.in_(reviewer_ids)
+                )
+            ).all()
+            reviewer_names = {int(uid): str(name) for uid, name in rev_rows}
+
+        all_status_rows = self._session.execute(
+            select(
+                DoctorAvailabilityRequest.request_status,
+                func.count(DoctorAvailabilityRequest.request_id),
+            )
+            .where(DoctorAvailabilityRequest.hospital_id == hid)
+            .group_by(DoctorAvailabilityRequest.request_status)
+        ).all()
+        status_counts = {str(st): int(cnt) for st, cnt in all_status_rows}
+
+        items = [
+            self._hydrate_hospital_availability_request(req, doc, reviewer_names)
+            for req, doc in rows
+        ]
+        summary = HospitalAvailabilityRequestSummary(
+            pending_count=status_counts.get(AvailabilityRequestStatus.PENDING.value, 0),
+            emergency_reported_count=status_counts.get(
+                AvailabilityRequestStatus.EMERGENCY_REPORTED.value, 0
+            ),
+            approved_count=status_counts.get(AvailabilityRequestStatus.APPROVED.value, 0),
+            rejected_count=status_counts.get(AvailabilityRequestStatus.REJECTED.value, 0),
+            resolved_count=status_counts.get(AvailabilityRequestStatus.RESOLVED.value, 0),
+            withdrawn_count=status_counts.get(AvailabilityRequestStatus.WITHDRAWN.value, 0),
+        )
+        return HospitalAvailabilityRequestListResponse(
+            hospital_timezone=tz_name,
+            items=items,
+            summary=summary,
+        )
+
+    def get_availability_request_impact(
+        self,
+        context: HospitalContext,
+        request_id: int,
+    ) -> HospitalAvailabilityRequestImpactResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        row = self._session.execute(
+            select(DoctorAvailabilityRequest, Doctor)
+            .join(Doctor, Doctor.doctor_id == DoctorAvailabilityRequest.doctor_id)
+            .where(
+                DoctorAvailabilityRequest.hospital_id == hid,
+                DoctorAvailabilityRequest.request_id == request_id,
+            )
+        ).one_or_none()
+        if row is None:
+            raise NotFoundError(f"Availability request #{request_id} was not found.")
+        req, doc = row
+
+        reviewer_names: dict[int, str] = {}
+        if req.reviewed_by_user_id is not None:
+            name = self._session.execute(
+                select(UserAccount.display_name).where(
+                    UserAccount.user_id == req.reviewed_by_user_id
+                )
+            ).scalar_one_or_none()
+            if name is not None:
+                reviewer_names[req.reviewed_by_user_id] = str(name)
+
+        item = self._hydrate_hospital_availability_request(req, doc, reviewer_names)
+        affected_appts = list_affected_booked_appointments(
+            self._session,
+            hospital_id=hid,
+            doctor_id=req.doctor_id,
+            start_at=req.start_at,
+            end_at=req.end_at,
+        )
+        start_d, end_d = inclusive_request_date_span(req)
+        affected_wait = list_affected_waiting_list(
+            self._session,
+            hospital_id=hid,
+            doctor_id=req.doctor_id,
+            start_date=start_d,
+            end_date=end_d,
+        )
+        alt_slots = list_alternative_slots(
+            self._session,
+            hospital_id=hid,
+            anchor_date=start_d,
+            limit=30,
+        )
+        return HospitalAvailabilityRequestImpactResponse(
+            request=item,
+            affected_appointments=[
+                HospitalAvailabilityRequestAffectedAppointmentItem(
+                    appointment_id=a.appointment_id,
+                    patient_id=a.patient_id,
+                    patient_name=a.patient_name,
+                    medical_record_number=a.medical_record_number,
+                    slot_id=a.slot_id,
+                    slot_date=a.slot_date,
+                    start_time=a.start_time,
+                    end_time=a.end_time,
+                    appointment_mode=a.appointment_mode,
+                    appointment_status=a.appointment_status,
+                )
+                for a in affected_appts
+            ],
+            affected_waiting_list=[
+                HospitalAvailabilityRequestWaitingListItem(
+                    waiting_list_id=w.waiting_list_id,
+                    patient_id=w.patient_id,
+                    patient_name=w.patient_name,
+                    medical_record_number=w.medical_record_number,
+                    preferred_date=w.preferred_date,
+                    entry_status=w.entry_status,
+                    queue_position=w.queue_position,
+                    created_at=w.created_at,
+                )
+                for w in affected_wait
+            ],
+            alternative_slots=[
+                HospitalRescheduleSlotItem(
+                    slot_id=s.slot_id,
+                    doctor_id=s.doctor_id,
+                    doctor_name=s.doctor_name,
+                    slot_date=s.slot_date,
+                    start_time=s.start_time,
+                    end_time=s.end_time,
+                    slot_status=s.slot_status,
+                )
+                for s in alt_slots
+            ],
+        )
+
+    def review_availability_request(
+        self,
+        context: HospitalContext,
+        request_id: int,
+        payload: HospitalAvailabilityRequestReviewRequest,
+        correlation_id: str | None,
+    ) -> HospitalAvailabilityRequestReviewResponse:
+        _ensure_hospital_admin_context(context)
+        hid = context.hospital_id
+        row = self._session.execute(
+            select(DoctorAvailabilityRequest, Doctor)
+            .join(Doctor, Doctor.doctor_id == DoctorAvailabilityRequest.doctor_id)
+            .where(
+                DoctorAvailabilityRequest.hospital_id == hid,
+                DoctorAvailabilityRequest.request_id == request_id,
+            )
+            .with_for_update()
+            .with_hint(
+                DoctorAvailabilityRequest, "WITH (UPDLOCK, ROWLOCK)", dialect_name="mssql"
+            )
+        ).one_or_none()
+        if row is None:
+            self._session.rollback()
+            raise NotFoundError(f"Availability request #{request_id} was not found.")
+        req, doc = row
+
+        blocked_created = 0
+        preserved_count = 0
+        if payload.decision == "approve":
+            if req.request_status != AvailabilityRequestStatus.PENDING.value:
+                self._session.rollback()
+                raise ConflictError(
+                    f"Cannot approve request with status '{req.request_status}'. "
+                    "Only Pending requests can be approved."
+                )
+            req.request_status = AvailabilityRequestStatus.APPROVED.value
+            should_block = (
+                payload.block_overlapping_slots
+                if payload.block_overlapping_slots is not None
+                else (req.request_type == AvailabilityRequestType.PLANNED_UNAVAILABILITY.value)
+            )
+            if should_block:
+                outcome = block_overlapping_available_slots(
+                    self._session,
+                    hospital_id=hid,
+                    doctor_id=req.doctor_id,
+                    start_at=req.start_at,
+                    end_at=req.end_at,
+                )
+                blocked_created = outcome.newly_blocked_count
+                preserved_count = outcome.preserved_booked_or_reserved_count
+            event_type = "HospitalAvailabilityRequestApproved"
+        elif payload.decision == "reject":
+            if req.request_status != AvailabilityRequestStatus.PENDING.value:
+                self._session.rollback()
+                raise ConflictError(
+                    f"Cannot reject request with status '{req.request_status}'. "
+                    "Only Pending requests can be rejected."
+                )
+            req.request_status = AvailabilityRequestStatus.REJECTED.value
+            event_type = "HospitalAvailabilityRequestRejected"
+        else:
+            if req.request_status != AvailabilityRequestStatus.EMERGENCY_REPORTED.value:
+                self._session.rollback()
+                raise ConflictError(
+                    f"Cannot resolve request with status '{req.request_status}'. "
+                    "Only EmergencyReported records can be marked Resolved."
+                )
+            req.request_status = AvailabilityRequestStatus.RESOLVED.value
+            event_type = "HospitalEmergencyUnavailabilityResolved"
+
+        now_utc = datetime.now(UTC)
+        req.reviewed_by_user_id = context.user_id
+        req.reviewed_at = now_utc
+        req.admin_comment = payload.admin_comment
+        req.updated_at = now_utc
+
+        summary_msg = (
+            f"Admin {payload.decision}d {req.request_type} request #{req.request_id} for "
+            f"Dr. {doc.first_name} {doc.last_name} ({req.request_date})"
+            + (f" — {payload.admin_comment}" if payload.admin_comment else ".")
+        )
+        self._add_audit(
+            context,
+            event_type=event_type,
+            entity_name="DoctorAvailabilityRequest",
+            entity_id=str(req.request_id),
+            summary=summary_msg,
+            correlation_id=correlation_id,
+        )
+        self._session.commit()
+        self._session.refresh(req)
+
+        reviewer_name = self._session.execute(
+            select(UserAccount.display_name).where(UserAccount.user_id == context.user_id)
+        ).scalar_one_or_none()
+        reviewer_map = (
+            {context.user_id: str(reviewer_name)} if reviewer_name is not None else {}
+        )
+        item = self._hydrate_hospital_availability_request(req, doc, reviewer_map)
+        return HospitalAvailabilityRequestReviewResponse(
+            request=item,
+            blocked_slots_created=blocked_created,
+            preserved_slots_count=preserved_count,
+            affected_booked_appointments_count=item.affected_booked_appointments_count,
+            affected_waiting_list_count=item.affected_waiting_list_count,
+            message=summary_msg,
+        )
 
     # ------------------------------------------------------------------
     # Waiting List Management
@@ -4237,6 +4708,17 @@ class HospitalOperationsService:
         ).scalar_one_or_none()
         if leave is not None:
             raise ConflictError("Doctor is on approved leave on the selected slot date.")
+
+        if has_active_blocking_request_for_slot(
+            self._session,
+            hospital_id=hid,
+            doctor_id=entry.doctor_id,
+            slot_start_at=slot.start_at,
+            slot_end_at=slot.end_at,
+        ):
+            raise ConflictError(
+                "Doctor has an approved or emergency unavailability during this slot."
+            )
 
         existing_booked = self._session.execute(
             select(Appointment.appointment_id).where(

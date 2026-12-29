@@ -228,4 +228,16 @@ describe("DoctorLayout & DoctorOverviewPage", () => {
       expect(screen.getByText("Module Boundary Active")).toBeInTheDocument();
     });
   });
+
+  it("deduplicates repeated Dr. title prefixes in header, sidebar account card, and overview greeting", () => {
+    authMock.displayName = "Dr. Dr. Emerin John";
+
+    renderDashboard("/");
+
+    expect(screen.getAllByText("Dr. Emerin John")).toHaveLength(2);
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Welcome, Dr. Emerin John" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Dr\.\s+Dr\./i)).not.toBeInTheDocument();
+  });
 });
