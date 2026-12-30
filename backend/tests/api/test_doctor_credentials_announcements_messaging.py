@@ -105,6 +105,7 @@ def _ensure_new_tables(
                 CompletedAt DATETIME NULL,
                 ConsultationStatus VARCHAR(20) NOT NULL,
                 CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                ReadAt DATETIME NULL,
                 HospitalID INTEGER NOT NULL
             )
             """,
@@ -158,6 +159,7 @@ def _ensure_new_tables(
                 ScheduledAt DATETIME NOT NULL,
                 NotificationStatus VARCHAR(20) NOT NULL DEFAULT 'Queued',
                 CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                ReadAt DATETIME NULL,
                 HospitalID INTEGER NOT NULL
             )
             """,

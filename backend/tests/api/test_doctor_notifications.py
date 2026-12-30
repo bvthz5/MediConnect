@@ -113,6 +113,7 @@ def _ensure_notification_source_tables(
                 ScheduledAt DATETIME NOT NULL,
                 NotificationStatus VARCHAR(20) NOT NULL DEFAULT 'Queued',
                 CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                ReadAt DATETIME NULL,
                 HospitalID INTEGER NOT NULL
             )
             """,
