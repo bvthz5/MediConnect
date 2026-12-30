@@ -1,6 +1,6 @@
 import type { DoctorNotificationCategory, DoctorNotificationItem } from "@mediconnect/shared-types";
 import { useTenantContext } from "@mediconnect/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { doctorApiClient } from "../lib/api";
@@ -12,38 +12,9 @@ const CATEGORIES: CategoryFilter[] = [
   "Appointments",
   "Schedule",
   "Investigations",
+  "Credentials",
   "Reminders",
 ];
-
-function getReadStorageKey(hospitalId: number): string {
-  return `mediconnect.doctor.read_notifications.${hospitalId}`;
-}
-
-function loadReadIds(hospitalId: number | null): Set<string> {
-  if (hospitalId === null) return new Set();
-  try {
-    const raw = window.localStorage?.getItem(getReadStorageKey(hospitalId));
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed)
-      ? new Set(parsed.filter((x): x is string => typeof x === "string"))
-      : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function saveReadIds(hospitalId: number | null, ids: Set<string>): void {
-  if (hospitalId === null) return;
-  try {
-    window.localStorage?.setItem(
-      getReadStorageKey(hospitalId),
-      JSON.stringify(Array.from(ids).slice(-200)),
-    );
-  } catch {
-    // Ignore storage quota errors
-  }
-}
 
 function formatNotificationTime(raw: string): string {
   const parsed = new Date(raw);
@@ -71,14 +42,15 @@ function severityDotClass(severity: DoctorNotificationItem["severity"]): string 
 
 export function DoctorNotificationCenter() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { selectedHospitalId } = useTenantContext();
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<CategoryFilter>("All");
-  const [readIds, setReadIds] = useState<Set<string>>(() => loadReadIds(selectedHospitalId));
+  const [optimisticReadIds, setOptimisticReadIds] = useState<Set<string>>(() => new Set());
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setReadIds(loadReadIds(selectedHospitalId));
+    setOptimisticReadIds(new Set());
   }, [selectedHospitalId]);
 
   useEffect(() => {
@@ -106,28 +78,54 @@ export function DoctorNotificationCenter() {
     retry: false,
   });
 
+  const markReadMutation = useMutation({
+    mutationFn: (notificationId: string) =>
+      doctorApiClient.markDoctorNotificationRead(notificationId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["doctor-notifications", selectedHospitalId],
+      });
+    },
+  });
+
+  const markAllReadMutation = useMutation({
+    mutationFn: (ids: string[]) => doctorApiClient.markAllDoctorNotificationsRead(ids),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["doctor-notifications", selectedHospitalId],
+      });
+    },
+  });
+
   const allItems = notificationsQuery.data?.items ?? [];
-  const unreadCount = allItems.filter((item) => !readIds.has(item.notification_id)).length;
+  const isItemRead = (item: DoctorNotificationItem): boolean =>
+    Boolean(item.is_read) || optimisticReadIds.has(item.notification_id);
+  const unreadCount = allItems.filter((item) => !isItemRead(item)).length;
   const visibleItems =
     category === "All" ? allItems : allItems.filter((item) => item.category === category);
 
   const markAsRead = (notificationId: string) => {
-    setReadIds((prev) => {
+    setOptimisticReadIds((prev) => {
       if (prev.has(notificationId)) return prev;
       const next = new Set(prev);
       next.add(notificationId);
-      saveReadIds(selectedHospitalId, next);
       return next;
     });
+    if (typeof doctorApiClient.markDoctorNotificationRead === "function") {
+      markReadMutation.mutate(notificationId);
+    }
   };
 
   const markAllAsRead = () => {
-    const next = new Set(readIds);
-    for (const item of allItems) {
-      next.add(item.notification_id);
+    const ids = allItems.map((item) => item.notification_id);
+    setOptimisticReadIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    if (typeof doctorApiClient.markAllDoctorNotificationsRead === "function") {
+      markAllReadMutation.mutate(ids);
     }
-    setReadIds(next);
-    saveReadIds(selectedHospitalId, next);
   };
 
   return (
@@ -235,7 +233,7 @@ export function DoctorNotificationCenter() {
             ) : (
               <ul className="space-y-1.5">
                 {visibleItems.map((item) => {
-                  const isUnread = !readIds.has(item.notification_id);
+                  const isUnread = !isItemRead(item);
                   return (
                     <li
                       key={item.notification_id}

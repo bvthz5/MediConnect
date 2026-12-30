@@ -65,6 +65,21 @@ class Doctor(Base):
     profile_summary: Mapped[str | None] = mapped_column(
         "ProfileSummary", NVARCHAR(1000), nullable=True
     )
+    qualifications: Mapped[str | None] = mapped_column(
+        "Qualifications", NVARCHAR(500), nullable=True
+    )
+    experience_years: Mapped[int | None] = mapped_column(
+        "ExperienceYears", Integer, nullable=True
+    )
+    languages_spoken: Mapped[str | None] = mapped_column(
+        "LanguagesSpoken", NVARCHAR(300), nullable=True
+    )
+    profile_photo_blob_key: Mapped[str | None] = mapped_column(
+        "ProfilePhotoBlobKey", NVARCHAR(512), nullable=True
+    )
+    profile_photo_content_type: Mapped[str | None] = mapped_column(
+        "ProfilePhotoContentType", NVARCHAR(100), nullable=True
+    )
     is_online_enabled: Mapped[bool] = mapped_column(
         "IsOnlineEnabled", BIT, nullable=False, server_default=text("0")
     )

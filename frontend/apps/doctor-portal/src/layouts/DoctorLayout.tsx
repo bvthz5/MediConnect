@@ -26,7 +26,7 @@ const NAV_ITEMS: DoctorNavDefinition[] = [
   { label: "Investigations", href: "/investigations", icon: "investigations", group: "clinical" },
   { label: "Reports & Analytics", href: "/analytics", icon: "analytics", group: "clinical" },
   { label: "Secure Messaging", href: "/messages", icon: "messages", group: "clinical" },
-  { label: "Telehealth", href: "/telehealth", icon: "telehealth", group: "clinical", plannedPhase: "Phase 9" },
+  { label: "Telehealth", href: "/telehealth", icon: "telehealth", group: "clinical" },
   { label: "Profile & Leave", href: "/profile", icon: "profile", group: "account" },
   { label: "Settings & Security", href: "/settings", icon: "settings", group: "account" },
 ];

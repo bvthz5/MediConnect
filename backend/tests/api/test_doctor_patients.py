@@ -67,6 +67,10 @@ def _ensure_clinical_tables(
                 AuthorDoctorID INTEGER NOT NULL,
                 NoteText TEXT NOT NULL,
                 VersionNo INTEGER NOT NULL,
+                NoteStatus VARCHAR(20) NOT NULL DEFAULT 'Finalized',
+                AmendedFromNoteID INTEGER NULL,
+                AmendmentReason VARCHAR(500) NULL,
+                UpdatedAt DATETIME NULL,
                 CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 HospitalID INTEGER NOT NULL
             )

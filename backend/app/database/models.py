@@ -56,6 +56,8 @@ from app.modules.messaging.models import ConversationThread, ThreadMessage
 
 # Wave 11: Notification
 from app.modules.notification.models import (
+    DoctorNotificationReceipt,
+    DoctorPreference,
     HospitalAnnouncement,
     Notification,
     NotificationDelivery,
@@ -100,6 +102,8 @@ __all__ = [
     "DoctorDepartment",
     "DoctorInvitationAuthMethod",
     "DoctorLeave",
+    "DoctorNotificationReceipt",
+    "DoctorPreference",
     "DoctorSpecialization",
     "DoctorWorkingHour",
     "GraphCircuitBreakerState",

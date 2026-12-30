@@ -175,6 +175,11 @@ def platform_world(
                 LastName TEXT NOT NULL,
                 ProfessionalRegistrationNo TEXT NOT NULL UNIQUE,
                 ProfileSummary TEXT NULL,
+                Qualifications TEXT NULL,
+                ExperienceYears INTEGER NULL,
+                LanguagesSpoken TEXT NULL,
+                ProfilePhotoBlobKey TEXT NULL,
+                ProfilePhotoContentType TEXT NULL,
                 IsOnlineEnabled INTEGER NOT NULL DEFAULT 0,
                 DoctorStatus TEXT NOT NULL DEFAULT 'Pending',
                 ActivatedAt TEXT NULL,
@@ -207,6 +212,15 @@ def platform_world(
                 DoctorID INTEGER NOT NULL,
                 SpecializationID INTEGER NOT NULL,
                 UNIQUE (DoctorID, SpecializationID)
+            )
+            """,
+            """
+            CREATE TABLE DoctorInvitationAuthMethod (
+                InvitationAuthMethodID INTEGER PRIMARY KEY AUTOINCREMENT,
+                InvitationID INTEGER NOT NULL,
+                AuthMethod TEXT NOT NULL,
+                IsEnabled INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (InvitationID, AuthMethod)
             )
             """,
             """

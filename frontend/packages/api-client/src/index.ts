@@ -1,5 +1,8 @@
 import axios, { type AxiosError, type AxiosInstance } from "axios";
 import type {
+  AdminCredentialDocumentItem,
+  AdminCredentialDocumentListResponse,
+  AdminCredentialReviewRequest,
   AdminDashboardResponse,
   ApiHealthResponse,
   AuditLogListResponse,
@@ -32,7 +35,9 @@ import type {
   DoctorConsultationCompleteRequest,
   DoctorConsultationDetailResponse,
   DoctorConsultationListResponse,
+  DoctorConsultationNoteAmendRequest,
   DoctorConsultationNoteCreateRequest,
+  DoctorConsultationNoteDraftUpdateRequest,
   DoctorConsultationStartRequest,
   DoctorCredentialDocumentItem,
   DoctorCredentialDocumentListResponse,
@@ -47,11 +52,18 @@ import type {
   DoctorLeaveCreateRequest,
   DoctorLinkLocalPasswordRequest,
   DoctorLinkLocalPasswordResponse,
+  DoctorLoginActivityResponse,
   DoctorMessageSendRequest,
   DoctorMessageThreadCreateRequest,
   DoctorMessageThreadDetailResponse,
   DoctorMessageThreadListResponse,
+  DoctorNotificationReadResponse,
   DoctorNotificationsResponse,
+  DoctorPreferenceResponse,
+  DoctorPreferenceUpdateRequest,
+  DoctorTelehealthJoinTokenResponse,
+  DoctorTelehealthSessionItem,
+  DoctorTelehealthSessionListResponse,
   DoctorMfaEnrollResponse,
   DoctorMfaRecoveryRegenerateResponse,
   DoctorMfaRecoveryRequest,
@@ -872,6 +884,54 @@ export interface MediConnectApiClient {
     category?: string;
     limit?: number;
   }) => Promise<DoctorNotificationsResponse>;
+  markDoctorNotificationRead: (notificationId: string) => Promise<DoctorNotificationReadResponse>;
+  markAllDoctorNotificationsRead: (
+    notificationIds?: string[],
+  ) => Promise<DoctorNotificationReadResponse>;
+  getDoctorPreferences: () => Promise<DoctorPreferenceResponse>;
+  updateDoctorPreferences: (
+    payload: DoctorPreferenceUpdateRequest,
+  ) => Promise<DoctorPreferenceResponse>;
+  uploadDoctorProfilePhoto: (file: File) => Promise<DoctorSelfProfileResponse>;
+  getDoctorProfilePhoto: () => Promise<Blob>;
+  deleteDoctorProfilePhoto: () => Promise<void>;
+  getDoctorLoginActivity: (limit?: number) => Promise<DoctorLoginActivityResponse>;
+  updateConsultationDraftNote: (
+    consultationId: number,
+    noteId: number,
+    payload: DoctorConsultationNoteDraftUpdateRequest,
+  ) => Promise<ConsultationNoteItem>;
+  finalizeConsultationDraftNote: (
+    consultationId: number,
+    noteId: number,
+  ) => Promise<ConsultationNoteItem>;
+  amendConsultationNote: (
+    consultationId: number,
+    noteId: number,
+    payload: DoctorConsultationNoteAmendRequest,
+  ) => Promise<ConsultationNoteItem>;
+  listAdminDoctorCredentials: (params?: {
+    verification_status?: string;
+    doctor_id?: number;
+  }) => Promise<AdminCredentialDocumentListResponse>;
+  downloadAdminDoctorCredential: (credentialDocumentId: number) => Promise<Blob>;
+  reviewAdminDoctorCredential: (
+    credentialDocumentId: number,
+    payload: AdminCredentialReviewRequest,
+  ) => Promise<AdminCredentialDocumentItem>;
+  listDoctorTelehealthSessions: (params?: {
+    session_status?: string;
+  }) => Promise<DoctorTelehealthSessionListResponse>;
+  createDoctorTelehealthSession: (
+    appointmentId: number,
+  ) => Promise<DoctorTelehealthSessionItem>;
+  updateDoctorTelehealthSessionStatus: (
+    sessionId: number,
+    sessionStatus: "Started" | "Completed" | "Failed",
+  ) => Promise<DoctorTelehealthSessionItem>;
+  getDoctorTelehealthJoinToken: (
+    sessionId: number,
+  ) => Promise<DoctorTelehealthJoinTokenResponse>;
   getDoctorAnalytics: (params?: {
     date_from?: string;
     date_to?: string;
@@ -2808,6 +2868,158 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     },
     async deleteDoctorCredentialDocument(credentialDocumentId: number): Promise<void> {
       await http.delete(`/api/v1/documents/me/credentials/${credentialDocumentId}`);
+    },
+    async markDoctorNotificationRead(
+      notificationId: string,
+    ): Promise<DoctorNotificationReadResponse> {
+      const response = await http.post<DoctorNotificationReadResponse>(
+        `/api/v1/notifications/me/${encodeURIComponent(notificationId)}/read`,
+      );
+      return response.data;
+    },
+    async markAllDoctorNotificationsRead(
+      notificationIds?: string[],
+    ): Promise<DoctorNotificationReadResponse> {
+      const response = await http.post<DoctorNotificationReadResponse>(
+        "/api/v1/notifications/me/read-all",
+        notificationIds ? { notification_ids: notificationIds } : {},
+      );
+      return response.data;
+    },
+    async getDoctorPreferences(): Promise<DoctorPreferenceResponse> {
+      const response = await http.get<DoctorPreferenceResponse>(
+        "/api/v1/notifications/me/preferences",
+      );
+      return response.data;
+    },
+    async updateDoctorPreferences(
+      payload: DoctorPreferenceUpdateRequest,
+    ): Promise<DoctorPreferenceResponse> {
+      const response = await http.put<DoctorPreferenceResponse>(
+        "/api/v1/notifications/me/preferences",
+        payload,
+      );
+      return response.data;
+    },
+    async uploadDoctorProfilePhoto(file: File): Promise<DoctorSelfProfileResponse> {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await http.post<DoctorSelfProfileResponse>(
+        "/api/v1/doctors/me/photo",
+        form,
+        { headers: { "Content-Type": "multipart/form-data" } },
+      );
+      return response.data;
+    },
+    async getDoctorProfilePhoto(): Promise<Blob> {
+      const response = await http.get<Blob>("/api/v1/doctors/me/photo", {
+        responseType: "blob",
+      });
+      return response.data;
+    },
+    async deleteDoctorProfilePhoto(): Promise<void> {
+      await http.delete("/api/v1/doctors/me/photo");
+    },
+    async getDoctorLoginActivity(limit = 20): Promise<DoctorLoginActivityResponse> {
+      const response = await http.get<DoctorLoginActivityResponse>(
+        "/api/v1/doctors/me/login-activity",
+        { params: { limit } },
+      );
+      return response.data;
+    },
+    async updateConsultationDraftNote(
+      consultationId: number,
+      noteId: number,
+      payload: DoctorConsultationNoteDraftUpdateRequest,
+    ): Promise<ConsultationNoteItem> {
+      const response = await http.patch<ConsultationNoteItem>(
+        `/api/v1/consultations/me/${consultationId}/notes/${noteId}`,
+        payload,
+      );
+      return response.data;
+    },
+    async finalizeConsultationDraftNote(
+      consultationId: number,
+      noteId: number,
+    ): Promise<ConsultationNoteItem> {
+      const response = await http.post<ConsultationNoteItem>(
+        `/api/v1/consultations/me/${consultationId}/notes/${noteId}/finalize`,
+      );
+      return response.data;
+    },
+    async amendConsultationNote(
+      consultationId: number,
+      noteId: number,
+      payload: DoctorConsultationNoteAmendRequest,
+    ): Promise<ConsultationNoteItem> {
+      const response = await http.post<ConsultationNoteItem>(
+        `/api/v1/consultations/me/${consultationId}/notes/${noteId}/amend`,
+        payload,
+      );
+      return response.data;
+    },
+    async listAdminDoctorCredentials(params?: {
+      verification_status?: string;
+      doctor_id?: number;
+    }): Promise<AdminCredentialDocumentListResponse> {
+      const response = await http.get<AdminCredentialDocumentListResponse>(
+        "/api/v1/documents/admin/credentials",
+        { params },
+      );
+      return response.data;
+    },
+    async downloadAdminDoctorCredential(credentialDocumentId: number): Promise<Blob> {
+      const response = await http.get<Blob>(
+        `/api/v1/documents/admin/credentials/${credentialDocumentId}/download`,
+        { responseType: "blob" },
+      );
+      return response.data;
+    },
+    async reviewAdminDoctorCredential(
+      credentialDocumentId: number,
+      payload: AdminCredentialReviewRequest,
+    ): Promise<AdminCredentialDocumentItem> {
+      const response = await http.patch<AdminCredentialDocumentItem>(
+        `/api/v1/documents/admin/credentials/${credentialDocumentId}/review`,
+        payload,
+      );
+      return response.data;
+    },
+    async listDoctorTelehealthSessions(params?: {
+      session_status?: string;
+    }): Promise<DoctorTelehealthSessionListResponse> {
+      const response = await http.get<DoctorTelehealthSessionListResponse>(
+        "/api/v1/telehealth/me/sessions",
+        { params },
+      );
+      return response.data;
+    },
+    async createDoctorTelehealthSession(
+      appointmentId: number,
+    ): Promise<DoctorTelehealthSessionItem> {
+      const response = await http.post<DoctorTelehealthSessionItem>(
+        "/api/v1/telehealth/me/sessions",
+        { appointment_id: appointmentId },
+      );
+      return response.data;
+    },
+    async updateDoctorTelehealthSessionStatus(
+      sessionId: number,
+      sessionStatus: "Started" | "Completed" | "Failed",
+    ): Promise<DoctorTelehealthSessionItem> {
+      const response = await http.patch<DoctorTelehealthSessionItem>(
+        `/api/v1/telehealth/me/sessions/${sessionId}/status`,
+        { session_status: sessionStatus },
+      );
+      return response.data;
+    },
+    async getDoctorTelehealthJoinToken(
+      sessionId: number,
+    ): Promise<DoctorTelehealthJoinTokenResponse> {
+      const response = await http.post<DoctorTelehealthJoinTokenResponse>(
+        `/api/v1/telehealth/me/sessions/${sessionId}/join-token`,
+      );
+      return response.data;
     },
     async listDoctorHospitalAnnouncements(): Promise<HospitalAnnouncementListResponse> {
       const response = await http.get<HospitalAnnouncementListResponse>(

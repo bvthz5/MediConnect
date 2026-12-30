@@ -2243,6 +2243,11 @@ def test_cross_workflow_identity_and_membership_concurrency(
                 LastName TEXT NOT NULL,
                 ProfessionalRegistrationNo TEXT NOT NULL UNIQUE,
                 ProfileSummary TEXT NULL,
+                Qualifications TEXT NULL,
+                ExperienceYears INTEGER NULL,
+                LanguagesSpoken TEXT NULL,
+                ProfilePhotoBlobKey TEXT NULL,
+                ProfilePhotoContentType TEXT NULL,
                 IsOnlineEnabled INTEGER NOT NULL DEFAULT 1,
                 DoctorStatus TEXT NOT NULL DEFAULT 'Active',
                 ActivatedAt TEXT NULL,
@@ -2258,6 +2263,15 @@ def test_cross_workflow_identity_and_membership_concurrency(
                 IsOnlineEnabled INTEGER NOT NULL DEFAULT 1,
                 JoinedAt TEXT NOT NULL DEFAULT (datetime('now')),
                 UNIQUE (HospitalID, DoctorID)
+            )
+            """,
+            """
+            CREATE TABLE DoctorInvitationAuthMethod (
+                InvitationAuthMethodID INTEGER PRIMARY KEY AUTOINCREMENT,
+                InvitationID INTEGER NOT NULL,
+                AuthMethod TEXT NOT NULL,
+                IsEnabled INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (InvitationID, AuthMethod)
             )
             """,
             """

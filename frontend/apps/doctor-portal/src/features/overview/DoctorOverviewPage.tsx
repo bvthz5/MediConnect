@@ -61,14 +61,14 @@ const WORKSPACE_MODULES: WorkspaceModuleCard[] = [
   {
     title: "Telehealth Video Sessions",
     href: "/telehealth",
-    phase: "Phase 9",
+    phase: "Active",
     description: "Online video consultations powered by Azure Communication Services.",
     icon: "telehealth",
   },
   {
     title: "Profile & Leave",
     href: "/profile",
-    phase: "Phase 5",
+    phase: "Active",
     description: "Assigned departments, specializations, and availability details.",
     icon: "profile",
   },

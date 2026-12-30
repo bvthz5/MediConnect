@@ -40,6 +40,7 @@ def _ensure_new_tables(
                 VerificationStatus VARCHAR(20) NOT NULL DEFAULT 'Pending',
                 UploadedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 ReviewedAt DATETIME NULL,
+                ReviewedByUserID INTEGER NULL,
                 ReviewerNotes VARCHAR(500) NULL
             )
             """,
@@ -158,9 +159,19 @@ def _ensure_new_tables(
                 Channel VARCHAR(20) NOT NULL,
                 ScheduledAt DATETIME NOT NULL,
                 NotificationStatus VARCHAR(20) NOT NULL DEFAULT 'Queued',
-                CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 ReadAt DATETIME NULL,
+                CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 HospitalID INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS DoctorNotificationReceipt (
+                ReceiptID INTEGER PRIMARY KEY AUTOINCREMENT,
+                DoctorID INTEGER NOT NULL,
+                HospitalID INTEGER NOT NULL,
+                NotificationKey VARCHAR(120) NOT NULL,
+                ReadAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (DoctorID, HospitalID, NotificationKey)
             )
             """,
         ):
@@ -356,3 +367,94 @@ def test_secure_messaging_entitlement_read_receipts_and_audit(
             .all()
         )
         assert len(logs) >= 1
+
+
+def test_hospital_admin_credential_review_approval_rejection_and_isolation(
+    hospital_ops_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, _sf, _graph = hospital_ops_world
+
+    doc_a = headers("doctor_a", HOSPITAL_A)
+    admin_a = headers("admin_a", HOSPITAL_A)
+    admin_b = headers("admin_b", HOSPITAL_B)
+
+    # Doctor uploads two credentials
+    up1 = world.client.post(
+        "/api/v1/documents/me/credentials",
+        headers=doc_a,
+        data={"document_category": "MedicalRegistration", "title": "State Medical License"},
+        files={"file": ("license.pdf", b"%PDF-1.4 license", "application/pdf")},
+    )
+    assert up1.status_code == 201
+    cred1_id = up1.json()["credential_document_id"]
+
+    up2 = world.client.post(
+        "/api/v1/documents/me/credentials",
+        headers=doc_a,
+        data={"document_category": "Qualification", "title": "MD Degree Scan"},
+        files={"file": ("degree.pdf", b"%PDF-1.4 degree", "application/pdf")},
+    )
+    assert up2.status_code == 201
+    cred2_id = up2.json()["credential_document_id"]
+
+    # Doctor cannot access admin review endpoints
+    assert world.client.get("/api/v1/documents/admin/credentials", headers=doc_a).status_code == 403
+
+    # HospitalAdmin A lists pending credentials; HospitalAdmin B cannot see Hospital A's credentials
+    list_a = world.client.get("/api/v1/documents/admin/credentials", headers=admin_a)
+    assert list_a.status_code == 200
+    assert list_a.json()["pending_count"] >= 2
+
+    list_b = world.client.get("/api/v1/documents/admin/credentials", headers=admin_b)
+    assert list_b.status_code == 200
+    assert list_b.json()["total"] == 0
+
+    # HospitalAdmin B cannot review Hospital A's credential
+    cross_review = world.client.patch(
+        f"/api/v1/documents/admin/credentials/{cred1_id}/review",
+        headers=admin_b,
+        json={"decision": "Verified", "reviewer_notes": "Cross-tenant attempt"},
+    )
+    assert cross_review.status_code == 404
+
+    # Rejection requires reviewer notes
+    reject_no_notes = world.client.patch(
+        f"/api/v1/documents/admin/credentials/{cred2_id}/review",
+        headers=admin_a,
+        json={"decision": "Rejected"},
+    )
+    assert reject_no_notes.status_code == 422
+
+    # HospitalAdmin A approves cred1 and rejects cred2 with comment
+    approve = world.client.patch(
+        f"/api/v1/documents/admin/credentials/{cred1_id}/review",
+        headers=admin_a,
+        json={"decision": "Verified", "reviewer_notes": "Verified against state medical registry."},
+    )
+    assert approve.status_code == 200
+    assert approve.json()["verification_status"] == "Verified"
+    assert approve.json()["reviewed_by_user_id"] == 3
+
+    # Already-verified credential cannot be silently altered
+    re_reject = world.client.patch(
+        f"/api/v1/documents/admin/credentials/{cred1_id}/review",
+        headers=admin_a,
+        json={"decision": "Rejected", "reviewer_notes": "Attempted silent overwrite"},
+    )
+    assert re_reject.status_code == 409
+
+    reject = world.client.patch(
+        f"/api/v1/documents/admin/credentials/{cred2_id}/review",
+        headers=admin_a,
+        json={"decision": "Rejected", "reviewer_notes": "Scan is blurry; upload clearer copy."},
+    )
+    assert reject.status_code == 200
+    assert reject.json()["verification_status"] == "Rejected"
+
+    # Doctor receives Credential notifications
+    notifs = world.client.get(
+        "/api/v1/notifications/me?category=Credentials",
+        headers=doc_a,
+    )
+    assert notifs.status_code == 200
+    assert notifs.json()["total"] >= 2

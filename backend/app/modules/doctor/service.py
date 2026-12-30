@@ -65,6 +65,10 @@ def _to_profile_response(record: DoctorProfileRecord) -> DoctorProfileResponse:
         email=record.email,
         professional_registration_no=record.professional_registration_no,
         profile_summary=record.profile_summary,
+        qualifications=record.qualifications,
+        experience_years=record.experience_years,
+        languages_spoken=record.languages_spoken,
+        has_profile_photo=record.has_profile_photo,
         account_status=record.account_status,
         doctor_status=record.doctor_status,
         hospital_doctor_status=record.hospital_doctor_status,
@@ -126,11 +130,21 @@ class DoctorService:
     ) -> DoctorProfileResponse:
         """Update permitted profile fields for the authenticated doctor only."""
         doctor_id = self._require_doctor(context)
+        updates: dict[str, object] = {}
+        if "profile_summary" in payload.model_fields_set:
+            updates["profile_summary"] = payload.profile_summary
+        if "qualifications" in payload.model_fields_set:
+            updates["qualifications"] = payload.qualifications
+        if "experience_years" in payload.model_fields_set:
+            updates["experience_years"] = payload.experience_years
+        if "languages_spoken" in payload.model_fields_set:
+            updates["languages_spoken"] = payload.languages_spoken
+
         record = self._repository.update_doctor_profile(
             user_id=context.user_id,
             hospital_id=context.hospital_id,
             expected_doctor_id=doctor_id,
-            profile_summary=payload.profile_summary,
+            updates=updates,
             correlation_id=correlation_id,
         )
         if record is None or record.doctor_id != doctor_id:

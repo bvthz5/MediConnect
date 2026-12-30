@@ -28,6 +28,12 @@ export const HOSPITAL_NAV_GROUPS: readonly AdminNavGroup[] = [
         description: "Doctor directory, credentials, departments, specializations, and status.",
       },
       {
+        label: "Doctor Credentials",
+        to: "/hospital/credentials",
+        icon: "shieldCheck",
+        description: "Review and verify doctor qualification and medical registration documents.",
+      },
+      {
         label: "Staff & Access",
         to: "/hospital/staff",
         icon: "userCheck",

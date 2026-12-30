@@ -11,7 +11,9 @@ from app.modules.consultation.schemas import (
     DoctorConsultationCompleteRequest,
     DoctorConsultationDetailResponse,
     DoctorConsultationListResponse,
+    DoctorConsultationNoteAmendRequest,
     DoctorConsultationNoteCreateRequest,
+    DoctorConsultationNoteDraftUpdateRequest,
     DoctorConsultationStartRequest,
     EligibleConsultationAppointmentItem,
 )
@@ -104,10 +106,81 @@ def add_consultation_note(
     source_ip: Annotated[str, Depends(get_source_ip)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> ConsultationNoteItem:
-    """Append a new immutable versioned clinical note to an Open consultation."""
+    """Append a new versioned clinical note (Draft or Finalized) to an Open consultation."""
     return service.add_consultation_note(
         context=context,
         consultation_id=consultation_id,
+        payload=payload,
+        source_ip=source_ip,
+        correlation_id=correlation_id,
+    )
+
+
+@router.patch(
+    "/me/{consultation_id}/notes/{note_id}",
+    response_model=ConsultationNoteItem,
+)
+def update_consultation_draft_note(
+    consultation_id: int,
+    note_id: int,
+    payload: DoctorConsultationNoteDraftUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    service: Annotated[DoctorConsultationService, Depends(get_doctor_consultation_service)],
+    source_ip: Annotated[str, Depends(get_source_ip)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> ConsultationNoteItem:
+    """Edit an existing Draft clinical note before finalization."""
+    return service.update_draft_note(
+        context=context,
+        consultation_id=consultation_id,
+        note_id=note_id,
+        payload=payload,
+        source_ip=source_ip,
+        correlation_id=correlation_id,
+    )
+
+
+@router.post(
+    "/me/{consultation_id}/notes/{note_id}/finalize",
+    response_model=ConsultationNoteItem,
+)
+def finalize_consultation_draft_note(
+    consultation_id: int,
+    note_id: int,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    service: Annotated[DoctorConsultationService, Depends(get_doctor_consultation_service)],
+    source_ip: Annotated[str, Depends(get_source_ip)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> ConsultationNoteItem:
+    """Finalize a Draft clinical note so it becomes immutable."""
+    return service.finalize_draft_note(
+        context=context,
+        consultation_id=consultation_id,
+        note_id=note_id,
+        source_ip=source_ip,
+        correlation_id=correlation_id,
+    )
+
+
+@router.post(
+    "/me/{consultation_id}/notes/{note_id}/amend",
+    response_model=ConsultationNoteItem,
+    status_code=status.HTTP_201_CREATED,
+)
+def amend_consultation_note(
+    consultation_id: int,
+    note_id: int,
+    payload: DoctorConsultationNoteAmendRequest,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    service: Annotated[DoctorConsultationService, Depends(get_doctor_consultation_service)],
+    source_ip: Annotated[str, Depends(get_source_ip)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> ConsultationNoteItem:
+    """Create a controlled post-finalization amendment linked to an original note."""
+    return service.amend_consultation_note(
+        context=context,
+        consultation_id=consultation_id,
+        note_id=note_id,
         payload=payload,
         source_ip=source_ip,
         correlation_id=correlation_id,

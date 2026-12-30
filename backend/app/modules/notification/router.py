@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, status
 from sqlalchemy import false, or_, select, true
 from sqlalchemy.orm import Session
 
@@ -11,20 +11,30 @@ from app.core.exceptions import AuthorizationError
 from app.database.session import get_db_session
 from app.modules.appointment.models import Appointment
 from app.modules.audit.models import AuditEvent
-from app.modules.documents.models import InvestigationRequest
+from app.modules.documents.models import DoctorCredentialDocument, InvestigationRequest
 from app.modules.hospital.context import HospitalContext
 from app.modules.hospital.dependencies import (
     require_doctor_hospital_context,
     require_hospital_admin_context,
 )
 from app.modules.messaging.models import ConversationThread, ThreadMessage
-from app.modules.notification.models import HospitalAnnouncement, Notification
+from app.modules.notification.models import (
+    DoctorNotificationReceipt,
+    DoctorPreference,
+    HospitalAnnouncement,
+    Notification,
+)
 from app.modules.notification.schemas import (
     DoctorNotificationItem,
+    DoctorNotificationReadAllRequest,
+    DoctorNotificationReadResponse,
     DoctorNotificationsResponse,
+    DoctorPreferenceResponse,
+    DoctorPreferenceUpdateRequest,
     HospitalAnnouncementCreateRequest,
     HospitalAnnouncementItem,
     HospitalAnnouncementListResponse,
+    NotificationSeverity,
 )
 from app.modules.patient.models import Patient
 from app.modules.scheduling.models import AppointmentSlot, DoctorAvailabilityRequest
@@ -48,7 +58,7 @@ def list_my_doctor_notifications(
     context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
     db: Annotated[Session, Depends(get_db_session)],
     category: Annotated[
-        Literal["All", "Appointments", "Schedule", "Investigations", "Reminders"],
+        Literal["All", "Appointments", "Schedule", "Investigations", "Credentials", "Reminders"],
         Query(),
     ] = "All",
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
@@ -79,7 +89,7 @@ def list_my_doctor_notifications(
         slot_start = _ensure_utc(slot.start_at)
         time_label = slot_start.strftime("%Y-%m-%d %H:%M UTC")
         if appt.appointment_status == "Cancelled":
-            ts = _ensure_utc(appt.cancelled_at or appt.created_at)
+            ts = _ensure_utc(appt.updated_at or appt.created_at)
             items.append(
                 DoctorNotificationItem(
                     notification_id=f"appt-cancel-{appt.appointment_id}",
@@ -148,7 +158,7 @@ def list_my_doctor_notifications(
 
     for req in avail_rows:
         status_val = req.request_status
-        severity = (
+        severity: NotificationSeverity = (
             "success"
             if status_val in ("Approved", "Resolved")
             else "danger"
@@ -225,7 +235,7 @@ def list_my_doctor_notifications(
         .all()
     )
     for ann in ann_rows:
-        ann_severity = (
+        ann_severity: NotificationSeverity = (
             "danger"
             if ann.priority == "Urgent"
             else "warning"
@@ -301,15 +311,256 @@ def list_my_doctor_notifications(
             )
         )
 
-    if category != "All":
-        items = [item for item in items if item.category == category]
+    # 7. Credential verification decisions by Hospital Admin
+    cred_rows = (
+        db.execute(
+            select(DoctorCredentialDocument)
+            .where(
+                DoctorCredentialDocument.hospital_id == hospital_id,
+                DoctorCredentialDocument.doctor_id == doctor_id,
+                DoctorCredentialDocument.verification_status.in_(("Verified", "Rejected")),
+            )
+            .order_by(DoctorCredentialDocument.reviewed_at.desc())
+            .limit(10)
+        )
+        .scalars()
+        .all()
+    )
+    for cred in cred_rows:
+        is_verified = cred.verification_status == "Verified"
+        reason_suffix = f" Note: {cred.reviewer_notes}" if cred.reviewer_notes else ""
+        items.append(
+            DoctorNotificationItem(
+                notification_id=f"cred-{cred.credential_document_id}-{cred.verification_status.lower()}",
+                notification_type=f"Credential{cred.verification_status}",
+                category="Credentials",
+                title=f"Credential {cred.verification_status}: {cred.title}",
+                message=(
+                    f"Your {cred.document_category} document was "
+                    f"{cred.verification_status.lower()} by Hospital Administration.{reason_suffix}"
+                )[:240],
+                timestamp=_ensure_utc(cred.reviewed_at or cred.uploaded_at),
+                target_route="/settings",
+                severity="success" if is_verified else "danger",
+            )
+        )
 
-    items.sort(key=lambda x: x.timestamp, reverse=True)
-    trimmed = items[:limit]
+    # Hydrate persistent read receipts from DoctorNotificationReceipt
+    receipt_rows = (
+        db.execute(
+            select(DoctorNotificationReceipt).where(
+                DoctorNotificationReceipt.hospital_id == hospital_id,
+                DoctorNotificationReceipt.doctor_id == doctor_id,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    receipt_map = {r.notification_key: _ensure_utc(r.read_at) for r in receipt_rows}
+
+    hydrated: list[DoctorNotificationItem] = []
+    for item in items:
+        read_at = receipt_map.get(item.notification_id)
+        hydrated.append(
+            item.model_copy(
+                update={
+                    "is_read": read_at is not None,
+                    "read_at": read_at,
+                }
+            )
+        )
+
+    if category != "All":
+        hydrated = [item for item in hydrated if item.category == category]
+
+    hydrated.sort(key=lambda x: x.timestamp, reverse=True)
+    trimmed = hydrated[:limit]
+    unread_count = sum(1 for item in trimmed if not item.is_read)
     return DoctorNotificationsResponse(
         hospital_id=hospital_id,
         total=len(trimmed),
+        unread_count=unread_count,
         items=trimmed,
+    )
+
+
+@router.post("/me/{notification_id}/read", response_model=DoctorNotificationReadResponse)
+def mark_doctor_notification_read(
+    notification_id: str,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+) -> DoctorNotificationReadResponse:
+    """Persistently mark a single doctor notification as read in the active hospital."""
+    if context.effective_role != RoleName.DOCTOR or context.doctor_id is None:
+        raise AuthorizationError("Authenticated doctor hospital context is required.")
+
+    key = notification_id.strip()[:120]
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    existing = db.execute(
+        select(DoctorNotificationReceipt).where(
+            DoctorNotificationReceipt.doctor_id == context.doctor_id,
+            DoctorNotificationReceipt.hospital_id == context.hospital_id,
+            DoctorNotificationReceipt.notification_key == key,
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        db.add(
+            DoctorNotificationReceipt(
+                doctor_id=context.doctor_id,
+                hospital_id=context.hospital_id,
+                notification_key=key,
+                read_at=now_utc,
+            )
+        )
+        db.commit()
+        return DoctorNotificationReadResponse(marked_count=1, read_at=_ensure_utc(now_utc))
+    return DoctorNotificationReadResponse(marked_count=0, read_at=_ensure_utc(existing.read_at))
+
+
+@router.post("/me/read-all", response_model=DoctorNotificationReadResponse)
+def mark_all_doctor_notifications_read(
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+    payload: Annotated[DoctorNotificationReadAllRequest | None, Body()] = None,
+) -> DoctorNotificationReadResponse:
+    """Persistently mark all provided (or currently active) doctor notifications as read."""
+    if context.effective_role != RoleName.DOCTOR or context.doctor_id is None:
+        raise AuthorizationError("Authenticated doctor hospital context is required.")
+
+    keys = [k.strip()[:120] for k in (payload.notification_ids if payload else []) if k.strip()]
+    if not keys:
+        current = list_my_doctor_notifications(context=context, db=db, category="All", limit=100)
+        keys = [item.notification_id for item in current.items]
+
+    existing_keys = set(
+        db.execute(
+            select(DoctorNotificationReceipt.notification_key).where(
+                DoctorNotificationReceipt.doctor_id == context.doctor_id,
+                DoctorNotificationReceipt.hospital_id == context.hospital_id,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    marked = 0
+    for key in set(keys):
+        if key not in existing_keys:
+            db.add(
+                DoctorNotificationReceipt(
+                    doctor_id=context.doctor_id,
+                    hospital_id=context.hospital_id,
+                    notification_key=key,
+                    read_at=now_utc,
+                )
+            )
+            marked += 1
+    if marked > 0:
+        db.commit()
+    return DoctorNotificationReadResponse(marked_count=marked, read_at=_ensure_utc(now_utc))
+
+
+@router.get("/me/preferences", response_model=DoctorPreferenceResponse)
+def get_my_doctor_preferences(
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+) -> DoctorPreferenceResponse:
+    """Return persisted doctor notification and display preferences for the active hospital."""
+    if context.effective_role != RoleName.DOCTOR or context.doctor_id is None:
+        raise AuthorizationError("Authenticated doctor hospital context is required.")
+
+    pref = db.execute(
+        select(DoctorPreference).where(
+            DoctorPreference.doctor_id == context.doctor_id,
+            DoctorPreference.hospital_id == context.hospital_id,
+        )
+    ).scalar_one_or_none()
+    if pref is None:
+        return DoctorPreferenceResponse(hospital_id=context.hospital_id)
+
+    return DoctorPreferenceResponse(
+        hospital_id=context.hospital_id,
+        notify_appointments=bool(pref.notify_appointments),
+        notify_investigations=bool(pref.notify_investigations),
+        notify_leave_decisions=bool(pref.notify_leave_decisions),
+        notify_credentials=bool(pref.notify_credentials),
+        compact_schedule_view=bool(pref.compact_schedule_view),
+        preferred_language=pref.preferred_language,
+        date_format=pref.date_format,
+        time_format=pref.time_format,  # type: ignore[arg-type]
+        theme_preference=pref.theme_preference,  # type: ignore[arg-type]
+        updated_at=_ensure_utc(pref.updated_at),
+    )
+
+
+@router.put("/me/preferences", response_model=DoctorPreferenceResponse)
+def update_my_doctor_preferences(
+    payload: DoctorPreferenceUpdateRequest,
+    context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+) -> DoctorPreferenceResponse:
+    """Create or update persisted doctor notification and display preferences."""
+    if context.effective_role != RoleName.DOCTOR or context.doctor_id is None:
+        raise AuthorizationError("Authenticated doctor hospital context is required.")
+
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    pref = db.execute(
+        select(DoctorPreference).where(
+            DoctorPreference.doctor_id == context.doctor_id,
+            DoctorPreference.hospital_id == context.hospital_id,
+        )
+    ).scalar_one_or_none()
+    if pref is None:
+        pref = DoctorPreference(
+            doctor_id=context.doctor_id,
+            hospital_id=context.hospital_id,
+            notify_appointments=payload.notify_appointments,
+            notify_investigations=payload.notify_investigations,
+            notify_leave_decisions=payload.notify_leave_decisions,
+            notify_credentials=payload.notify_credentials,
+            compact_schedule_view=payload.compact_schedule_view,
+            preferred_language=payload.preferred_language.strip(),
+            date_format=payload.date_format.strip(),
+            time_format=payload.time_format,
+            theme_preference=payload.theme_preference,
+            updated_at=now_utc,
+        )
+        db.add(pref)
+    else:
+        pref.notify_appointments = payload.notify_appointments
+        pref.notify_investigations = payload.notify_investigations
+        pref.notify_leave_decisions = payload.notify_leave_decisions
+        pref.notify_credentials = payload.notify_credentials
+        pref.compact_schedule_view = payload.compact_schedule_view
+        pref.preferred_language = payload.preferred_language.strip()
+        pref.date_format = payload.date_format.strip()
+        pref.time_format = payload.time_format
+        pref.theme_preference = payload.theme_preference
+        pref.updated_at = now_utc
+
+    db.add(
+        AuditEvent(
+            actor_user_id=context.user_id,
+            event_type="DoctorPreferencesUpdated",
+            entity_name="DoctorPreference",
+            entity_id=str(context.doctor_id),
+            event_summary="Doctor updated notification and portal display preferences.",
+            hospital_id=context.hospital_id,
+        )
+    )
+    db.commit()
+    return DoctorPreferenceResponse(
+        hospital_id=context.hospital_id,
+        notify_appointments=bool(pref.notify_appointments),
+        notify_investigations=bool(pref.notify_investigations),
+        notify_leave_decisions=bool(pref.notify_leave_decisions),
+        notify_credentials=bool(pref.notify_credentials),
+        compact_schedule_view=bool(pref.compact_schedule_view),
+        preferred_language=pref.preferred_language,
+        date_format=pref.date_format,
+        time_format=pref.time_format,  # type: ignore[arg-type]
+        theme_preference=pref.theme_preference,  # type: ignore[arg-type]
+        updated_at=_ensure_utc(pref.updated_at),
     )
 
 

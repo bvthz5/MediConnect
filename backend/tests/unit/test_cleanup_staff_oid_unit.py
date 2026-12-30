@@ -543,6 +543,9 @@ def test_provision_staff_account_rolls_back_on_commit_failure() -> None:
         def add(self, obj: Any) -> None:
             self.pending.append(obj)
 
+        def get_bind(self) -> None:
+            return None
+
         def flush(self) -> None:
             self.flushed = True
             for obj in self.pending:

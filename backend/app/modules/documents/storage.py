@@ -157,4 +157,4 @@ class DocumentStorageService:
             credential=DefaultAzureCredential(),
         )
         blob = client.get_blob_client(settings.azure_documents_container, blob_object_key)
-        return blob.download_blob().readall()
+        return bytes(blob.download_blob().readall())

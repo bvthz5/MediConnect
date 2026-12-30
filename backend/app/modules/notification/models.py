@@ -208,3 +208,111 @@ class HospitalAnnouncement(Base):
     )
 
     created_by_user: Mapped["UserAccount"] = relationship("UserAccount", passive_deletes=True)
+
+
+class DoctorNotificationReceipt(Base):
+    """Persistent hospital-scoped read receipt for a doctor portal notification item."""
+
+    __tablename__ = "DoctorNotificationReceipt"
+    __table_args__ = (
+        UniqueConstraint(
+            "DoctorID",
+            "HospitalID",
+            "NotificationKey",
+            name="UQ_DoctorNotificationReceipt_Doctor_Hospital_Key",
+        ),
+        Index("IX_DoctorNotificationReceipt_Doctor_Hospital", "DoctorID", "HospitalID"),
+    )
+
+    receipt_id: Mapped[int] = mapped_column(
+        "ReceiptID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    doctor_id: Mapped[int] = mapped_column(
+        "DoctorID",
+        BigInteger,
+        ForeignKey("Doctor.DoctorID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    notification_key: Mapped[str] = mapped_column("NotificationKey", NVARCHAR(120), nullable=False)
+    read_at: Mapped[datetime] = mapped_column(
+        "ReadAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )
+
+
+class DoctorPreference(Base):
+    """Hospital-scoped doctor portal notification and display preferences."""
+
+    __tablename__ = "DoctorPreference"
+    __table_args__ = (
+        UniqueConstraint(
+            "DoctorID",
+            "HospitalID",
+            name="UQ_DoctorPreference_Doctor_Hospital",
+        ),
+        CheckConstraint(
+            "TimeFormat IN (N'12h', N'24h')",
+            name="CK_DoctorPreference_TimeFormat",
+        ),
+        CheckConstraint(
+            "ThemePreference IN (N'light', N'dark', N'system')",
+            name="CK_DoctorPreference_ThemePreference",
+        ),
+    )
+
+    preference_id: Mapped[int] = mapped_column(
+        "PreferenceID", BigInteger, Identity(start=1, increment=1), primary_key=True
+    )
+    doctor_id: Mapped[int] = mapped_column(
+        "DoctorID",
+        BigInteger,
+        ForeignKey("Doctor.DoctorID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        "HospitalID",
+        Integer,
+        ForeignKey("Hospital.HospitalID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=False,
+    )
+    notify_appointments: Mapped[bool] = mapped_column(
+        "NotifyAppointments", BIT, nullable=False, server_default=text("1")
+    )
+    notify_investigations: Mapped[bool] = mapped_column(
+        "NotifyInvestigations", BIT, nullable=False, server_default=text("1")
+    )
+    notify_leave_decisions: Mapped[bool] = mapped_column(
+        "NotifyLeaveDecisions", BIT, nullable=False, server_default=text("1")
+    )
+    notify_credentials: Mapped[bool] = mapped_column(
+        "NotifyCredentials", BIT, nullable=False, server_default=text("1")
+    )
+    compact_schedule_view: Mapped[bool] = mapped_column(
+        "CompactScheduleView", BIT, nullable=False, server_default=text("0")
+    )
+    preferred_language: Mapped[str] = mapped_column(
+        "PreferredLanguage", NVARCHAR(20), nullable=False, server_default=text("N'en'")
+    )
+    date_format: Mapped[str] = mapped_column(
+        "DateFormat", NVARCHAR(20), nullable=False, server_default=text("N'DD/MM/YYYY'")
+    )
+    time_format: Mapped[str] = mapped_column(
+        "TimeFormat", NVARCHAR(10), nullable=False, server_default=text("N'12h'")
+    )
+    theme_preference: Mapped[str] = mapped_column(
+        "ThemePreference", NVARCHAR(20), nullable=False, server_default=text("N'light'")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        "UpdatedAt",
+        DATETIME2(precision=3),
+        nullable=False,
+        server_default=text("SYSUTCDATETIME()"),
+    )

@@ -134,6 +134,97 @@ function ConsultationDetailPanel({
   const [invCategory, setInvCategory] = useState<InvestigationCategory>("Lab");
   const [invTestName, setInvTestName] = useState("");
   const [invPriority, setInvPriority] = useState<InvestigationPriority>("Routine");
+  const [editingDraftId, setEditingDraftId] = useState<number | null>(null);
+  const [editingDraftUpdatedAt, setEditingDraftUpdatedAt] = useState<string | null>(null);
+  const [amendingNoteId, setAmendingNoteId] = useState<number | null>(null);
+  const [amendReason, setAmendReason] = useState("");
+  const [amendText, setAmendText] = useState("");
+  const [noteWorkflowMessage, setNoteWorkflowMessage] = useState<string | null>(null);
+  const [noteWorkflowError, setNoteWorkflowError] = useState<string | null>(null);
+
+  const hasUnsavedSoapDraft = Boolean(
+    symptoms.trim() || observations.trim() || assessmentNotes.trim() || planNotes.trim(),
+  );
+
+  useEffect(() => {
+    if (!hasUnsavedSoapDraft) return undefined;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [hasUnsavedSoapDraft]);
+
+  const updateDraftMutation = useMutation({
+    mutationFn: (payload: {
+      noteId: number;
+      subjective: string | null;
+      objective: string | null;
+      assessment: string | null;
+      plan: string | null;
+      expected_updated_at: string | null;
+    }) =>
+      doctorApiClient.updateConsultationDraftNote(detail.consultation_id, payload.noteId, {
+        subjective: payload.subjective,
+        objective: payload.objective,
+        assessment: payload.assessment,
+        plan: payload.plan,
+        expected_updated_at: payload.expected_updated_at,
+      }),
+    onSuccess: async () => {
+      setEditingDraftId(null);
+      setEditingDraftUpdatedAt(null);
+      setSymptoms("");
+      setObservations("");
+      setAssessmentNotes("");
+      setPlanNotes("");
+      setNoteWorkflowError(null);
+      setNoteWorkflowMessage("Draft clinical note updated.");
+      await queryClient.invalidateQueries({ queryKey: ["doctor-consultations"] });
+    },
+    onError: (err) => {
+      setNoteWorkflowMessage(null);
+      setNoteWorkflowError(err instanceof Error ? err.message : "Unable to update draft note.");
+    },
+  });
+
+  const finalizeDraftMutation = useMutation({
+    mutationFn: (noteId: number) =>
+      doctorApiClient.finalizeConsultationDraftNote(detail.consultation_id, noteId),
+    onSuccess: async () => {
+      setEditingDraftId(null);
+      setNoteWorkflowError(null);
+      setNoteWorkflowMessage("Draft clinical note finalized and locked.");
+      await queryClient.invalidateQueries({ queryKey: ["doctor-consultations"] });
+    },
+    onError: (err) => {
+      setNoteWorkflowMessage(null);
+      setNoteWorkflowError(err instanceof Error ? err.message : "Unable to finalize draft note.");
+    },
+  });
+
+  const amendNoteMutation = useMutation({
+    mutationFn: (payload: { noteId: number; noteText: string; reason: string }) =>
+      doctorApiClient.amendConsultationNote(detail.consultation_id, payload.noteId, {
+        note_text: payload.noteText,
+        amendment_reason: payload.reason,
+      }),
+    onSuccess: async () => {
+      setAmendingNoteId(null);
+      setAmendReason("");
+      setAmendText("");
+      setNoteWorkflowError(null);
+      setNoteWorkflowMessage("Controlled clinical amendment recorded without overwriting original note.");
+      await queryClient.invalidateQueries({ queryKey: ["doctor-consultations"] });
+    },
+    onError: (err) => {
+      setNoteWorkflowMessage(null);
+      setNoteWorkflowError(err instanceof Error ? err.message : "Unable to submit clinical amendment.");
+    },
+  });
   const [invIndication, setInvIndication] = useState("");
 
   useEffect(() => {
@@ -189,8 +280,7 @@ function ConsultationDetailPanel({
     },
   });
 
-  const handleSubmitNote = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const submitNotePayload = (statusMode: "Draft" | "Finalized") => {
     const s = symptoms.trim();
     const o = observations.trim();
     const a = assessmentNotes.trim();
@@ -202,12 +292,26 @@ function ConsultationDetailPanel({
       return;
     }
     setValidationError(null);
+    setNoteWorkflowError(null);
     try {
       window.sessionStorage?.removeItem(draftStorageKey);
     } catch {
       // Ignore storage errors.
     }
     setDraftSavedAt(null);
+
+    if (editingDraftId !== null) {
+      updateDraftMutation.mutate({
+        noteId: editingDraftId,
+        subjective: s || null,
+        objective: o || null,
+        assessment: a || null,
+        plan: p || null,
+        expected_updated_at: editingDraftUpdatedAt,
+      });
+      return;
+    }
+
     onSaveNote({
       symptoms: s || null,
       clinical_observations: o || null,
@@ -216,7 +320,13 @@ function ConsultationDetailPanel({
       objective: o || null,
       assessment: a || null,
       plan: p || null,
+      ...(statusMode === "Draft" ? { note_status: "Draft" as const } : {}),
     });
+  };
+
+  const handleSubmitNote = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    submitNotePayload("Finalized");
   };
 
   const nextVersionNumber = (detail.latest_note_version ?? 0) + 1;
@@ -500,13 +610,45 @@ function ConsultationDetailPanel({
               />
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {editingDraftId !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingDraftId(null);
+                    setEditingDraftUpdatedAt(null);
+                    setSymptoms("");
+                    setObservations("");
+                    setAssessmentNotes("");
+                    setPlanNotes("");
+                  }}
+                  className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#475569] hover:bg-slate-50"
+                >
+                  Cancel Draft Edit
+                </button>
+              )}
+              {editingDraftId === null && (
+                <button
+                  type="button"
+                  disabled={isSavingNote || updateDraftMutation.isPending}
+                  onClick={() => submitNotePayload("Draft")}
+                  className="rounded-lg border border-[#1E40AF] bg-white px-3.5 py-2 text-xs font-semibold text-[#1E40AF] hover:bg-blue-50 disabled:opacity-60"
+                >
+                  Save as Draft
+                </button>
+              )}
               <button
                 type="submit"
-                disabled={isSavingNote}
+                disabled={isSavingNote || updateDraftMutation.isPending}
                 className="rounded-lg bg-[#1E40AF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E3A8A] disabled:opacity-60"
               >
-                {isSavingNote ? "Saving Note..." : `Save Note (v${nextVersionNumber})`}
+                {editingDraftId !== null
+                  ? updateDraftMutation.isPending
+                    ? "Updating Draft..."
+                    : "Update Draft Note"
+                  : isSavingNote
+                    ? "Saving Note..."
+                    : `Save Note (v${nextVersionNumber})`}
               </button>
             </div>
           </form>
@@ -625,28 +767,157 @@ function ConsultationDetailPanel({
         <h3 className="text-base font-semibold text-[#0F172A]">
           Immutable Clinical Note Versions ({detail.notes.length})
         </h3>
+        {noteWorkflowMessage && (
+          <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800">
+            {noteWorkflowMessage}
+          </div>
+        )}
+        {noteWorkflowError && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-800"
+          >
+            {noteWorkflowError}
+          </div>
+        )}
         {detail.notes.length === 0 ? (
           <p className="mt-3 text-xs text-[#64748B]">
             No clinical notes have been saved for this consultation yet.
           </p>
         ) : (
           <ul className="mt-3 space-y-3">
-            {[...detail.notes].reverse().map((note) => (
-              <li
-                key={note.note_id}
-                className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2 text-[11px] text-[#64748B]">
-                  <span className="font-semibold text-[#1E40AF]">
-                    Version {note.version_no} &middot; {note.author_doctor_name}
-                  </span>
-                  <span>{formatDateTime(note.created_at)}</span>
-                </div>
-                <pre className="mt-2.5 whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#0F172A]">
-                  {note.note_text}
-                </pre>
-              </li>
-            ))}
+            {[...detail.notes].reverse().map((note) => {
+              const statusLabel = note.note_status ?? "Finalized";
+              const isDraft = statusLabel === "Draft";
+              const isAmending = amendingNoteId === note.note_id;
+              return (
+                <li
+                  key={note.note_id}
+                  className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2 text-[11px] text-[#64748B]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[#1E40AF]">
+                        Version {note.version_no} &middot; {note.author_doctor_name}
+                      </span>
+                      <StatusBadge
+                        tone={
+                          isDraft ? "warning" : statusLabel === "Amended" ? "info" : "success"
+                        }
+                      >
+                        {statusLabel}
+                      </StatusBadge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>{formatDateTime(note.created_at)}</span>
+                      {isDraft && isOpen && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDraftId(note.note_id);
+                              setEditingDraftUpdatedAt(note.updated_at ?? note.created_at);
+                              setSymptoms(note.subjective ?? note.symptoms ?? "");
+                              setObservations(note.objective ?? note.clinical_observations ?? "");
+                              setAssessmentNotes(note.assessment ?? note.assessment_notes ?? "");
+                              setPlanNotes(note.plan ?? "");
+                            }}
+                            className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#0F172A] hover:bg-slate-50"
+                          >
+                            Resume Draft
+                          </button>
+                          <button
+                            type="button"
+                            disabled={finalizeDraftMutation.isPending}
+                            onClick={() => finalizeDraftMutation.mutate(note.note_id)}
+                            className="rounded bg-[#0B6F70] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#075557] disabled:opacity-60"
+                          >
+                            Finalize Note
+                          </button>
+                        </>
+                      )}
+                      {!isDraft && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isAmending) {
+                              setAmendingNoteId(null);
+                            } else {
+                              setAmendingNoteId(note.note_id);
+                              setAmendText(note.note_text);
+                              setAmendReason("");
+                              setNoteWorkflowError(null);
+                            }
+                          }}
+                          className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1E40AF] hover:bg-blue-50"
+                        >
+                          {isAmending ? "Cancel Amendment" : "Amend Note"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {note.amendment_reason && (
+                    <p className="mt-2 rounded border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-[11px] text-blue-900">
+                      <strong>Amendment Reason</strong>
+                      {note.amended_from_note_id ? ` (supersedes Note #${note.amended_from_note_id})` : ""}
+                      : {note.amendment_reason}
+                    </p>
+                  )}
+                  <pre className="mt-2.5 whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#0F172A]">
+                    {note.note_text}
+                  </pre>
+
+                  {isAmending && (
+                    <div className="mt-3 space-y-2.5 rounded-lg border border-blue-200 bg-white p-3.5">
+                      <p className="text-xs font-semibold text-[#14243A]">
+                        Submit Controlled Amendment (Original v{note.version_no} remains preserved)
+                      </p>
+                      <input
+                        type="text"
+                        value={amendReason}
+                        onChange={(e) => setAmendReason(e.target.value)}
+                        placeholder="Required reason for clinical amendment (min 5 characters)..."
+                        className="w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs"
+                      />
+                      <textarea
+                        rows={4}
+                        value={amendText}
+                        onChange={(e) => setAmendText(e.target.value)}
+                        placeholder="Amended clinical note text..."
+                        className="w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setAmendingNoteId(null)}
+                          className="rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-semibold text-[#475569]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            amendNoteMutation.isPending ||
+                            amendReason.trim().length < 5 ||
+                            !amendText.trim()
+                          }
+                          onClick={() =>
+                            amendNoteMutation.mutate({
+                              noteId: note.note_id,
+                              noteText: amendText.trim(),
+                              reason: amendReason.trim(),
+                            })
+                          }
+                          className="rounded-lg bg-[#1E40AF] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1E3A8A] disabled:opacity-60"
+                        >
+                          {amendNoteMutation.isPending ? "Submitting..." : "Submit Amendment"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

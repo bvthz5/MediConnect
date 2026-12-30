@@ -1,11 +1,12 @@
 import type { IPublicClientApplication } from "@azure/msal-browser";
 import { MsalProvider } from "@azure/msal-react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { DoctorAuthProvider } from "./auth/DoctorAuthContext";
 import { msalInstance } from "./auth/msalConfig";
 import { useDoctorAuth } from "./auth/useDoctorAuth";
+import { DoctorErrorBoundary } from "./components/DoctorErrorBoundary";
 import { getStoredDoctorLocalToken } from "./lib/api";
 import { DoctorActivatePage } from "./features/auth/DoctorActivatePage";
 import { DoctorChangePasswordPage } from "./features/auth/DoctorChangePasswordPage";
@@ -15,19 +16,76 @@ import { DoctorLoginPage } from "./features/auth/DoctorLoginPage";
 import { DoctorMfaPage } from "./features/auth/DoctorMfaPage";
 import { DoctorResetPasswordPage } from "./features/auth/DoctorResetPasswordPage";
 import { DoctorOverviewPage } from "./features/overview/DoctorOverviewPage";
-import { DoctorAnalyticsPage } from "./features/analytics/DoctorAnalyticsPage";
-import { DoctorMessagingPage } from "./features/messaging/DoctorMessagingPage";
-import { DoctorAppointmentsPage } from "./features/appointments/DoctorAppointmentsPage";
-import { DoctorConsultationsPage } from "./features/consultations/DoctorConsultationsPage";
-import { DoctorInvestigationsPage } from "./features/investigations/DoctorInvestigationsPage";
-import { DoctorPatientsPage } from "./features/patients/DoctorPatientsPage";
-import { DoctorPrescriptionsPage } from "./features/prescriptions/DoctorPrescriptionsPage";
-import { DoctorProfilePage } from "./features/profile/DoctorProfilePage";
-import { DoctorSettingsPage } from "./features/settings/DoctorSettingsPage";
-import { DoctorSchedulePage } from "./features/schedule/DoctorSchedulePage";
-import { PlannedDoctorModulePage } from "./features/planned/PlannedDoctorModulePage";
 import { DoctorLayout } from "./layouts/DoctorLayout";
 import { DoctorRouteGuard } from "./routes/DoctorRouteGuard";
+
+const DoctorAnalyticsPage = lazy(() =>
+  import("./features/analytics/DoctorAnalyticsPage").then((m) => ({
+    default: m.DoctorAnalyticsPage,
+  })),
+);
+const DoctorMessagingPage = lazy(() =>
+  import("./features/messaging/DoctorMessagingPage").then((m) => ({
+    default: m.DoctorMessagingPage,
+  })),
+);
+const DoctorAppointmentsPage = lazy(() =>
+  import("./features/appointments/DoctorAppointmentsPage").then((m) => ({
+    default: m.DoctorAppointmentsPage,
+  })),
+);
+const DoctorConsultationsPage = lazy(() =>
+  import("./features/consultations/DoctorConsultationsPage").then((m) => ({
+    default: m.DoctorConsultationsPage,
+  })),
+);
+const DoctorInvestigationsPage = lazy(() =>
+  import("./features/investigations/DoctorInvestigationsPage").then((m) => ({
+    default: m.DoctorInvestigationsPage,
+  })),
+);
+const DoctorPatientsPage = lazy(() =>
+  import("./features/patients/DoctorPatientsPage").then((m) => ({
+    default: m.DoctorPatientsPage,
+  })),
+);
+const DoctorPrescriptionsPage = lazy(() =>
+  import("./features/prescriptions/DoctorPrescriptionsPage").then((m) => ({
+    default: m.DoctorPrescriptionsPage,
+  })),
+);
+const DoctorProfilePage = lazy(() =>
+  import("./features/profile/DoctorProfilePage").then((m) => ({
+    default: m.DoctorProfilePage,
+  })),
+);
+const DoctorSettingsPage = lazy(() =>
+  import("./features/settings/DoctorSettingsPage").then((m) => ({
+    default: m.DoctorSettingsPage,
+  })),
+);
+const DoctorSchedulePage = lazy(() =>
+  import("./features/schedule/DoctorSchedulePage").then((m) => ({
+    default: m.DoctorSchedulePage,
+  })),
+);
+const DoctorTelehealthPage = lazy(() =>
+  import("./features/telehealth/DoctorTelehealthPage").then((m) => ({
+    default: m.DoctorTelehealthPage,
+  })),
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-xl border border-[#E2E8EB] bg-white p-8 text-center text-sm text-[#526575]"
+    >
+      Loading clinical module...
+    </div>
+  );
+}
 
 function createQueryClient() {
   return new QueryClient({
@@ -73,8 +131,10 @@ export function App({ msal = msalInstance }: AppProps) {
     <MsalProvider instance={msal}>
       <QueryClientProvider client={queryClient}>
         <DoctorAuthProvider>
-          <BrowserRouter>
-            <Routes>
+          <DoctorErrorBoundary>
+            <BrowserRouter>
+              <Suspense fallback={<RouteLoadingFallback />}>
+                <Routes>
               <Route path="/login" element={<DoctorLoginRoute />} />
               <Route path="/auth/activate" element={<DoctorActivatePage />} />
               <Route path="/auth/google/callback" element={<DoctorGoogleCallbackPage />} />
@@ -159,11 +219,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/telehealth"
                   element={
                     <DoctorRouteGuard>
-                      <PlannedDoctorModulePage
-                        title="Telehealth Video Sessions"
-                        phase="Phase 9"
-                        summary="Join eligible online consultations using Azure Communication Services."
-                      />
+                      <DoctorTelehealthPage />
                     </DoctorRouteGuard>
                   }
                 />
@@ -185,8 +241,10 @@ export function App({ msal = msalInstance }: AppProps) {
                 />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>
-            </Routes>
-          </BrowserRouter>
+                </Routes>
+              </Suspense>
+            </BrowserRouter>
+          </DoctorErrorBoundary>
         </DoctorAuthProvider>
       </QueryClientProvider>
     </MsalProvider>

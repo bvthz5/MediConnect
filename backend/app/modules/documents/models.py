@@ -254,6 +254,12 @@ class DoctorCredentialDocument(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(
         "ReviewedAt", DATETIME2(precision=3), nullable=True
     )
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(
+        "ReviewedByUserID",
+        BigInteger,
+        ForeignKey("UserAccount.UserID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
     reviewer_notes: Mapped[str | None] = mapped_column(
         "ReviewerNotes", NVARCHAR(500), nullable=True
     )

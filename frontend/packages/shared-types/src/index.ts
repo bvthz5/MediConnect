@@ -2201,6 +2201,10 @@ export interface DoctorSelfProfileResponse {
   email: string | null;
   professional_registration_no: string;
   profile_summary: string | null;
+  qualifications?: string | null;
+  experience_years?: number | null;
+  languages_spoken?: string | null;
+  has_profile_photo?: boolean;
   account_status: string;
   doctor_status: string;
   hospital_doctor_status: string;
@@ -2215,7 +2219,23 @@ export interface DoctorSelfProfileResponse {
 }
 
 export interface DoctorSelfProfileUpdateRequest {
-  profile_summary: string | null;
+  profile_summary?: string | null;
+  qualifications?: string | null;
+  experience_years?: number | null;
+  languages_spoken?: string | null;
+}
+
+export interface DoctorLoginActivityItem {
+  audit_event_id: number;
+  event_type: string;
+  event_summary: string;
+  occurred_at: string;
+  hospital_id: number | null;
+}
+
+export interface DoctorLoginActivityResponse {
+  items: DoctorLoginActivityItem[];
+  total: number;
 }
 
 export interface DoctorScheduleSettings {
@@ -2524,6 +2544,9 @@ export interface ConsultationNoteItem {
   note_id: number;
   consultation_id: number;
   version_no: number;
+  note_status?: "Draft" | "Finalized" | "Amended";
+  amended_from_note_id?: number | null;
+  amendment_reason?: string | null;
   author_doctor_id: number;
   author_doctor_name: string;
   note_text: string;
@@ -2535,6 +2558,7 @@ export interface ConsultationNoteItem {
   assessment?: string | null;
   plan?: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface EligibleConsultationAppointmentItem {
@@ -2613,6 +2637,31 @@ export interface DoctorConsultationNoteCreateRequest {
   assessment?: string | null;
   plan?: string | null;
   note_text?: string | null;
+  note_status?: "Draft" | "Finalized";
+}
+
+export interface DoctorConsultationNoteDraftUpdateRequest {
+  symptoms?: string | null;
+  clinical_observations?: string | null;
+  assessment_notes?: string | null;
+  subjective?: string | null;
+  objective?: string | null;
+  assessment?: string | null;
+  plan?: string | null;
+  note_text?: string | null;
+  expected_updated_at?: string | null;
+}
+
+export interface DoctorConsultationNoteAmendRequest {
+  symptoms?: string | null;
+  clinical_observations?: string | null;
+  assessment_notes?: string | null;
+  subjective?: string | null;
+  objective?: string | null;
+  assessment?: string | null;
+  plan?: string | null;
+  note_text?: string | null;
+  amendment_reason: string;
 }
 
 export interface DoctorConsultationCompleteRequest {
@@ -2807,6 +2856,7 @@ export type DoctorNotificationCategory =
   | "Appointments"
   | "Schedule"
   | "Investigations"
+  | "Credentials"
   | "Reminders";
 
 export interface DoctorNotificationItem {
@@ -2818,12 +2868,46 @@ export interface DoctorNotificationItem {
   timestamp: string;
   target_route: string;
   severity: "info" | "success" | "warning" | "danger";
+  is_read?: boolean;
+  read_at?: string | null;
 }
 
 export interface DoctorNotificationsResponse {
   hospital_id: number;
   total: number;
+  unread_count?: number;
   items: DoctorNotificationItem[];
+}
+
+export interface DoctorNotificationReadResponse {
+  marked_count: number;
+  read_at: string;
+}
+
+export interface DoctorPreferenceResponse {
+  hospital_id: number;
+  notify_appointments: boolean;
+  notify_investigations: boolean;
+  notify_leave_decisions: boolean;
+  notify_credentials: boolean;
+  compact_schedule_view: boolean;
+  preferred_language: string;
+  date_format: string;
+  time_format: "12h" | "24h";
+  theme_preference: "light" | "dark" | "system";
+  updated_at: string | null;
+}
+
+export interface DoctorPreferenceUpdateRequest {
+  notify_appointments: boolean;
+  notify_investigations: boolean;
+  notify_leave_decisions: boolean;
+  notify_credentials: boolean;
+  compact_schedule_view: boolean;
+  preferred_language: string;
+  date_format: string;
+  time_format: "12h" | "24h";
+  theme_preference: "light" | "dark" | "system";
 }
 
 export interface ConsultationVolumePoint {
@@ -2884,12 +2968,68 @@ export interface DoctorCredentialDocumentItem {
   verification_status: CredentialVerificationStatus;
   uploaded_at: string;
   reviewed_at: string | null;
+  reviewed_by_user_id?: number | null;
   reviewer_notes: string | null;
 }
 
 export interface DoctorCredentialDocumentListResponse {
   items: DoctorCredentialDocumentItem[];
   total: number;
+}
+
+export interface AdminCredentialDocumentItem extends DoctorCredentialDocumentItem {
+  doctor_name: string;
+  professional_registration_no: string;
+}
+
+export interface AdminCredentialDocumentListResponse {
+  items: AdminCredentialDocumentItem[];
+  total: number;
+  pending_count: number;
+}
+
+export interface AdminCredentialReviewRequest {
+  decision: "Verified" | "Rejected";
+  reviewer_notes?: string | null;
+}
+
+export interface DoctorTelehealthSessionItem {
+  appointment_id: number;
+  telehealth_session_id: number | null;
+  consultation_id: number | null;
+  patient_id: number;
+  patient_name: string;
+  medical_record_number: string | null;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  start_at: string;
+  end_at: string;
+  appointment_status: string;
+  session_status: TelehealthSessionStatus | null;
+  provider_session_ref: string | null;
+  scheduled_start_at: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  recording_enabled: boolean;
+}
+
+export interface DoctorTelehealthSessionListResponse {
+  hospital_id: number;
+  acs_configured: boolean;
+  acs_status_message: string;
+  total: number;
+  items: DoctorTelehealthSessionItem[];
+}
+
+export interface DoctorTelehealthJoinTokenResponse {
+  telehealth_session_id: number;
+  appointment_id: number;
+  provider_session_ref: string;
+  acs_user_id: string;
+  token: string;
+  expires_on: string;
+  recording_enabled: boolean;
 }
 
 export interface HospitalAnnouncementItem {

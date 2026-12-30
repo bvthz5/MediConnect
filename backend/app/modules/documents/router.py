@@ -1,5 +1,6 @@
 """Medical document & investigation routes (/api/v1/documents/*)."""
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
@@ -8,13 +9,23 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_correlation_id
-from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError
+from app.core.exceptions import (
+    AuthorizationError,
+    ConflictError,
+    DomainValidationError,
+    NotFoundError,
+)
 from app.database.session import get_db_session
 from app.modules.audit.models import AuditEvent
+from app.modules.doctor.models import Doctor
 from app.modules.documents.dependencies import get_documents_service
 from app.modules.documents.models import DoctorCredentialDocument
 from app.modules.documents.schemas import (
+    AdminCredentialDocumentItem,
+    AdminCredentialDocumentListResponse,
+    AdminCredentialReviewRequest,
     CredentialDocumentCategory,
+    CredentialVerificationStatus,
     DoctorCredentialDocumentItem,
     DoctorCredentialDocumentListResponse,
     InvestigationCategory,
@@ -30,7 +41,10 @@ from app.modules.documents.schemas import (
 from app.modules.documents.service import DocumentsService
 from app.modules.documents.storage import DocumentStorageService, validate_medical_upload
 from app.modules.hospital.context import HospitalContext
-from app.modules.hospital.dependencies import require_doctor_hospital_context
+from app.modules.hospital.dependencies import (
+    require_doctor_hospital_context,
+    require_hospital_admin_context,
+)
 from app.modules.patient.dependencies import get_source_ip
 from app.shared.constants.roles import RoleName
 
@@ -196,6 +210,9 @@ def _to_credential_item(row: DoctorCredentialDocument) -> DoctorCredentialDocume
         verification_status=row.verification_status,  # type: ignore[arg-type]
         uploaded_at=row.uploaded_at,
         reviewed_at=row.reviewed_at,
+        reviewed_by_user_id=(
+            int(row.reviewed_by_user_id) if row.reviewed_by_user_id is not None else None
+        ),
         reviewer_notes=row.reviewer_notes,
     )
 
@@ -350,3 +367,130 @@ def delete_my_credential_document(
     )
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/admin/credentials", response_model=AdminCredentialDocumentListResponse)
+def list_hospital_doctor_credentials(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+    verification_status: Annotated[CredentialVerificationStatus | None, Query()] = None,
+    doctor_id: Annotated[int | None, Query(ge=1)] = None,
+) -> AdminCredentialDocumentListResponse:
+    """List doctor credential documents in the active hospital for HospitalAdmin review."""
+    stmt = (
+        select(DoctorCredentialDocument, Doctor)
+        .join(Doctor, Doctor.doctor_id == DoctorCredentialDocument.doctor_id)
+        .where(DoctorCredentialDocument.hospital_id == context.hospital_id)
+        .order_by(DoctorCredentialDocument.uploaded_at.desc())
+    )
+    if verification_status is not None:
+        stmt = stmt.where(DoctorCredentialDocument.verification_status == verification_status)
+    if doctor_id is not None:
+        stmt = stmt.where(DoctorCredentialDocument.doctor_id == doctor_id)
+
+    rows = db.execute(stmt).all()
+    items = [
+        AdminCredentialDocumentItem(
+            **_to_credential_item(doc).model_dump(),
+            doctor_name=f"Dr. {doctor.first_name} {doctor.last_name}".strip(),
+            professional_registration_no=doctor.professional_registration_no,
+        )
+        for doc, doctor in rows
+    ]
+    pending_count = sum(1 for item in items if item.verification_status == "Pending")
+    return AdminCredentialDocumentListResponse(
+        items=items,
+        total=len(items),
+        pending_count=pending_count,
+    )
+
+
+@router.get("/admin/credentials/{credential_document_id}/download")
+def download_hospital_doctor_credential(
+    credential_document_id: int,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+) -> Response:
+    """Download a doctor credential document scoped to the HospitalAdmin's active hospital."""
+    doc = db.execute(
+        select(DoctorCredentialDocument).where(
+            DoctorCredentialDocument.credential_document_id == credential_document_id,
+            DoctorCredentialDocument.hospital_id == context.hospital_id,
+        )
+    ).scalar_one_or_none()
+    if doc is None:
+        raise NotFoundError("Credential document was not found in the active hospital.")
+    data = DocumentStorageService().load_document(blob_object_key=doc.blob_object_key)
+    return Response(
+        content=data,
+        media_type=doc.content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{doc.original_file_name}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.patch(
+    "/admin/credentials/{credential_document_id}/review",
+    response_model=AdminCredentialDocumentItem,
+)
+def review_hospital_doctor_credential(
+    credential_document_id: int,
+    payload: AdminCredentialReviewRequest,
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+) -> AdminCredentialDocumentItem:
+    """Approve (Verified) or reject (Rejected) a pending doctor credential document."""
+    row = db.execute(
+        select(DoctorCredentialDocument, Doctor)
+        .join(Doctor, Doctor.doctor_id == DoctorCredentialDocument.doctor_id)
+        .where(
+            DoctorCredentialDocument.credential_document_id == credential_document_id,
+            DoctorCredentialDocument.hospital_id == context.hospital_id,
+        )
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError("Credential document was not found in the active hospital.")
+
+    doc, doctor = row
+    if int(doctor.user_id) == int(context.user_id):
+        raise AuthorizationError("Doctors cannot review or approve their own credentials.")
+    if doc.verification_status == "Verified":
+        raise ConflictError(
+            "This credential document is already Verified and cannot be silently altered."
+        )
+    notes = (payload.reviewer_notes or "").strip() or None
+    if payload.decision == "Rejected" and not notes:
+        raise DomainValidationError(
+            "Provide reviewer comments explaining why the credential document was rejected."
+        )
+
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    doc.verification_status = payload.decision
+    doc.reviewed_at = now_utc
+    doc.reviewed_by_user_id = context.user_id
+    doc.reviewer_notes = notes
+
+    db.add(
+        AuditEvent(
+            actor_user_id=context.user_id,
+            event_type=f"DoctorCredentialDocument{payload.decision}",
+            entity_name="DoctorCredentialDocument",
+            entity_id=str(doc.credential_document_id),
+            event_summary=(
+                f"HospitalAdmin marked credential #{doc.credential_document_id} "
+                f"('{doc.title}') as {payload.decision}."
+                + (f" Notes: {notes[:200]}" if notes else "")
+            )[:500],
+            hospital_id=context.hospital_id,
+        )
+    )
+    db.commit()
+    db.refresh(doc)
+    return AdminCredentialDocumentItem(
+        **_to_credential_item(doc).model_dump(),
+        doctor_name=f"Dr. {doctor.first_name} {doctor.last_name}".strip(),
+        professional_registration_no=doctor.professional_registration_no,
+    )

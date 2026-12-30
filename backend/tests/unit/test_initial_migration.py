@@ -27,6 +27,15 @@ _POST_INITIAL_TABLES = frozenset(
         "MFARecoveryCode",
         "DoctorInvitationAuthMethod",
         "DoctorAvailabilityRequest",
+        "InvestigationRequest",
+        "DoctorCredentialDocument",
+        "HospitalAnnouncement",
+        "ConversationThread",
+        "ThreadMessage",
+        "PatientAllergyAssessment",
+        "PatientAllergy",
+        "DoctorNotificationReceipt",
+        "DoctorPreference",
     }
 )
 _POST_INITIAL_INDEXES = frozenset(
@@ -51,6 +60,14 @@ _POST_INITIAL_INDEXES = frozenset(
         "IX_MFARecoveryCode_UserID",
         "IX_DoctorAvailabilityRequest_Hospital_Status_StartAt",
         "IX_DoctorAvailabilityRequest_Doctor_StartAt",
+        "IX_InvestigationRequest_Hospital_Doctor",
+        "IX_InvestigationRequest_Patient",
+        "IX_DoctorCredentialDocument_Doctor_Hospital",
+        "IX_HospitalAnnouncement_Hospital_Active",
+        "IX_ConversationThread_Doctor_Hospital",
+        "IX_ThreadMessage_Thread_SentAt",
+        "IX_PatientAllergy_Patient_Hospital",
+        "IX_DoctorNotificationReceipt_Doctor_Hospital",
     }
 )
 _INITIAL_TABLES = frozenset(EXPECTED_TABLE_COLUMNS.keys()) - _POST_INITIAL_TABLES

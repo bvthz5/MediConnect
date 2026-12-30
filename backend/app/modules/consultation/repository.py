@@ -45,7 +45,7 @@ def _to_naive_utc(dt: datetime) -> datetime:
 
 @dataclass(frozen=True, slots=True)
 class ConsultationNoteRecord:
-    """Projection of an immutable ConsultationNote row."""
+    """Projection of a versioned ConsultationNote row."""
 
     note_id: int
     consultation_id: int
@@ -54,6 +54,10 @@ class ConsultationNoteRecord:
     author_doctor_name: str
     note_text: str
     created_at: datetime
+    note_status: str = "Finalized"
+    amended_from_note_id: int | None = None
+    amendment_reason: str | None = None
+    updated_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +181,47 @@ class ConsultationRepositoryProtocol(Protocol):
         expected_doctor_id: int,
         consultation_id: int,
         note_text: str,
+        note_status: str,
+        source_ip: str,
+        correlation_id: str | None,
+    ) -> ConsultationNoteRecord | None: ...
+
+    def update_draft_note(
+        self,
+        *,
+        user_id: int,
+        hospital_id: int,
+        expected_doctor_id: int,
+        consultation_id: int,
+        note_id: int,
+        note_text: str,
+        expected_updated_at: datetime | None,
+        source_ip: str,
+        correlation_id: str | None,
+    ) -> ConsultationNoteRecord | None: ...
+
+    def finalize_draft_note(
+        self,
+        *,
+        user_id: int,
+        hospital_id: int,
+        expected_doctor_id: int,
+        consultation_id: int,
+        note_id: int,
+        source_ip: str,
+        correlation_id: str | None,
+    ) -> ConsultationNoteRecord | None: ...
+
+    def amend_consultation_note(
+        self,
+        *,
+        user_id: int,
+        hospital_id: int,
+        expected_doctor_id: int,
+        consultation_id: int,
+        original_note_id: int,
+        note_text: str,
+        amendment_reason: str,
         source_ip: str,
         correlation_id: str | None,
     ) -> ConsultationNoteRecord | None: ...
@@ -350,6 +395,14 @@ class SqlConsultationRepository:
                 author_doctor_name=f"{author.first_name} {author.last_name}".strip(),
                 note_text=note.note_text,
                 created_at=note.created_at,
+                note_status=note.note_status or "Finalized",
+                amended_from_note_id=(
+                    int(note.amended_from_note_id)
+                    if note.amended_from_note_id is not None
+                    else None
+                ),
+                amendment_reason=note.amendment_reason,
+                updated_at=note.updated_at,
             )
             for note, author in note_rows
         ]
@@ -758,10 +811,11 @@ class SqlConsultationRepository:
         expected_doctor_id: int,
         consultation_id: int,
         note_text: str,
+        note_status: str = "Finalized",
         source_ip: str,
         correlation_id: str | None,
     ) -> ConsultationNoteRecord | None:
-        """Append a new immutable versioned clinical note to an Open consultation."""
+        """Append a new versioned clinical note (Draft or Finalized) to an Open consultation."""
         if not self._has_scoped_doctor(
             user_id=user_id,
             hospital_id=hospital_id,
@@ -804,6 +858,8 @@ class SqlConsultationRepository:
             author_doctor_id=expected_doctor_id,
             note_text=note_text,
             version_no=next_version,
+            note_status=note_status,
+            updated_at=now_utc,
             created_at=now_utc,
             hospital_id=hospital_id,
         )
@@ -819,12 +875,16 @@ class SqlConsultationRepository:
         self._session.add(
             AuditEvent(
                 actor_user_id=user_id,
-                event_type="ConsultationNoteVersionAdded",
+                event_type=(
+                    "ConsultationNoteDraftSaved"
+                    if note_status == "Draft"
+                    else "ConsultationNoteVersionAdded"
+                ),
                 entity_name="ConsultationNote",
                 entity_id=str(note.note_id),
                 event_summary=(
-                    f"Doctor authored consultation #{consultation_id} clinical note "
-                    f"version v{next_version}."
+                    f"Doctor saved consultation #{consultation_id} clinical note "
+                    f"version v{next_version} ({note_status})."
                 ),
                 correlation_id=_parse_correlation_uuid(correlation_id),
                 hospital_id=hospital_id,
@@ -859,6 +919,313 @@ class SqlConsultationRepository:
             author_doctor_name=f"{doctor.first_name} {doctor.last_name}".strip(),
             note_text=note.note_text,
             created_at=note.created_at,
+            note_status=note.note_status,
+            amended_from_note_id=None,
+            amendment_reason=None,
+            updated_at=note.updated_at,
+        )
+
+    def update_draft_note(
+        self,
+        *,
+        user_id: int,
+        hospital_id: int,
+        expected_doctor_id: int,
+        consultation_id: int,
+        note_id: int,
+        note_text: str,
+        expected_updated_at: datetime | None,
+        source_ip: str,
+        correlation_id: str | None,
+    ) -> ConsultationNoteRecord | None:
+        """Update an editable Draft note with optimistic concurrency protection."""
+        if not self._has_scoped_doctor(
+            user_id=user_id,
+            hospital_id=hospital_id,
+            expected_doctor_id=expected_doctor_id,
+        ):
+            return None
+
+        row = self._session.execute(
+            select(ConsultationNote, Consultation, Doctor)
+            .join(Consultation, Consultation.consultation_id == ConsultationNote.consultation_id)
+            .join(Doctor, Doctor.doctor_id == ConsultationNote.author_doctor_id)
+            .where(
+                Consultation.hospital_id == hospital_id,
+                Consultation.doctor_id == expected_doctor_id,
+                Consultation.consultation_id == consultation_id,
+                ConsultationNote.note_id == note_id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if row is None:
+            return None
+
+        note, consult, doctor = row
+        if consult.consultation_status != "Open":
+            raise ConflictError(
+                "Completed consultations cannot have drafts modified; "
+                "submit a controlled amendment."
+            )
+        if note.note_status != "Draft":
+            raise ConflictError(
+                "Finalized clinical notes are immutable and cannot be overwritten; "
+                "submit a controlled amendment."
+            )
+
+        if expected_updated_at is not None:
+            expected_naive = _to_naive_utc(expected_updated_at)
+            current_ref = _to_naive_utc(note.updated_at or note.created_at)
+            if abs((current_ref - expected_naive).total_seconds()) > 1.0:
+                raise ConflictError(
+                    "This draft note was updated in another session. Reload before saving."
+                )
+
+        now_utc = _to_naive_utc(datetime.now(UTC))
+        note.note_text = note_text
+        note.updated_at = now_utc
+
+        self._session.add(
+            AuditEvent(
+                actor_user_id=user_id,
+                event_type="ConsultationNoteDraftUpdated",
+                entity_name="ConsultationNote",
+                entity_id=str(note.note_id),
+                event_summary=(
+                    f"Doctor updated draft clinical note v{note.version_no} "
+                    f"for consultation #{consultation_id}."
+                ),
+                correlation_id=_parse_correlation_uuid(correlation_id),
+                hospital_id=hospital_id,
+            )
+        )
+        self._session.add(
+            PatientRecordAccessLog(
+                patient_id=consult.patient_id,
+                actor_user_id=user_id,
+                actor_role=RoleName.DOCTOR.value,
+                resource_type="ConsultationNote",
+                resource_id=f"{consultation_id}:v{note.version_no}",
+                access_action="Update",
+                source_ip_address=(source_ip or "unknown")[:45],
+                hospital_id=hospital_id,
+            )
+        )
+        self._session.commit()
+
+        return ConsultationNoteRecord(
+            note_id=int(note.note_id),
+            consultation_id=int(note.consultation_id),
+            version_no=int(note.version_no),
+            author_doctor_id=int(doctor.doctor_id),
+            author_doctor_name=f"{doctor.first_name} {doctor.last_name}".strip(),
+            note_text=note.note_text,
+            created_at=note.created_at,
+            note_status=note.note_status,
+            amended_from_note_id=None,
+            amendment_reason=None,
+            updated_at=note.updated_at,
+        )
+
+    def finalize_draft_note(
+        self,
+        *,
+        user_id: int,
+        hospital_id: int,
+        expected_doctor_id: int,
+        consultation_id: int,
+        note_id: int,
+        source_ip: str,
+        correlation_id: str | None,
+    ) -> ConsultationNoteRecord | None:
+        """Transition a Draft clinical note to immutable Finalized status."""
+        if not self._has_scoped_doctor(
+            user_id=user_id,
+            hospital_id=hospital_id,
+            expected_doctor_id=expected_doctor_id,
+        ):
+            return None
+
+        row = self._session.execute(
+            select(ConsultationNote, Consultation, Doctor)
+            .join(Consultation, Consultation.consultation_id == ConsultationNote.consultation_id)
+            .join(Doctor, Doctor.doctor_id == ConsultationNote.author_doctor_id)
+            .where(
+                Consultation.hospital_id == hospital_id,
+                Consultation.doctor_id == expected_doctor_id,
+                Consultation.consultation_id == consultation_id,
+                ConsultationNote.note_id == note_id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if row is None:
+            return None
+
+        note, consult, doctor = row
+        if note.note_status != "Draft":
+            raise ConflictError("Only Draft clinical notes can be finalized.")
+
+        now_utc = _to_naive_utc(datetime.now(UTC))
+        note.note_status = "Finalized"
+        note.updated_at = now_utc
+
+        self._session.add(
+            AuditEvent(
+                actor_user_id=user_id,
+                event_type="ConsultationNoteFinalized",
+                entity_name="ConsultationNote",
+                entity_id=str(note.note_id),
+                event_summary=(
+                    f"Doctor finalized clinical note v{note.version_no} "
+                    f"for consultation #{consultation_id}."
+                ),
+                correlation_id=_parse_correlation_uuid(correlation_id),
+                hospital_id=hospital_id,
+            )
+        )
+        self._session.add(
+            PatientRecordAccessLog(
+                patient_id=consult.patient_id,
+                actor_user_id=user_id,
+                actor_role=RoleName.DOCTOR.value,
+                resource_type="ConsultationNote",
+                resource_id=f"{consultation_id}:v{note.version_no}",
+                access_action="Update",
+                source_ip_address=(source_ip or "unknown")[:45],
+                hospital_id=hospital_id,
+            )
+        )
+        self._session.commit()
+
+        return ConsultationNoteRecord(
+            note_id=int(note.note_id),
+            consultation_id=int(note.consultation_id),
+            version_no=int(note.version_no),
+            author_doctor_id=int(doctor.doctor_id),
+            author_doctor_name=f"{doctor.first_name} {doctor.last_name}".strip(),
+            note_text=note.note_text,
+            created_at=note.created_at,
+            note_status=note.note_status,
+            amended_from_note_id=None,
+            amendment_reason=None,
+            updated_at=note.updated_at,
+        )
+
+    def amend_consultation_note(
+        self,
+        *,
+        user_id: int,
+        hospital_id: int,
+        expected_doctor_id: int,
+        consultation_id: int,
+        original_note_id: int,
+        note_text: str,
+        amendment_reason: str,
+        source_ip: str,
+        correlation_id: str | None,
+    ) -> ConsultationNoteRecord | None:
+        """Append a controlled amendment linked to an immutable Finalized or Amended note."""
+        if not self._has_scoped_doctor(
+            user_id=user_id,
+            hospital_id=hospital_id,
+            expected_doctor_id=expected_doctor_id,
+        ):
+            return None
+
+        row = self._session.execute(
+            select(ConsultationNote, Consultation, Doctor)
+            .join(Consultation, Consultation.consultation_id == ConsultationNote.consultation_id)
+            .join(Doctor, Doctor.doctor_id == Consultation.doctor_id)
+            .where(
+                Consultation.hospital_id == hospital_id,
+                Consultation.doctor_id == expected_doctor_id,
+                Consultation.consultation_id == consultation_id,
+                ConsultationNote.note_id == original_note_id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if row is None:
+            return None
+
+        original_note, consult, doctor = row
+        if original_note.note_status == "Draft":
+            raise DomainValidationError(
+                "Draft notes should be edited directly before finalization rather than amended."
+            )
+
+        max_version = int(
+            self._session.execute(
+                select(func.coalesce(func.max(ConsultationNote.version_no), 0)).where(
+                    ConsultationNote.hospital_id == hospital_id,
+                    ConsultationNote.consultation_id == consultation_id,
+                )
+            ).scalar_one()
+        )
+        next_version = max_version + 1
+        now_utc = _to_naive_utc(datetime.now(UTC))
+
+        amended = ConsultationNote(
+            consultation_id=consult.consultation_id,
+            author_doctor_id=expected_doctor_id,
+            note_text=note_text,
+            version_no=next_version,
+            note_status="Amended",
+            amended_from_note_id=original_note.note_id,
+            amendment_reason=amendment_reason.strip(),
+            updated_at=now_utc,
+            created_at=now_utc,
+            hospital_id=hospital_id,
+        )
+        self._session.add(amended)
+        try:
+            self._session.flush()
+        except IntegrityError as exc:
+            self._session.rollback()
+            raise ConflictError(
+                "Concurrent clinical note amendment conflict. Reload and retry."
+            ) from exc
+
+        self._session.add(
+            AuditEvent(
+                actor_user_id=user_id,
+                event_type="ConsultationNoteAmended",
+                entity_name="ConsultationNote",
+                entity_id=str(amended.note_id),
+                event_summary=(
+                    f"Doctor amended consultation #{consultation_id} "
+                    f"note v{original_note.version_no} with v{next_version} "
+                    f"(reason: {amendment_reason.strip()[:200]})."
+                )[:500],
+                correlation_id=_parse_correlation_uuid(correlation_id),
+                hospital_id=hospital_id,
+            )
+        )
+        self._session.add(
+            PatientRecordAccessLog(
+                patient_id=consult.patient_id,
+                actor_user_id=user_id,
+                actor_role=RoleName.DOCTOR.value,
+                resource_type="ConsultationNote",
+                resource_id=f"{consultation_id}:v{next_version}",
+                access_action="Update",
+                source_ip_address=(source_ip or "unknown")[:45],
+                hospital_id=hospital_id,
+            )
+        )
+        self._session.commit()
+
+        return ConsultationNoteRecord(
+            note_id=int(amended.note_id),
+            consultation_id=int(amended.consultation_id),
+            version_no=next_version,
+            author_doctor_id=int(doctor.doctor_id),
+            author_doctor_name=f"{doctor.first_name} {doctor.last_name}".strip(),
+            note_text=amended.note_text,
+            created_at=amended.created_at,
+            note_status=amended.note_status,
+            amended_from_note_id=int(original_note.note_id),
+            amendment_reason=amended.amendment_reason,
+            updated_at=amended.updated_at,
         )
 
     def complete_consultation(
@@ -896,6 +1263,20 @@ class SqlConsultationRepository:
         consult, appt = row
         if consult.consultation_status == "Completed":
             raise DomainValidationError("This consultation is already Completed.")
+
+        draft_count = int(
+            self._session.execute(
+                select(func.count(ConsultationNote.note_id)).where(
+                    ConsultationNote.hospital_id == hospital_id,
+                    ConsultationNote.consultation_id == consultation_id,
+                    ConsultationNote.note_status == "Draft",
+                )
+            ).scalar_one()
+        )
+        if draft_count > 0:
+            raise DomainValidationError(
+                "Finalize all draft clinical notes before completing this consultation."
+            )
 
         now_utc = _to_naive_utc(datetime.now(UTC))
         started_naive = _to_naive_utc(consult.started_at)

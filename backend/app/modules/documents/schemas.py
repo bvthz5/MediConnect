@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 InvestigationCategory = Literal["Lab", "Imaging"]
 InvestigationPriority = Literal["Routine", "Urgent", "Stat"]
@@ -112,6 +112,7 @@ class DoctorCredentialDocumentItem(BaseModel):
     verification_status: CredentialVerificationStatus
     uploaded_at: datetime
     reviewed_at: datetime | None = None
+    reviewed_by_user_id: int | None = None
     reviewer_notes: str | None = None
 
 
@@ -120,3 +121,27 @@ class DoctorCredentialDocumentListResponse(BaseModel):
 
     items: list[DoctorCredentialDocumentItem] = Field(default_factory=list)
     total: int
+
+
+class AdminCredentialDocumentItem(DoctorCredentialDocumentItem):
+    """HospitalAdmin view of a doctor's submitted credential document."""
+
+    doctor_name: str
+    professional_registration_no: str
+
+
+class AdminCredentialDocumentListResponse(BaseModel):
+    """Hospital-scoped list of doctor credential documents for admin review."""
+
+    items: list[AdminCredentialDocumentItem] = Field(default_factory=list)
+    total: int
+    pending_count: int = 0
+
+
+class AdminCredentialReviewRequest(BaseModel):
+    """HospitalAdmin approval or rejection decision for a doctor credential document."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["Verified", "Rejected"]
+    reviewer_notes: str | None = Field(default=None, max_length=500)

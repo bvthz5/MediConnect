@@ -100,6 +100,11 @@ const HospitalDoctorsPage = lazy(() =>
     default: m.HospitalDoctorsPage,
   })),
 );
+const HospitalCredentialsPage = lazy(() =>
+  import("./features/hospital/HospitalCredentialsPage").then((m) => ({
+    default: m.HospitalCredentialsPage,
+  })),
+);
 const HospitalStaffAccessPage = lazy(() =>
   import("./features/hospital/HospitalStaffAccessPage").then((m) => ({
     default: m.HospitalStaffAccessPage,
@@ -335,6 +340,14 @@ export function App({ msal = msalInstance }: AppProps) {
                     element={
                       <AdminRouteGuard requiredWorkspace="hospital">
                         <HospitalStaffAccessPage />
+                      </AdminRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="/hospital/credentials"
+                    element={
+                      <AdminRouteGuard requiredWorkspace="hospital">
+                        <HospitalCredentialsPage />
                       </AdminRouteGuard>
                     }
                   />

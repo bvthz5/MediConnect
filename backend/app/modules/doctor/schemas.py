@@ -5,6 +5,8 @@ from datetime import date, datetime, time
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_PROFILE_SUMMARY_LENGTH = 1000
+MAX_QUALIFICATIONS_LENGTH = 500
+MAX_LANGUAGES_LENGTH = 300
 
 
 class DoctorDepartmentRef(BaseModel):
@@ -35,6 +37,10 @@ class DoctorProfileResponse(BaseModel):
     email: str | None = None
     professional_registration_no: str
     profile_summary: str | None = None
+    qualifications: str | None = None
+    experience_years: int | None = None
+    languages_spoken: str | None = None
+    has_profile_photo: bool = False
     account_status: str
     doctor_status: str
     hospital_doctor_status: str
@@ -54,6 +60,9 @@ class DoctorProfileUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     profile_summary: str | None = Field(default=None, max_length=MAX_PROFILE_SUMMARY_LENGTH)
+    qualifications: str | None = Field(default=None, max_length=MAX_QUALIFICATIONS_LENGTH)
+    experience_years: int | None = Field(default=None, ge=0, le=80)
+    languages_spoken: str | None = Field(default=None, max_length=MAX_LANGUAGES_LENGTH)
 
     @field_validator("profile_summary")
     @classmethod
@@ -69,11 +78,50 @@ class DoctorProfileUpdateRequest(BaseModel):
             )
         return cleaned
 
+    @field_validator("qualifications")
+    @classmethod
+    def normalize_qualifications(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("languages_spoken")
+    @classmethod
+    def normalize_languages_spoken(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
     @model_validator(mode="after")
-    def require_profile_summary_field(self) -> "DoctorProfileUpdateRequest":
-        if "profile_summary" not in self.model_fields_set:
-            raise ValueError("profile_summary must be provided.")
+    def require_at_least_one_field(self) -> "DoctorProfileUpdateRequest":
+        permitted = {
+            "profile_summary",
+            "qualifications",
+            "experience_years",
+            "languages_spoken",
+        }
+        if not (self.model_fields_set & permitted):
+            raise ValueError("Provide at least one permitted profile field to update.")
         return self
+
+
+class DoctorLoginActivityItem(BaseModel):
+    """Real audit-backed authentication/security activity item for the doctor."""
+
+    audit_event_id: int
+    event_type: str
+    event_summary: str
+    occurred_at: datetime
+    hospital_id: int | None = None
+
+
+class DoctorLoginActivityResponse(BaseModel):
+    """Recent authentication and security events for the authenticated doctor."""
+
+    items: list[DoctorLoginActivityItem] = Field(default_factory=list)
+    total: int
 
 
 class DoctorEntitledPatientSummary(BaseModel):

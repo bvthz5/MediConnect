@@ -64,6 +64,10 @@ class DoctorProfileRecord:
     email: str | None
     professional_registration_no: str
     profile_summary: str | None
+    qualifications: str | None
+    experience_years: int | None
+    languages_spoken: str | None
+    has_profile_photo: bool
     account_status: str
     doctor_status: str
     hospital_doctor_status: str
@@ -198,7 +202,7 @@ class DoctorRepositoryProtocol(Protocol):
         user_id: int,
         hospital_id: int,
         expected_doctor_id: int,
-        profile_summary: str | None,
+        updates: dict[str, object],
         correlation_id: str | None,
     ) -> DoctorProfileRecord | None: ...
 
@@ -339,6 +343,10 @@ class SqlDoctorRepository:
             email=user.email,
             professional_registration_no=doctor.professional_registration_no,
             profile_summary=doctor.profile_summary,
+            qualifications=doctor.qualifications,
+            experience_years=doctor.experience_years,
+            languages_spoken=doctor.languages_spoken,
+            has_profile_photo=bool(doctor.profile_photo_blob_key),
             account_status=user.account_status,
             doctor_status=doctor.doctor_status,
             hospital_doctor_status=hospital_doctor.doctor_status,
@@ -358,10 +366,10 @@ class SqlDoctorRepository:
         user_id: int,
         hospital_id: int,
         expected_doctor_id: int,
-        profile_summary: str | None,
+        updates: dict[str, object],
         correlation_id: str | None,
     ) -> DoctorProfileRecord | None:
-        """Update permitted clinical summary for the authenticated doctor and record audit log."""
+        """Update permitted profile fields for the authenticated doctor and record audit log."""
         row = self._get_scoped_doctor(
             user_id=user_id,
             hospital_id=hospital_id,
@@ -370,14 +378,29 @@ class SqlDoctorRepository:
         if row is None:
             return None
 
-        row.profile_summary = profile_summary
+        changed_fields: list[str] = []
+        if "profile_summary" in updates:
+            row.profile_summary = updates["profile_summary"]  # type: ignore[assignment]
+            changed_fields.append("profile_summary")
+        if "qualifications" in updates:
+            row.qualifications = updates["qualifications"]  # type: ignore[assignment]
+            changed_fields.append("qualifications")
+        if "experience_years" in updates:
+            row.experience_years = updates["experience_years"]  # type: ignore[assignment]
+            changed_fields.append("experience_years")
+        if "languages_spoken" in updates:
+            row.languages_spoken = updates["languages_spoken"]  # type: ignore[assignment]
+            changed_fields.append("languages_spoken")
+
         self._session.add(
             AuditEvent(
                 actor_user_id=user_id,
                 event_type="DoctorProfileUpdated",
                 entity_name="Doctor",
                 entity_id=str(row.doctor_id),
-                event_summary="Doctor updated clinical profile summary.",
+                event_summary=(
+                    f"Doctor updated profile fields ({', '.join(changed_fields) or 'profile'})."
+                ),
                 correlation_id=_parse_correlation_uuid(correlation_id),
                 hospital_id=hospital_id,
             )

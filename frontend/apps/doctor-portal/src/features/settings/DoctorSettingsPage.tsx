@@ -1,54 +1,27 @@
-import type { CredentialDocumentCategory } from "@mediconnect/shared-types";
+import type {
+  CredentialDocumentCategory,
+  DoctorPreferenceUpdateRequest,
+} from "@mediconnect/shared-types";
 import { StatePanel, StatusBadge, useTenantContext } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useDoctorAuth } from "../../auth/useDoctorAuth";
 import { doctorApiClient } from "../../lib/api";
 
 type SettingsTab = "general" | "security" | "credentials" | "support";
 
-interface DoctorPreferences {
-  notifyAppointments: boolean;
-  notifyInvestigations: boolean;
-  notifyLeaveDecisions: boolean;
-  compactScheduleView: boolean;
-}
-
-const DEFAULT_PREFERENCES: DoctorPreferences = {
-  notifyAppointments: true,
-  notifyInvestigations: true,
-  notifyLeaveDecisions: true,
-  compactScheduleView: false,
+const DEFAULT_PREFERENCES: DoctorPreferenceUpdateRequest = {
+  notify_appointments: true,
+  notify_investigations: true,
+  notify_leave_decisions: true,
+  notify_credentials: true,
+  compact_schedule_view: false,
+  preferred_language: "en",
+  date_format: "DD/MM/YYYY",
+  time_format: "12h",
+  theme_preference: "light",
 };
-
-function getPreferencesKey(hospitalId: number | null): string {
-  return `mediconnect.doctor.preferences.${hospitalId ?? "global"}`;
-}
-
-function loadPreferences(hospitalId: number | null): DoctorPreferences {
-  try {
-    const raw = window.localStorage?.getItem(getPreferencesKey(hospitalId));
-    if (!raw) return DEFAULT_PREFERENCES;
-    const parsed = JSON.parse(raw) as Partial<DoctorPreferences>;
-    return {
-      notifyAppointments: parsed.notifyAppointments ?? true,
-      notifyInvestigations: parsed.notifyInvestigations ?? true,
-      notifyLeaveDecisions: parsed.notifyLeaveDecisions ?? true,
-      compactScheduleView: parsed.compactScheduleView ?? false,
-    };
-  } catch {
-    return DEFAULT_PREFERENCES;
-  }
-}
-
-function savePreferences(hospitalId: number | null, prefs: DoctorPreferences): void {
-  try {
-    window.localStorage?.setItem(getPreferencesKey(hospitalId), JSON.stringify(prefs));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
 
 const FAQ_ITEMS = [
   {
@@ -75,15 +48,68 @@ export function DoctorSettingsPage() {
   const { signOut } = useDoctorAuth();
   const { selectedHospitalId } = useTenantContext();
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
-  const [prefs, setPrefs] = useState<DoctorPreferences>(() =>
-    loadPreferences(selectedHospitalId),
-  );
+  const [prefs, setPrefs] = useState<DoctorPreferenceUpdateRequest>(DEFAULT_PREFERENCES);
   const [prefsSaved, setPrefsSaved] = useState(false);
+  const [prefsError, setPrefsError] = useState<string | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [credCategory, setCredCategory] = useState<CredentialDocumentCategory>("Qualification");
   const [credTitle, setCredTitle] = useState("");
   const [credFile, setCredFile] = useState<File | null>(null);
   const [credError, setCredError] = useState<string | null>(null);
+
+  const preferencesQuery = useQuery({
+    queryKey: ["doctor-preferences", selectedHospitalId],
+    queryFn: () =>
+      typeof doctorApiClient.getDoctorPreferences === "function"
+        ? doctorApiClient.getDoctorPreferences()
+        : Promise.resolve({
+            hospital_id: selectedHospitalId ?? 0,
+            ...DEFAULT_PREFERENCES,
+            updated_at: null,
+          }),
+    enabled: selectedHospitalId !== null,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (preferencesQuery.data) {
+      setPrefs({
+        notify_appointments: preferencesQuery.data.notify_appointments,
+        notify_investigations: preferencesQuery.data.notify_investigations,
+        notify_leave_decisions: preferencesQuery.data.notify_leave_decisions,
+        notify_credentials: preferencesQuery.data.notify_credentials,
+        compact_schedule_view: preferencesQuery.data.compact_schedule_view,
+        preferred_language: preferencesQuery.data.preferred_language,
+        date_format: preferencesQuery.data.date_format,
+        time_format: preferencesQuery.data.time_format,
+        theme_preference: preferencesQuery.data.theme_preference,
+      });
+    }
+  }, [preferencesQuery.data]);
+
+  const loginActivityQuery = useQuery({
+    queryKey: ["doctor-login-activity", selectedHospitalId],
+    queryFn: () =>
+      typeof doctorApiClient.getDoctorLoginActivity === "function"
+        ? doctorApiClient.getDoctorLoginActivity(15)
+        : Promise.resolve({ items: [], total: 0 }),
+    enabled: selectedHospitalId !== null && activeTab === "security",
+    retry: false,
+  });
+
+  const savePrefsMutation = useMutation({
+    mutationFn: (next: DoctorPreferenceUpdateRequest) =>
+      doctorApiClient.updateDoctorPreferences(next),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["doctor-preferences", selectedHospitalId], updated);
+      setPrefsError(null);
+      setPrefsSaved(true);
+      window.setTimeout(() => setPrefsSaved(false), 2000);
+    },
+    onError: (err) => {
+      setPrefsError(err instanceof Error ? err.message : "Unable to save preferences.");
+    },
+  });
 
   const principalQuery = useQuery({
     queryKey: ["doctor-settings-principal"],
@@ -179,14 +205,18 @@ export function DoctorSettingsPage() {
     },
   });
 
-  const updatePref = (key: keyof DoctorPreferences, value: boolean) => {
-    setPrefs((prev) => {
-      const next = { ...prev, [key]: value };
-      savePreferences(selectedHospitalId, next);
-      return next;
-    });
-    setPrefsSaved(true);
-    window.setTimeout(() => setPrefsSaved(false), 2000);
+  const updatePref = <K extends keyof DoctorPreferenceUpdateRequest>(
+    key: K,
+    value: DoctorPreferenceUpdateRequest[K],
+  ) => {
+    const next: DoctorPreferenceUpdateRequest = { ...prefs, [key]: value };
+    setPrefs(next);
+    if (typeof doctorApiClient.updateDoctorPreferences === "function") {
+      savePrefsMutation.mutate(next);
+    } else {
+      setPrefsSaved(true);
+      window.setTimeout(() => setPrefsSaved(false), 2000);
+    }
   };
 
   return (
@@ -238,6 +268,11 @@ export function DoctorSettingsPage() {
               </h2>
               {prefsSaved && <StatusBadge tone="success">Saved</StatusBadge>}
             </div>
+            {prefsError && (
+              <p role="alert" className="text-xs font-medium text-rose-700">
+                {prefsError}
+              </p>
+            )}
             <div className="space-y-3 text-xs">
               <label className="flex items-center justify-between gap-3 rounded-lg border border-[#E5EAF0] bg-[#F8FAFC] p-3">
                 <span className="font-medium text-[#14243A]">
@@ -245,8 +280,8 @@ export function DoctorSettingsPage() {
                 </span>
                 <input
                   type="checkbox"
-                  checked={prefs.notifyAppointments}
-                  onChange={(e) => updatePref("notifyAppointments", e.target.checked)}
+                  checked={prefs.notify_appointments}
+                  onChange={(e) => updatePref("notify_appointments", e.target.checked)}
                   className="h-4 w-4 accent-[#0B6F70]"
                 />
               </label>
@@ -256,8 +291,8 @@ export function DoctorSettingsPage() {
                 </span>
                 <input
                   type="checkbox"
-                  checked={prefs.notifyInvestigations}
-                  onChange={(e) => updatePref("notifyInvestigations", e.target.checked)}
+                  checked={prefs.notify_investigations}
+                  onChange={(e) => updatePref("notify_investigations", e.target.checked)}
                   className="h-4 w-4 accent-[#0B6F70]"
                 />
               </label>
@@ -267,8 +302,19 @@ export function DoctorSettingsPage() {
                 </span>
                 <input
                   type="checkbox"
-                  checked={prefs.notifyLeaveDecisions}
-                  onChange={(e) => updatePref("notifyLeaveDecisions", e.target.checked)}
+                  checked={prefs.notify_leave_decisions}
+                  onChange={(e) => updatePref("notify_leave_decisions", e.target.checked)}
+                  className="h-4 w-4 accent-[#0B6F70]"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-3 rounded-lg border border-[#E5EAF0] bg-[#F8FAFC] p-3">
+                <span className="font-medium text-[#14243A]">
+                  Credential verification decision alerts
+                </span>
+                <input
+                  type="checkbox"
+                  checked={prefs.notify_credentials}
+                  onChange={(e) => updatePref("notify_credentials", e.target.checked)}
                   className="h-4 w-4 accent-[#0B6F70]"
                 />
               </label>
@@ -276,11 +322,67 @@ export function DoctorSettingsPage() {
                 <span className="font-medium text-[#14243A]">Compact daily schedule layout</span>
                 <input
                   type="checkbox"
-                  checked={prefs.compactScheduleView}
-                  onChange={(e) => updatePref("compactScheduleView", e.target.checked)}
+                  checked={prefs.compact_schedule_view}
+                  onChange={(e) => updatePref("compact_schedule_view", e.target.checked)}
                   className="h-4 w-4 accent-[#0B6F70]"
                 />
               </label>
+              <div className="grid gap-3 pt-2 sm:grid-cols-2">
+                <label className="block">
+                  <span className="font-medium text-[#14243A]">Language</span>
+                  <select
+                    value={prefs.preferred_language}
+                    onChange={(e) => updatePref("preferred_language", e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
+                  >
+                    <option value="en">English (US)</option>
+                    <option value="en-GB">English (UK)</option>
+                    <option value="en-IN">English (India)</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-medium text-[#14243A]">Date Format</span>
+                  <select
+                    value={prefs.date_format}
+                    onChange={(e) => updatePref("date_format", e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
+                  >
+                    <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                    <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+                    <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-medium text-[#14243A]">Time Format</span>
+                  <select
+                    value={prefs.time_format}
+                    onChange={(e) =>
+                      updatePref("time_format", e.target.value as "12h" | "24h")
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
+                  >
+                    <option value="12h">12-hour (AM/PM)</option>
+                    <option value="24h">24-hour (Clinical)</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-medium text-[#14243A]">Theme Preference</span>
+                  <select
+                    value={prefs.theme_preference}
+                    onChange={(e) =>
+                      updatePref(
+                        "theme_preference",
+                        e.target.value as "light" | "dark" | "system",
+                      )
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5"
+                  >
+                    <option value="light">Light (Default Clinical)</option>
+                    <option value="system">System Preference</option>
+                    <option value="dark">Dark (Stored Preference)</option>
+                  </select>
+                </label>
+              </div>
             </div>
           </section>
 
@@ -352,13 +454,25 @@ export function DoctorSettingsPage() {
               is managed by your identity provider.
             </p>
             <div className="flex flex-wrap gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => navigate("/auth/change-password")}
-                className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#14243A] hover:bg-slate-50"
-              >
-                Password Management
-              </button>
+              {principalQuery.data?.auth_method === "local_password" ? (
+                <button
+                  type="button"
+                  onClick={() => navigate("/auth/change-password")}
+                  className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#14243A] hover:bg-slate-50"
+                >
+                  Password Management
+                </button>
+              ) : (
+                <span className="inline-flex items-center rounded-lg border border-[#E5EAF0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#526575]">
+                  Password is managed by your organization&apos;s identity provider (
+                  {principalQuery.data?.auth_method === "entra"
+                    ? "Microsoft Entra ID"
+                    : principalQuery.data?.auth_method === "google_oauth"
+                      ? "Google"
+                      : "External SSO"}
+                  ).
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => void signOut()}
@@ -366,6 +480,36 @@ export function DoctorSettingsPage() {
               >
                 Sign Out Current Session
               </button>
+            </div>
+
+            <div className="border-t border-[#E5EAF0] pt-4 space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#66758A]">
+                Recent Login &amp; Security Activity
+              </h3>
+              {loginActivityQuery.isPending ? (
+                <p className="text-xs text-[#66758A]">Loading audit activity...</p>
+              ) : (loginActivityQuery.data?.items.length ?? 0) === 0 ? (
+                <p className="text-xs text-[#66758A]">
+                  No recent authentication audit events recorded for this account.
+                </p>
+              ) : (
+                <ul className="space-y-1.5 max-h-48 overflow-y-auto text-xs">
+                  {loginActivityQuery.data!.items.map((ev) => (
+                    <li
+                      key={ev.audit_event_id}
+                      className="rounded-lg border border-[#E5EAF0] bg-[#F8FAFC] px-3 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#14243A]">{ev.event_type}</span>
+                        <span className="text-[10px] text-[#66758A]">
+                          {new Date(ev.occurred_at).toLocaleString()}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[#475569]">{ev.event_summary}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </section>
 
@@ -573,6 +717,22 @@ export function DoctorSettingsPage() {
                               {doc.title} ({doc.document_category})
                             </p>
                             <p className="text-[11px] text-[#66758A]">{doc.original_file_name}</p>
+                            {doc.reviewer_notes && (
+                              <p
+                                className={`mt-1 text-[11px] ${
+                                  doc.verification_status === "Rejected"
+                                    ? "font-medium text-rose-700"
+                                    : "text-[#475569]"
+                                }`}
+                              >
+                                Reviewer note: {doc.reviewer_notes}
+                              </p>
+                            )}
+                            {doc.reviewed_at && (
+                              <p className="text-[10px] text-[#66758A]">
+                                Reviewed {new Date(doc.reviewed_at).toLocaleString()}
+                              </p>
+                            )}
                           </div>
                           <div className="flex items-center gap-2">
                             <StatusBadge

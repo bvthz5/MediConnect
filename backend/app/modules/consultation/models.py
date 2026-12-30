@@ -118,12 +118,16 @@ class Consultation(Base):
 
 
 class ConsultationNote(Base):
-    """Append-only versioned clinical notes (earlier versions are never overwritten)."""
+    """Append-only versioned clinical notes with draft lifecycle and controlled amendments."""
 
     __tablename__ = "ConsultationNote"
     __table_args__ = (
         UniqueConstraint("ConsultationID", "VersionNo"),
         CheckConstraint("VersionNo > 0", name="VersionNo"),
+        CheckConstraint(
+            "NoteStatus IN (N'Draft', N'Finalized', N'Amended')",
+            name="CK_ConsultationNote_NoteStatus",
+        ),
     )
 
     note_id: Mapped[int] = mapped_column(
@@ -143,6 +147,24 @@ class ConsultationNote(Base):
     )
     note_text: Mapped[str] = mapped_column("NoteText", NVARCHAR(None), nullable=False)
     version_no: Mapped[int] = mapped_column("VersionNo", Integer, nullable=False)
+    note_status: Mapped[str] = mapped_column(
+        "NoteStatus",
+        NVARCHAR(20),
+        nullable=False,
+        server_default=text("N'Finalized'"),
+    )
+    amended_from_note_id: Mapped[int | None] = mapped_column(
+        "AmendedFromNoteID",
+        BigInteger,
+        ForeignKey("ConsultationNote.NoteID", ondelete="NO ACTION", onupdate="NO ACTION"),
+        nullable=True,
+    )
+    amendment_reason: Mapped[str | None] = mapped_column(
+        "AmendmentReason", NVARCHAR(500), nullable=True
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        "UpdatedAt", DATETIME2(precision=3), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         "CreatedAt",
         DATETIME2(precision=3),

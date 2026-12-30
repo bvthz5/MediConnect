@@ -137,6 +137,11 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "LastName",
         "ProfessionalRegistrationNo",
         "ProfileSummary",
+        "Qualifications",
+        "ExperienceYears",
+        "LanguagesSpoken",
+        "ProfilePhotoBlobKey",
+        "ProfilePhotoContentType",
         "IsOnlineEnabled",
         "DoctorStatus",
         "ActivatedAt",
@@ -152,6 +157,23 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "DateOfBirth",
         "Phone",
         "NationalID",
+        "Gender",
+        "PreferredLanguage",
+        "AddressLine1",
+        "AddressLine2",
+        "City",
+        "District",
+        "State",
+        "PostalCode",
+        "Country",
+        "EmergencyContactName",
+        "EmergencyContactRelationship",
+        "EmergencyContactPhone",
+        "BloodGroup",
+        "KnownAllergiesNote",
+        "ChronicConditionsNote",
+        "CurrentMedicationsNote",
+        "OnboardingCompletedAt",
         "IsActive",
         "CreatedAt",
         "UpdatedAt",
@@ -231,6 +253,10 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "AuthorDoctorID",
         "NoteText",
         "VersionNo",
+        "NoteStatus",
+        "AmendedFromNoteID",
+        "AmendmentReason",
+        "UpdatedAt",
         "CreatedAt",
         "HospitalID",
     ],
@@ -289,6 +315,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "Channel",
         "ScheduledAt",
         "NotificationStatus",
+        "ReadAt",
         "CreatedAt",
         "HospitalID",
     ],
@@ -468,6 +495,7 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "VerificationStatus",
         "UploadedAt",
         "ReviewedAt",
+        "ReviewedByUserID",
         "ReviewerNotes",
     ],
     "HospitalAnnouncement": [
@@ -528,9 +556,32 @@ EXPECTED_TABLE_COLUMNS: dict[str, list[str]] = {
         "UpdatedAt",
         "IsActive",
     ],
+    "DoctorNotificationReceipt": [
+        "ReceiptID",
+        "DoctorID",
+        "HospitalID",
+        "NotificationKey",
+        "ReadAt",
+    ],
+    "DoctorPreference": [
+        "PreferenceID",
+        "DoctorID",
+        "HospitalID",
+        "NotifyAppointments",
+        "NotifyInvestigations",
+        "NotifyLeaveDecisions",
+        "NotifyCredentials",
+        "CompactScheduleView",
+        "PreferredLanguage",
+        "DateFormat",
+        "TimeFormat",
+        "ThemePreference",
+        "UpdatedAt",
+    ],
 }
 
 EXPECTED_INDEXES = {
+    "IX_DoctorNotificationReceipt_Doctor_Hospital",
     "IX_HospitalMembership_UserID_IsActive",
     "UX_Specialization_Global_NormalizedName",
     "UX_Specialization_HospitalLocal_NormalizedName",
@@ -689,19 +740,25 @@ EXPECTED_FOREIGN_KEYS: set[tuple[str, str, str, str]] = {
     ("PatientAllergy", "PatientID", "Patient", "PatientID"),
     ("PatientAllergy", "HospitalID", "Hospital", "HospitalID"),
     ("PatientAllergy", "CreatedByDoctorID", "Doctor", "DoctorID"),
+    ("ConsultationNote", "AmendedFromNoteID", "ConsultationNote", "NoteID"),
+    ("DoctorCredentialDocument", "ReviewedByUserID", "UserAccount", "UserID"),
+    ("DoctorNotificationReceipt", "DoctorID", "Doctor", "DoctorID"),
+    ("DoctorNotificationReceipt", "HospitalID", "Hospital", "HospitalID"),
+    ("DoctorPreference", "DoctorID", "Doctor", "DoctorID"),
+    ("DoctorPreference", "HospitalID", "Hospital", "HospitalID"),
 }
 
 
 def test_registry_exports_all_33_models() -> None:
-    assert len(registry.__all__) == 50
+    assert len(registry.__all__) == 52
     assert set(Base.metadata.tables.keys()) == set(EXPECTED_TABLE_COLUMNS.keys())
 
 
 def test_exact_33_tables_and_246_columns() -> None:
     tables = Base.metadata.tables
-    assert len(tables) == 50
+    assert len(tables) == 52
     total_columns = sum(len(t.columns) for t in tables.values())
-    assert total_columns == 441
+    assert total_columns == 487
 
     for table_name, expected_cols in EXPECTED_TABLE_COLUMNS.items():
         actual_cols = [col.name for col in tables[table_name].columns]
@@ -722,7 +779,7 @@ def test_exact_70_foreign_keys_all_no_action() -> None:
                     fk.column.name,
                 )
             )
-    assert len(actual_fks) == 114
+    assert len(actual_fks) == 120
     assert actual_fks == EXPECTED_FOREIGN_KEYS
 
 
@@ -739,8 +796,8 @@ def test_exact_23_unique_constraints_and_30_check_constraints() -> None:
                 assert isinstance(constraint.name, str)
                 check_constraints.append(constraint.name)
 
-    assert len(unique_constraints) == 32
-    assert len(check_constraints) == 59
+    assert len(unique_constraints) == 34
+    assert len(check_constraints) == 62
 
 
 def test_exact_19_secondary_filtered_and_covering_indexes() -> None:

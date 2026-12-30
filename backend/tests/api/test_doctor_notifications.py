@@ -112,9 +112,54 @@ def _ensure_notification_source_tables(
                 Channel VARCHAR(20) NOT NULL,
                 ScheduledAt DATETIME NOT NULL,
                 NotificationStatus VARCHAR(20) NOT NULL DEFAULT 'Queued',
-                CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 ReadAt DATETIME NULL,
+                CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 HospitalID INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS DoctorCredentialDocument (
+                CredentialDocumentID INTEGER PRIMARY KEY AUTOINCREMENT,
+                DoctorID INTEGER NOT NULL,
+                HospitalID INTEGER NOT NULL,
+                DocumentCategory VARCHAR(40) NOT NULL,
+                Title VARCHAR(160) NOT NULL,
+                OriginalFileName VARCHAR(260) NOT NULL,
+                BlobObjectKey VARCHAR(512) NOT NULL,
+                ContentType VARCHAR(100) NOT NULL,
+                VerificationStatus VARCHAR(20) NOT NULL DEFAULT 'Pending',
+                UploadedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                ReviewedAt DATETIME NULL,
+                ReviewedByUserID INTEGER NULL,
+                ReviewerNotes VARCHAR(500) NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS DoctorNotificationReceipt (
+                ReceiptID INTEGER PRIMARY KEY AUTOINCREMENT,
+                DoctorID INTEGER NOT NULL,
+                HospitalID INTEGER NOT NULL,
+                NotificationKey VARCHAR(120) NOT NULL,
+                ReadAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (DoctorID, HospitalID, NotificationKey)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS DoctorPreference (
+                PreferenceID INTEGER PRIMARY KEY AUTOINCREMENT,
+                DoctorID INTEGER NOT NULL,
+                HospitalID INTEGER NOT NULL,
+                NotifyAppointments INTEGER NOT NULL DEFAULT 1,
+                NotifyInvestigations INTEGER NOT NULL DEFAULT 1,
+                NotifyLeaveDecisions INTEGER NOT NULL DEFAULT 1,
+                NotifyCredentials INTEGER NOT NULL DEFAULT 1,
+                CompactScheduleView INTEGER NOT NULL DEFAULT 0,
+                PreferredLanguage VARCHAR(20) NOT NULL DEFAULT 'en',
+                DateFormat VARCHAR(20) NOT NULL DEFAULT 'DD/MM/YYYY',
+                TimeFormat VARCHAR(10) NOT NULL DEFAULT '12h',
+                ThemePreference VARCHAR(20) NOT NULL DEFAULT 'light',
+                UpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (DoctorID, HospitalID)
             )
             """,
         ):
@@ -241,3 +286,86 @@ def test_notification_queries_compile_for_mssql_without_is_1_or_is_0() -> None:
     assert "= 1" in ann_sql
     assert "IS 0" not in msg_sql
     assert "= 0" in msg_sql
+
+
+def test_doctor_notification_read_receipts_and_preferences_persist_on_backend(
+    hospital_ops_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, sf, _graph = hospital_ops_world
+    now_utc = datetime.now(UTC)
+
+    with sf() as db:
+        slot = AppointmentSlot(
+            hospital_id=HOSPITAL_A,
+            doctor_id=101,
+            start_at=(now_utc + timedelta(hours=4)).replace(tzinfo=None),
+            end_at=(now_utc + timedelta(hours=4, minutes=30)).replace(tzinfo=None),
+            slot_status="Booked",
+        )
+        db.add(slot)
+        db.flush()
+        db.add(
+            Appointment(
+                hospital_id=HOSPITAL_A,
+                patient_id=201,
+                doctor_id=101,
+                slot_id=slot.slot_id,
+                appointment_mode="InPerson",
+                appointment_status="Booked",
+            )
+        )
+        db.commit()
+
+    doc_a = headers("doctor_a", HOSPITAL_A)
+    initial = world.client.get("/api/v1/notifications/me", headers=doc_a)
+    assert initial.status_code == 200
+    items = initial.json()["items"]
+    assert len(items) >= 1
+    assert initial.json()["unread_count"] == len(items)
+
+    first_id = items[0]["notification_id"]
+    mark_one = world.client.post(f"/api/v1/notifications/me/{first_id}/read", headers=doc_a)
+    assert mark_one.status_code == 200
+    assert mark_one.json()["marked_count"] == 1
+
+    after_one = world.client.get("/api/v1/notifications/me", headers=doc_a)
+    assert after_one.status_code == 200
+    assert after_one.json()["unread_count"] == len(items) - 1
+    first_after = next(i for i in after_one.json()["items"] if i["notification_id"] == first_id)
+    assert first_after["is_read"] is True
+    assert first_after["read_at"] is not None
+
+    mark_all = world.client.post("/api/v1/notifications/me/read-all", headers=doc_a, json={})
+    assert mark_all.status_code == 200
+    after_all = world.client.get("/api/v1/notifications/me", headers=doc_a)
+    assert after_all.json()["unread_count"] == 0
+
+    # Preferences persist on backend
+    default_pref = world.client.get("/api/v1/notifications/me/preferences", headers=doc_a)
+    assert default_pref.status_code == 200
+    assert default_pref.json()["time_format"] == "12h"
+
+    save_pref = world.client.put(
+        "/api/v1/notifications/me/preferences",
+        headers=doc_a,
+        json={
+            "notify_appointments": True,
+            "notify_investigations": False,
+            "notify_leave_decisions": True,
+            "notify_credentials": True,
+            "compact_schedule_view": True,
+            "preferred_language": "en-GB",
+            "date_format": "YYYY-MM-DD",
+            "time_format": "24h",
+            "theme_preference": "dark",
+        },
+    )
+    assert save_pref.status_code == 200
+    assert save_pref.json()["time_format"] == "24h"
+    assert save_pref.json()["compact_schedule_view"] is True
+    assert save_pref.json()["theme_preference"] == "dark"
+
+    refetched = world.client.get("/api/v1/notifications/me/preferences", headers=doc_a)
+    assert refetched.status_code == 200
+    assert refetched.json()["date_format"] == "YYYY-MM-DD"
+    assert refetched.json()["notify_investigations"] is False

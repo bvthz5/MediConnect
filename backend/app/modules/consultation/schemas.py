@@ -1,6 +1,7 @@
 """Pydantic v2 request and response schemas for Doctor Consultations & Clinical Notes."""
 
 from datetime import date, datetime, time
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -130,7 +131,9 @@ class DoctorConsultationStartRequest(_ClinicalNoteSectionsMixin):
 
 
 class DoctorConsultationNoteCreateRequest(_ClinicalNoteSectionsMixin):
-    """Payload for appending a new immutable versioned clinical note."""
+    """Payload for appending a new versioned clinical note (Draft or Finalized)."""
+
+    note_status: Literal["Draft", "Finalized"] = "Finalized"
 
     @model_validator(mode="after")
     def require_clinical_content(self) -> "DoctorConsultationNoteCreateRequest":
@@ -151,6 +154,56 @@ class DoctorConsultationNoteCreateRequest(_ClinicalNoteSectionsMixin):
         return self
 
 
+class DoctorConsultationNoteDraftUpdateRequest(_ClinicalNoteSectionsMixin):
+    """Payload for editing an existing Draft clinical note before finalization."""
+
+    expected_updated_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def require_clinical_content(self) -> "DoctorConsultationNoteDraftUpdateRequest":
+        combined = format_consultation_note_text(
+            symptoms=self.symptoms,
+            clinical_observations=self.clinical_observations,
+            assessment_notes=self.assessment_notes,
+            subjective=self.subjective,
+            objective=self.objective,
+            assessment=self.assessment,
+            plan=self.plan,
+            note_text=self.note_text,
+        )
+        if not combined:
+            raise ValueError(
+                "Enter symptoms, clinical observations, or clinical notes before saving draft."
+            )
+        return self
+
+
+class DoctorConsultationNoteAmendRequest(_ClinicalNoteSectionsMixin):
+    """Payload for creating a controlled post-finalization amendment linked to an original note."""
+
+    amendment_reason: str = Field(min_length=5, max_length=500)
+
+    @model_validator(mode="after")
+    def require_clinical_content(self) -> "DoctorConsultationNoteAmendRequest":
+        if len(self.amendment_reason.strip()) < 5:
+            raise ValueError("Provide a clinical amendment reason (at least 5 characters).")
+        combined = format_consultation_note_text(
+            symptoms=self.symptoms,
+            clinical_observations=self.clinical_observations,
+            assessment_notes=self.assessment_notes,
+            subjective=self.subjective,
+            objective=self.objective,
+            assessment=self.assessment,
+            plan=self.plan,
+            note_text=self.note_text,
+        )
+        if not combined:
+            raise ValueError(
+                "Enter updated clinical documentation before submitting an amendment."
+            )
+        return self
+
+
 class DoctorConsultationCompleteRequest(BaseModel):
     """Optional summary and digital attestation payload when finalizing a consultation."""
 
@@ -162,11 +215,14 @@ class DoctorConsultationCompleteRequest(BaseModel):
 
 
 class ConsultationNoteItem(BaseModel):
-    """Immutable versioned clinical note belonging to a consultation."""
+    """Versioned clinical note belonging to a consultation."""
 
     note_id: int
     consultation_id: int
     version_no: int
+    note_status: str = "Finalized"
+    amended_from_note_id: int | None = None
+    amendment_reason: str | None = None
     author_doctor_id: int
     author_doctor_name: str
     note_text: str
@@ -178,6 +234,7 @@ class ConsultationNoteItem(BaseModel):
     assessment: str | None = None
     plan: str | None = None
     created_at: datetime
+    updated_at: datetime | None = None
 
 
 class EligibleConsultationAppointmentItem(BaseModel):

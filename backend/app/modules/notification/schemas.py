@@ -3,9 +3,12 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 NotificationSeverity = Literal["info", "success", "warning", "danger"]
+NotificationCategory = Literal[
+    "Appointments", "Schedule", "Investigations", "Credentials", "Reminders"
+]
 
 
 class DoctorNotificationItem(BaseModel):
@@ -13,12 +16,14 @@ class DoctorNotificationItem(BaseModel):
 
     notification_id: str
     notification_type: str
-    category: Literal["Appointments", "Schedule", "Investigations", "Reminders"]
+    category: NotificationCategory
     title: str
     message: str
     timestamp: datetime
     target_route: str
     severity: NotificationSeverity = "info"
+    is_read: bool = False
+    read_at: datetime | None = None
 
 
 class DoctorNotificationsResponse(BaseModel):
@@ -26,7 +31,55 @@ class DoctorNotificationsResponse(BaseModel):
 
     hospital_id: int
     total: int
+    unread_count: int = 0
     items: list[DoctorNotificationItem] = Field(default_factory=list)
+
+
+class DoctorNotificationReadAllRequest(BaseModel):
+    """Optional list of notification IDs to mark read (empty marks all current)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    notification_ids: list[str] = Field(default_factory=list, max_length=200)
+
+
+class DoctorNotificationReadResponse(BaseModel):
+    """Result of marking one or more notifications as read."""
+
+    marked_count: int
+    read_at: datetime
+
+
+class DoctorPreferenceResponse(BaseModel):
+    """Persisted hospital-scoped doctor notification and portal display preferences."""
+
+    hospital_id: int
+    notify_appointments: bool = True
+    notify_investigations: bool = True
+    notify_leave_decisions: bool = True
+    notify_credentials: bool = True
+    compact_schedule_view: bool = False
+    preferred_language: str = "en"
+    date_format: str = "DD/MM/YYYY"
+    time_format: Literal["12h", "24h"] = "12h"
+    theme_preference: Literal["light", "dark", "system"] = "light"
+    updated_at: datetime | None = None
+
+
+class DoctorPreferenceUpdateRequest(BaseModel):
+    """Payload to update doctor notification and portal display preferences."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    notify_appointments: bool = True
+    notify_investigations: bool = True
+    notify_leave_decisions: bool = True
+    notify_credentials: bool = True
+    compact_schedule_view: bool = False
+    preferred_language: str = Field(default="en", min_length=2, max_length=20)
+    date_format: str = Field(default="DD/MM/YYYY", min_length=4, max_length=20)
+    time_format: Literal["12h", "24h"] = "12h"
+    theme_preference: Literal["light", "dark", "system"] = "light"
 
 
 AnnouncementAudience = Literal["All", "Doctors", "Admins"]

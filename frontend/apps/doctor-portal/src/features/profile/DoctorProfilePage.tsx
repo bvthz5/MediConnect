@@ -4,7 +4,7 @@ import type {
   DoctorSelfProfileUpdateRequest,
 } from "@mediconnect/shared-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useId, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { doctorApiClient } from "../../lib/api";
 import { resolveDoctorDisplayName } from "../../utils/doctorName";
@@ -16,43 +16,6 @@ interface DoctorPracticeExtras {
   qualifications: string;
   experienceYears: string;
   languagesSpoken: string;
-}
-
-const DEFAULT_EXTRAS: DoctorPracticeExtras = {
-  qualifications: "",
-  experienceYears: "",
-  languagesSpoken: "",
-};
-
-function getPhotoStorageKey(doctorId: number): string {
-  return `mediconnect.doctor.profile_photo.${doctorId}`;
-}
-
-function getExtrasStorageKey(doctorId: number): string {
-  return `mediconnect.doctor.practice_extras.${doctorId}`;
-}
-
-function loadStoredPhoto(doctorId: number): string | null {
-  try {
-    return window.localStorage?.getItem(getPhotoStorageKey(doctorId)) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function loadPracticeExtras(doctorId: number): DoctorPracticeExtras {
-  try {
-    const raw = window.localStorage?.getItem(getExtrasStorageKey(doctorId));
-    if (!raw) return DEFAULT_EXTRAS;
-    const parsed = JSON.parse(raw) as Partial<DoctorPracticeExtras>;
-    return {
-      qualifications: parsed.qualifications ?? "",
-      experienceYears: parsed.experienceYears ?? "",
-      languagesSpoken: parsed.languagesSpoken ?? "",
-    };
-  } catch {
-    return DEFAULT_EXTRAS;
-  }
 }
 
 function getStatusTone(status: string): BadgeTone {
@@ -116,12 +79,75 @@ function ProfileDetailsContent({ profile, selectedHospitalId }: ProfileDetailsCo
 
   const [isEditing, setIsEditing] = useState(false);
   const [summaryDraft, setSummaryDraft] = useState(profile.profile_summary ?? "");
-  const [photoUrl, setPhotoUrl] = useState<string | null>(() => loadStoredPhoto(profile.doctor_id));
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
-  const [extras, setExtras] = useState<DoctorPracticeExtras>(() =>
-    loadPracticeExtras(profile.doctor_id),
-  );
+  const [extras, setExtras] = useState<DoctorPracticeExtras>(() => ({
+    qualifications: profile.qualifications ?? "",
+    experienceYears:
+      profile.experience_years !== undefined && profile.experience_years !== null
+        ? String(profile.experience_years)
+        : "",
+    languagesSpoken: profile.languages_spoken ?? "",
+  }));
   const [extrasSaved, setExtrasSaved] = useState(false);
+
+  useEffect(() => {
+    setExtras({
+      qualifications: profile.qualifications ?? "",
+      experienceYears:
+        profile.experience_years !== undefined && profile.experience_years !== null
+          ? String(profile.experience_years)
+          : "",
+      languagesSpoken: profile.languages_spoken ?? "",
+    });
+  }, [profile.qualifications, profile.experience_years, profile.languages_spoken]);
+
+  useEffect(() => {
+    if (!profile.has_profile_photo || typeof doctorApiClient.getDoctorProfilePhoto !== "function") {
+      setPhotoUrl(null);
+      return;
+    }
+    let active = true;
+    let objectUrl: string | null = null;
+    void doctorApiClient
+      .getDoctorProfilePhoto()
+      .then((blob) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPhotoUrl(objectUrl);
+      })
+      .catch(() => {
+        if (active) setPhotoUrl(null);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [profile.has_profile_photo, selectedHospitalId]);
+
+  const uploadPhotoMutation = useMutation({
+    mutationFn: (file: File) => doctorApiClient.uploadDoctorProfilePhoto(file),
+    onSuccess: async (updatedProfile) => {
+      queryClient.setQueryData(["doctor-profile", selectedHospitalId], updatedProfile);
+      await queryClient.invalidateQueries({ queryKey: ["doctor-profile", selectedHospitalId] });
+      setPhotoError(null);
+    },
+    onError: (err) => {
+      setPhotoError(err instanceof Error ? err.message : "Unable to upload profile photo.");
+    },
+  });
+
+  const deletePhotoMutation = useMutation({
+    mutationFn: () => doctorApiClient.deleteDoctorProfilePhoto(),
+    onSuccess: async () => {
+      setPhotoUrl(null);
+      setPhotoError(null);
+      await queryClient.invalidateQueries({ queryKey: ["doctor-profile", selectedHospitalId] });
+    },
+    onError: (err) => {
+      setPhotoError(err instanceof Error ? err.message : "Unable to remove profile photo.");
+    },
+  });
 
   const handlePhotoSelect = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -135,39 +161,44 @@ function ProfileDetailsContent({ profile, selectedHospitalId }: ProfileDetailsCo
       return;
     }
     setPhotoError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setPhotoUrl(reader.result);
-        try {
-          window.localStorage?.setItem(getPhotoStorageKey(profile.doctor_id), reader.result);
-        } catch {
-          // Ignore storage quota errors
-        }
-      }
-    };
-    reader.readAsDataURL(file);
+    uploadPhotoMutation.mutate(file);
   };
 
   const handleRemovePhoto = () => {
-    setPhotoUrl(null);
     setPhotoError(null);
-    try {
-      window.localStorage?.removeItem(getPhotoStorageKey(profile.doctor_id));
-    } catch {
-      // Ignore
-    }
+    deletePhotoMutation.mutate();
   };
+
+  const extrasMutation = useMutation({
+    mutationFn: (payload: DoctorSelfProfileUpdateRequest) =>
+      doctorApiClient.updateDoctorProfile(payload),
+    onSuccess: async (updatedProfile) => {
+      queryClient.setQueryData(["doctor-profile", selectedHospitalId], updatedProfile);
+      await queryClient.invalidateQueries({ queryKey: ["doctor-profile", selectedHospitalId] });
+      setExtrasSaved(true);
+      setSaveErrorMessage(null);
+      window.setTimeout(() => setExtrasSaved(false), 2500);
+    },
+    onError: (err) => {
+      setSaveErrorMessage(
+        err instanceof Error ? err.message : "Unable to save practice details.",
+      );
+    },
+  });
 
   const handleSaveExtras = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    try {
-      window.localStorage?.setItem(getExtrasStorageKey(profile.doctor_id), JSON.stringify(extras));
-      setExtrasSaved(true);
-      window.setTimeout(() => setExtrasSaved(false), 2000);
-    } catch {
-      // Ignore
+    const trimmedYears = extras.experienceYears.trim();
+    const parsedYears = trimmedYears ? Number.parseInt(trimmedYears, 10) : null;
+    if (trimmedYears && (Number.isNaN(parsedYears) || (parsedYears ?? -1) < 0 || (parsedYears ?? 99) > 80)) {
+      setSaveErrorMessage("Experience years must be a whole number between 0 and 80.");
+      return;
     }
+    extrasMutation.mutate({
+      qualifications: extras.qualifications.trim() || null,
+      experience_years: parsedYears,
+      languages_spoken: extras.languagesSpoken.trim() || null,
+    });
   };
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);

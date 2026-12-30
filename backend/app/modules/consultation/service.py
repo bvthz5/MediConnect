@@ -14,7 +14,9 @@ from app.modules.consultation.schemas import (
     DoctorConsultationCompleteRequest,
     DoctorConsultationDetailResponse,
     DoctorConsultationListResponse,
+    DoctorConsultationNoteAmendRequest,
     DoctorConsultationNoteCreateRequest,
+    DoctorConsultationNoteDraftUpdateRequest,
     DoctorConsultationStartRequest,
     DoctorConsultationStatusCounts,
     DoctorConsultationSummary,
@@ -70,6 +72,9 @@ def _to_note_item(record: ConsultationNoteRecord) -> ConsultationNoteItem:
         note_id=record.note_id,
         consultation_id=record.consultation_id,
         version_no=record.version_no,
+        note_status=record.note_status,
+        amended_from_note_id=record.amended_from_note_id,
+        amendment_reason=record.amendment_reason,
         author_doctor_id=record.author_doctor_id,
         author_doctor_name=_format_doctor_name(record.author_doctor_name),
         note_text=record.note_text,
@@ -81,6 +86,7 @@ def _to_note_item(record: ConsultationNoteRecord) -> ConsultationNoteItem:
         assessment=assessment,
         plan=plan,
         created_at=record.created_at,
+        updated_at=record.updated_at,
     )
 
 
@@ -260,12 +266,117 @@ class DoctorConsultationService:
             expected_doctor_id=doctor_id,
             consultation_id=consultation_id,
             note_text=formatted_note,
+            note_status=payload.note_status,
             source_ip=source_ip,
             correlation_id=correlation_id,
         )
         if record is None:
             raise NotFoundError(
                 f"Consultation {consultation_id} was not found in your active hospital."
+            )
+        return _to_note_item(record)
+
+    def update_draft_note(
+        self,
+        *,
+        context: HospitalContext,
+        consultation_id: int,
+        note_id: int,
+        payload: DoctorConsultationNoteDraftUpdateRequest,
+        source_ip: str,
+        correlation_id: str | None = None,
+    ) -> ConsultationNoteItem:
+        """Update an editable Draft note before finalization."""
+        doctor_id = self._require_doctor(context)
+        formatted_note = format_consultation_note_text(
+            symptoms=payload.symptoms,
+            clinical_observations=payload.clinical_observations,
+            assessment_notes=payload.assessment_notes,
+            subjective=payload.subjective,
+            objective=payload.objective,
+            assessment=payload.assessment,
+            plan=payload.plan,
+            note_text=payload.note_text,
+        )
+        record = self._repository.update_draft_note(
+            user_id=context.user_id,
+            hospital_id=context.hospital_id,
+            expected_doctor_id=doctor_id,
+            consultation_id=consultation_id,
+            note_id=note_id,
+            note_text=formatted_note,
+            expected_updated_at=payload.expected_updated_at,
+            source_ip=source_ip,
+            correlation_id=correlation_id,
+        )
+        if record is None:
+            raise NotFoundError(
+                f"Consultation note {note_id} was not found in your active hospital."
+            )
+        return _to_note_item(record)
+
+    def finalize_draft_note(
+        self,
+        *,
+        context: HospitalContext,
+        consultation_id: int,
+        note_id: int,
+        source_ip: str,
+        correlation_id: str | None = None,
+    ) -> ConsultationNoteItem:
+        """Finalize a Draft clinical note so it becomes immutable."""
+        doctor_id = self._require_doctor(context)
+        record = self._repository.finalize_draft_note(
+            user_id=context.user_id,
+            hospital_id=context.hospital_id,
+            expected_doctor_id=doctor_id,
+            consultation_id=consultation_id,
+            note_id=note_id,
+            source_ip=source_ip,
+            correlation_id=correlation_id,
+        )
+        if record is None:
+            raise NotFoundError(
+                f"Consultation note {note_id} was not found in your active hospital."
+            )
+        return _to_note_item(record)
+
+    def amend_consultation_note(
+        self,
+        *,
+        context: HospitalContext,
+        consultation_id: int,
+        note_id: int,
+        payload: DoctorConsultationNoteAmendRequest,
+        source_ip: str,
+        correlation_id: str | None = None,
+    ) -> ConsultationNoteItem:
+        """Create a controlled post-finalization amendment linked to an immutable note."""
+        doctor_id = self._require_doctor(context)
+        formatted_note = format_consultation_note_text(
+            symptoms=payload.symptoms,
+            clinical_observations=payload.clinical_observations,
+            assessment_notes=payload.assessment_notes,
+            subjective=payload.subjective,
+            objective=payload.objective,
+            assessment=payload.assessment,
+            plan=payload.plan,
+            note_text=payload.note_text,
+        )
+        record = self._repository.amend_consultation_note(
+            user_id=context.user_id,
+            hospital_id=context.hospital_id,
+            expected_doctor_id=doctor_id,
+            consultation_id=consultation_id,
+            original_note_id=note_id,
+            note_text=formatted_note,
+            amendment_reason=payload.amendment_reason,
+            source_ip=source_ip,
+            correlation_id=correlation_id,
+        )
+        if record is None:
+            raise NotFoundError(
+                f"Consultation note {note_id} was not found in your active hospital."
             )
         return _to_note_item(record)
 
@@ -285,6 +396,7 @@ class DoctorConsultationService:
             if payload and payload.completion_summary and payload.completion_summary.strip()
             else None
         )
+        summary_text: str | None
         if payload and payload.digital_attestation:
             att_text = (
                 payload.attestation_statement.strip()

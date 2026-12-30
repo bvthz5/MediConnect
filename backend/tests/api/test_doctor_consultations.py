@@ -63,6 +63,10 @@ def _ensure_consultation_tables(
                 AuthorDoctorID INTEGER NOT NULL,
                 NoteText TEXT NOT NULL,
                 VersionNo INTEGER NOT NULL,
+                NoteStatus VARCHAR(20) NOT NULL DEFAULT 'Finalized',
+                AmendedFromNoteID INTEGER NULL,
+                AmendmentReason VARCHAR(500) NULL,
+                UpdatedAt DATETIME NULL,
                 CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 HospitalID INTEGER NOT NULL,
                 UNIQUE (ConsultationID, VersionNo)
@@ -506,3 +510,165 @@ def test_soap_note_and_digital_attestation_finalization(
         json={"plan": "Attempted silent edit"},
     )
     assert locked_resp.status_code in (400, 409, 422)
+
+
+def test_consultation_note_draft_lifecycle_and_controlled_post_finalization_amendment(
+    hospital_ops_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, sf, _graph = hospital_ops_world
+    with sf() as db:
+        slot = AppointmentSlot(
+            hospital_id=HOSPITAL_A,
+            doctor_id=101,
+            start_at=datetime(2027, 2, 16, 11, 0),
+            end_at=datetime(2027, 2, 16, 11, 30),
+            slot_status="Booked",
+        )
+        db.add(slot)
+        db.flush()
+        appt = Appointment(
+            hospital_id=HOSPITAL_A,
+            patient_id=201,
+            doctor_id=101,
+            slot_id=slot.slot_id,
+            appointment_mode="InPerson",
+            appointment_status="Booked",
+        )
+        db.add(appt)
+        db.commit()
+        appt_id = appt.appointment_id
+
+    doc_headers = headers("doctor_a", HOSPITAL_A)
+    start_resp = world.client.post(
+        "/api/v1/consultations/me",
+        headers=doc_headers,
+        json={"appointment_id": appt_id},
+    )
+    assert start_resp.status_code == 201
+    cid = start_resp.json()["consultation_id"]
+
+    # 1. Save Draft note
+    draft_resp = world.client.post(
+        f"/api/v1/consultations/me/{cid}/notes",
+        headers=doc_headers,
+        json={
+            "subjective": "Initial draft: mild headache.",
+            "objective": "BP 120/80.",
+            "note_status": "Draft",
+        },
+    )
+    assert draft_resp.status_code == 201
+    draft = draft_resp.json()
+    assert draft["note_status"] == "Draft"
+    draft_id = draft["note_id"]
+
+    # 2. Cannot complete consultation while a Draft note remains unfinalized
+    blocked_complete = world.client.patch(
+        f"/api/v1/consultations/me/{cid}/complete",
+        headers=doc_headers,
+        json={"completion_summary": "Trying to complete with draft"},
+    )
+    assert blocked_complete.status_code == 422
+
+    # 3. Edit Draft note with optimistic concurrency check
+    stale_resp = world.client.patch(
+        f"/api/v1/consultations/me/{cid}/notes/{draft_id}",
+        headers=doc_headers,
+        json={
+            "subjective": "Should conflict",
+            "expected_updated_at": "2020-01-01T00:00:00",
+        },
+    )
+    assert stale_resp.status_code == 409
+
+    edit_resp = world.client.patch(
+        f"/api/v1/consultations/me/{cid}/notes/{draft_id}",
+        headers=doc_headers,
+        json={
+            "subjective": "Updated draft: tension headache for 2 days.",
+            "objective": "BP 120/80, afebrile.",
+            "assessment": "Tension-type headache.",
+            "plan": "Analgesics and hydration.",
+            "expected_updated_at": draft["updated_at"],
+        },
+    )
+    assert edit_resp.status_code == 200
+    assert edit_resp.json()["note_status"] == "Draft"
+    assert "tension headache" in edit_resp.json()["subjective"]
+
+    # 4. Finalize Draft note
+    fin_resp = world.client.post(
+        f"/api/v1/consultations/me/{cid}/notes/{draft_id}/finalize",
+        headers=doc_headers,
+    )
+    assert fin_resp.status_code == 200
+    assert fin_resp.json()["note_status"] == "Finalized"
+
+    # 5. Finalized note cannot be silently overwritten via PATCH
+    overwrite_resp = world.client.patch(
+        f"/api/v1/consultations/me/{cid}/notes/{draft_id}",
+        headers=doc_headers,
+        json={"subjective": "Silent overwrite attempt"},
+    )
+    assert overwrite_resp.status_code == 409
+
+    # 6. Complete consultation
+    complete_resp = world.client.patch(
+        f"/api/v1/consultations/me/{cid}/complete",
+        headers=doc_headers,
+        json={"completion_summary": "Finalized cleanly", "digital_attestation": True},
+    )
+    assert complete_resp.status_code == 200
+    assert complete_resp.json()["consultation_status"] == "Completed"
+
+    # 7. Controlled post-finalization amendment (requires reason, preserves original note)
+    bad_amend = world.client.post(
+        f"/api/v1/consultations/me/{cid}/notes/{draft_id}/amend",
+        headers=doc_headers,
+        json={"subjective": "Amended", "amendment_reason": "no"},
+    )
+    assert bad_amend.status_code == 422
+
+    amend_resp = world.client.post(
+        f"/api/v1/consultations/me/{cid}/notes/{draft_id}/amend",
+        headers=doc_headers,
+        json={
+            "subjective": "Tension headache with mild photophobia reported on follow-up call.",
+            "assessment": "Tension-type headache vs migraine without aura.",
+            "plan": "Add migraine precautions.",
+            "amendment_reason": "Patient reported additional symptom during post-visit call.",
+        },
+    )
+    assert amend_resp.status_code == 201
+    amended = amend_resp.json()
+    assert amended["note_status"] == "Amended"
+    assert amended["amended_from_note_id"] == draft_id
+    assert "post-visit call" in amended["amendment_reason"]
+    assert amended["version_no"] == 2
+
+    # 8. Cross-hospital / wrong doctor cannot amend
+    cross_resp = world.client.post(
+        f"/api/v1/consultations/me/{cid}/notes/{draft_id}/amend",
+        headers=headers("doctor_b", HOSPITAL_B),
+        json={
+            "subjective": "Unauthorized",
+            "amendment_reason": "Cross hospital attempt",
+        },
+    )
+    assert cross_resp.status_code == 404
+
+    # 9. Verify original note untouched and audit event recorded
+    detail_resp = world.client.get(f"/api/v1/consultations/me/{cid}", headers=doc_headers)
+    assert detail_resp.status_code == 200
+    notes = detail_resp.json()["notes"]
+    assert len(notes) == 2
+    assert notes[0]["note_status"] == "Finalized"
+    assert "tension headache" in notes[0]["subjective"]
+    assert notes[1]["note_status"] == "Amended"
+    assert notes[1]["amended_from_note_id"] == draft_id
+
+    with sf() as db:
+        amend_events = db.execute(
+            select(AuditEvent).where(AuditEvent.event_type == "ConsultationNoteAmended")
+        ).scalars().all()
+        assert len(amend_events) >= 1

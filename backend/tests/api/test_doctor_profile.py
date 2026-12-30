@@ -358,3 +358,75 @@ def test_doctor_profile_update_enforces_auth_and_hospital_isolation(
         doc_b = db.get(Doctor, 102)
         assert doc_a is not None and doc_a.profile_summary is None
         assert doc_b is not None and doc_b.profile_summary is None
+
+
+def test_doctor_profile_extended_fields_photo_persistence_and_login_activity(
+    hospital_ops_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, sf, _graph = hospital_ops_world
+    doc_a = headers("doctor_a", HOSPITAL_A)
+
+    # 1. Update extended professional fields (persisted in DB, not localStorage)
+    upd = world.client.patch(
+        "/api/v1/doctors/me",
+        headers=doc_a,
+        json={
+            "profile_summary": "Senior cardiologist.",
+            "qualifications": "MBBS, MD (Cardiology)",
+            "experience_years": 14,
+            "languages_spoken": "English, Malayalam, Hindi",
+        },
+    )
+    assert upd.status_code == 200
+    body = upd.json()
+    assert body["qualifications"] == "MBBS, MD (Cardiology)"
+    assert body["experience_years"] == 14
+    assert body["languages_spoken"] == "English, Malayalam, Hindi"
+    assert body["has_profile_photo"] is False
+
+    # 2. Upload, download, and delete profile photo
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    up_photo = world.client.post(
+        "/api/v1/doctors/me/photo",
+        headers=doc_a,
+        files={"file": ("avatar.png", png_bytes, "image/png")},
+    )
+    assert up_photo.status_code == 200
+    assert up_photo.json()["has_profile_photo"] is True
+
+    get_photo = world.client.get("/api/v1/doctors/me/photo", headers=doc_a)
+    assert get_photo.status_code == 200
+    assert get_photo.content == png_bytes
+
+    # Invalid file type rejected
+    bad_photo = world.client.post(
+        "/api/v1/doctors/me/photo",
+        headers=doc_a,
+        files={"file": ("doc.pdf", b"%PDF-1.4", "application/pdf")},
+    )
+    assert bad_photo.status_code == 422
+
+    del_photo = world.client.delete("/api/v1/doctors/me/photo", headers=doc_a)
+    assert del_photo.status_code == 204
+    assert world.client.get("/api/v1/doctors/me/photo", headers=doc_a).status_code == 404
+
+    # 3. Real audit-backed login activity
+    with sf() as db:
+        db.add(
+            AuditEvent(
+                actor_user_id=1,
+                event_type="DoctorLocalLoginSucceeded",
+                entity_name="UserAccount",
+                entity_id="1",
+                event_summary="Doctor signed in with local credentials.",
+                hospital_id=HOSPITAL_A,
+            )
+        )
+        db.commit()
+
+    act = world.client.get("/api/v1/doctors/me/login-activity", headers=doc_a)
+    assert act.status_code == 200
+    assert act.json()["total"] >= 1
+    assert any(
+        item["event_type"] == "DoctorLocalLoginSucceeded" for item in act.json()["items"]
+    )
