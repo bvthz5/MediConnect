@@ -71,6 +71,9 @@ class Notification(Base):
         nullable=False,
         server_default=text("N'Queued'"),
     )
+    read_at: Mapped[datetime | None] = mapped_column(
+        "ReadAt", DATETIME2(precision=3), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         "CreatedAt",
         DATETIME2(precision=3),

@@ -1,87 +1,28 @@
-import { InteractionStatus, type IPublicClientApplication } from "@azure/msal-browser";
-import { MsalProvider, useIsAuthenticated, useMsal } from "@azure/msal-react";
-import { TenantProvider } from "@mediconnect/ui";
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { type IPublicClientApplication } from "@azure/msal-browser";
+import { MsalProvider } from "@azure/msal-react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { PatientAuthProvider } from "./auth/PatientAuthContext";
 import { msalInstance } from "./auth/msalConfig";
-import { PatientOverviewPage } from "./features/overview/PatientOverviewPage";
+import { PatientForgotPasswordPage } from "./features/auth/PatientForgotPasswordPage";
+import { PatientGoogleCallbackPage } from "./features/auth/PatientGoogleCallbackPage";
+import { PatientLoginPage } from "./features/auth/PatientLoginPage";
+import { PatientRegisterPage } from "./features/auth/PatientRegisterPage";
+import { PatientResetPasswordPage } from "./features/auth/PatientResetPasswordPage";
+import { PatientVerifyEmailPage } from "./features/auth/PatientVerifyEmailPage";
+import { PatientDashboardPage } from "./features/dashboard/PatientDashboardPage";
+import { PatientLandingPage } from "./features/landing/PatientLandingPage";
+import { PatientHelpPage } from "./features/legal/PatientHelpPage";
+import { PatientPrivacyPage } from "./features/legal/PatientPrivacyPage";
+import { PatientTermsPage } from "./features/legal/PatientTermsPage";
+import { PatientNotificationsPage } from "./features/notifications/PatientNotificationsPage";
+import { PatientOnboardingPage } from "./features/onboarding/PatientOnboardingPage";
 import { PlannedFeaturePage } from "./features/planned/PlannedFeaturePage";
 import { PatientProfilePage } from "./features/profile/PatientProfilePage";
+import { PatientSettingsPage } from "./features/settings/PatientSettingsPage";
 import { PatientLayout } from "./layouts/PatientLayout";
-import {
-  patientApiClient,
-  registerPatientHospitalIdProvider,
-  registerPatientUnauthorizedHandler,
-} from "./lib/api";
 import { PatientRouteGuard } from "./routes/PatientRouteGuard";
-
-const PATIENT_TENANT_ROLES = ["Patient"] as const;
-
-function PatientTenantWrapper({ children }: { children: ReactNode }) {
-  const isAuthenticated = useIsAuthenticated();
-  const { instance, accounts, inProgress } = useMsal();
-  const queryClient = useQueryClient();
-  const activeHospitalIdRef = useRef<number | null>(null);
-
-  const activeAccount = instance.getActiveAccount() ?? accounts[0] ?? null;
-  const isMsalBusy = inProgress !== InteractionStatus.None;
-
-  useLayoutEffect(() => {
-    registerPatientHospitalIdProvider?.(() => activeHospitalIdRef.current);
-    registerPatientUnauthorizedHandler?.(() => {
-      activeHospitalIdRef.current = null;
-      // Preserve patient-identity-me error state for onboarding flow while clearing cached clinical/profile data.
-      queryClient.removeQueries({ queryKey: ["patient-profile"] });
-      queryClient.removeQueries({ queryKey: ["patient-consents"] });
-    });
-    return () => {
-      registerPatientHospitalIdProvider?.(null);
-      registerPatientUnauthorizedHandler?.(null);
-      activeHospitalIdRef.current = null;
-    };
-  }, [queryClient]);
-
-  const identityQuery = useQuery({
-    queryKey: [
-      "patient-identity-me",
-      activeAccount?.homeAccountId ?? activeAccount?.username ?? "none",
-    ],
-    queryFn: () => patientApiClient.getCurrentPrincipal(),
-    enabled: isAuthenticated && !isMsalBusy,
-    retry: false,
-  });
-
-  const handleActiveHospitalChange = useCallback((hospitalId: number | null) => {
-    activeHospitalIdRef.current = hospitalId;
-  }, []);
-
-  const handleHospitalSwitch = useCallback(
-    (nextHospitalId: number | null, prevHospitalId: number | null) => {
-      activeHospitalIdRef.current = nextHospitalId;
-      void queryClient.cancelQueries({ queryKey: ["patient-appointments"] });
-      void queryClient.cancelQueries({ queryKey: ["patient-prescriptions"] });
-      void queryClient.cancelQueries({ queryKey: ["patient-documents"] });
-      if (prevHospitalId !== null) {
-        queryClient.removeQueries({ queryKey: ["patient-appointments", prevHospitalId] });
-        queryClient.removeQueries({ queryKey: ["patient-prescriptions", prevHospitalId] });
-        queryClient.removeQueries({ queryKey: ["patient-documents", prevHospitalId] });
-      }
-    },
-    [queryClient],
-  );
-
-  return (
-    <TenantProvider
-      principal={identityQuery.data ?? null}
-      allowedRoles={PATIENT_TENANT_ROLES}
-      onActiveHospitalChange={handleActiveHospitalChange}
-      onHospitalSwitch={handleHospitalSwitch}
-    >
-      {children}
-    </TenantProvider>
-  );
-}
 
 function createQueryClient() {
   return new QueryClient({
@@ -104,72 +45,136 @@ export function App({ msal = msalInstance }: AppProps) {
   return (
     <MsalProvider instance={msal}>
       <QueryClientProvider client={queryClient}>
-        <PatientTenantWrapper>
+        <PatientAuthProvider>
           <BrowserRouter>
-          <Routes>
-            <Route element={<PatientLayout />}>
-              <Route path="/" element={<PatientOverviewPage />} />
+            <Routes>
+              {/* Public Landing, Support & Legal */}
+              <Route path="/" element={<PatientLandingPage />} />
+              <Route path="/help" element={<PatientHelpPage />} />
+              <Route path="/privacy" element={<PatientPrivacyPage />} />
+              <Route path="/terms" element={<PatientTermsPage />} />
+
+              {/* Authentication */}
+              <Route path="/login" element={<PatientLoginPage />} />
+              <Route path="/register" element={<PatientRegisterPage />} />
+              <Route path="/verify-email" element={<PatientVerifyEmailPage />} />
+              <Route path="/forgot-password" element={<PatientForgotPasswordPage />} />
+              <Route path="/reset-password" element={<PatientResetPasswordPage />} />
+              <Route path="/auth/google/callback" element={<PatientGoogleCallbackPage />} />
+
+              {/* Onboarding Wizard */}
               <Route
-                path="/doctors"
+                path="/onboarding"
                 element={
-                  <PatientRouteGuard>
-                    <PlannedFeaturePage
-                      title="Doctor Discovery"
-                      phase="Phase 6"
-                      summary="Search active doctors by department and specialization and inspect available slots."
-                    />
+                  <PatientRouteGuard allowIncompleteOnboarding>
+                    <PatientOnboardingPage />
                   </PatientRouteGuard>
                 }
               />
-              <Route
-                path="/appointments"
-                element={
-                  <PatientRouteGuard>
-                    <PlannedFeaturePage
-                      title="Appointments & Waiting List"
-                      phase="Phase 7"
-                      summary="Book, reschedule, and cancel outpatient appointments with concurrency-safe slot locking."
-                    />
-                  </PatientRouteGuard>
-                }
-              />
-              <Route
-                path="/prescriptions"
-                element={
-                  <PatientRouteGuard>
-                    <PlannedFeaturePage
-                      title="Electronic Prescriptions & Medical Documents"
-                      phase="Phase 8"
-                      summary="View released prescriptions and medical documents via short-lived authorized SAS links."
-                    />
-                  </PatientRouteGuard>
-                }
-              />
-              <Route
-                path="/telehealth"
-                element={
-                  <PatientRouteGuard>
-                    <PlannedFeaturePage
-                      title="Telehealth Video Consultations"
-                      phase="Phase 9"
-                      summary="Join eligible online consultations using Azure Communication Services."
-                    />
-                  </PatientRouteGuard>
-                }
-              />
-              <Route
-                path="/profile"
-                element={
-                  <PatientRouteGuard>
-                    <PatientProfilePage />
-                  </PatientRouteGuard>
-                }
-              />
+
+              {/* Protected Patient Dashboard Shell */}
+              <Route element={<PatientLayout />}>
+                <Route
+                  path="/dashboard"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientDashboardPage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/profile"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientProfilePage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/profile/edit"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientProfilePage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/notifications"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientNotificationsPage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/settings"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientSettingsPage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/hospitals"
+                  element={
+                    <PatientRouteGuard>
+                      <PlannedFeaturePage
+                        title="Participating Hospitals"
+                        summary="Browse active MediConnect hospitals, departments, and available clinical services."
+                      />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/doctors"
+                  element={
+                    <PatientRouteGuard>
+                      <PlannedFeaturePage
+                        title="Find a Doctor"
+                        summary="Search doctors by hospital, department, and specialization."
+                      />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/appointments"
+                  element={
+                    <PatientRouteGuard>
+                      <PlannedFeaturePage
+                        title="My Appointments"
+                        summary="View, book, and manage your outpatient hospital visits."
+                      />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/medical-records"
+                  element={
+                    <PatientRouteGuard>
+                      <PlannedFeaturePage
+                        title="Health Records"
+                        summary="View your authorized consultation summaries and clinical documents."
+                      />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/prescriptions"
+                  element={
+                    <PatientRouteGuard>
+                      <PlannedFeaturePage
+                        title="Prescriptions"
+                        summary="View doctor-issued electronic prescriptions and medication instructions."
+                      />
+                    </PatientRouteGuard>
+                  }
+                />
+              </Route>
+
               <Route path="*" element={<Navigate to="/" replace />} />
-            </Route>
-          </Routes>
-        </BrowserRouter>
-        </PatientTenantWrapper>
+            </Routes>
+          </BrowserRouter>
+        </PatientAuthProvider>
       </QueryClientProvider>
     </MsalProvider>
   );

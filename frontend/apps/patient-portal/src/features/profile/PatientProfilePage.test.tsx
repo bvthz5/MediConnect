@@ -27,6 +27,7 @@ const apiMocks = vi.hoisted(() => ({
   updateMyPatientProfile: vi.fn(),
   getMyPatientConsents: vi.fn(),
   updateMyPatientConsents: vi.fn(),
+  getPatientGoogleConfig: vi.fn().mockResolvedValue({ enabled: false }),
 }));
 
 vi.mock("@azure/msal-react", () => ({
@@ -44,6 +45,9 @@ vi.mock("@azure/msal-react", () => ({
 }));
 
 vi.mock("../../lib/api", () => ({
+  getStoredPatientLocalToken: () => null,
+  setStoredPatientLocalToken: vi.fn(),
+  getEffectivePatientAccessToken: async () => null,
   registerPatientHospitalIdProvider: vi.fn(),
   registerPatientUnauthorizedHandler: vi.fn(),
   patientApiClient: apiMocks,
@@ -119,10 +123,10 @@ describe("PatientProfilePage & /profile route", () => {
     window.history.pushState({}, "", "/profile");
   });
 
-  it("requires authentication on /profile when unauthenticated", () => {
+  it("requires authentication on /profile when unauthenticated", async () => {
     msalAuthState.isAuthenticated = false;
     render(<App />);
-    expect(screen.getByText(/Sign-in Required \(Microsoft Entra External ID\)/i)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
   });
 
   it("shows loading skeleton, loads profile and consent history, and saves profile edits", async () => {

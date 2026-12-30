@@ -193,6 +193,26 @@ import type {
   PlatformUserListResponse,
   PlatformUserRestoreRequest,
   PlatformUserRoleAssignRequest,
+  PatientChangePasswordRequest,
+  PatientChangePasswordResponse,
+  PatientDashboardResponse,
+  PatientForgotPasswordRequest,
+  PatientGenericMessageResponse,
+  PatientGoogleOAuthAuthorizeResponse,
+  PatientGoogleOAuthCallbackRequest,
+  PatientGoogleOAuthConfigResponse,
+  PatientLocalRegisterRequest,
+  PatientLocalRegisterResponse,
+  PatientLoginResponse,
+  PatientNotificationItem,
+  PatientNotificationsResponse,
+  PatientOnboardingRequest,
+  PatientPasswordLoginRequest,
+  PatientProfileCompletionResponse,
+  PatientResendVerificationRequest,
+  PatientResetPasswordRequest,
+  PatientVerifyEmailRequest,
+  PatientVerifyEmailResponse,
   PrescriptionSafetyScreenResponse,
   PlatformUserSummary,
   RoleName,
@@ -226,6 +246,7 @@ const GLOBAL_OR_SELF_SCOPED_PREFIXES = [
   "/api/v1/identity/me",
   "/api/v1/identity/logout",
   "/api/v1/auth/doctor",
+  "/api/v1/auth/patient",
   "/api/v1/identity/register/patient",
   "/api/v1/identity/invitations/accept",
   "/api/v1/patients/me",
@@ -916,6 +937,34 @@ export interface MediConnectApiClient {
     file: File;
   }) => Promise<MedicalDocumentItem>;
   downloadDoctorMedicalReport: (documentId: number) => Promise<Blob>;
+  registerPatientLocal: (
+    payload: PatientLocalRegisterRequest,
+  ) => Promise<PatientLocalRegisterResponse>;
+  verifyPatientEmail: (payload: PatientVerifyEmailRequest) => Promise<PatientVerifyEmailResponse>;
+  resendPatientVerification: (
+    payload: PatientResendVerificationRequest,
+  ) => Promise<PatientGenericMessageResponse>;
+  loginPatientWithPassword: (payload: PatientPasswordLoginRequest) => Promise<PatientLoginResponse>;
+  requestPatientPasswordReset: (
+    payload: PatientForgotPasswordRequest,
+  ) => Promise<PatientGenericMessageResponse>;
+  resetPatientPassword: (
+    payload: PatientResetPasswordRequest,
+  ) => Promise<PatientGenericMessageResponse>;
+  changePatientPassword: (
+    payload: PatientChangePasswordRequest,
+  ) => Promise<PatientChangePasswordResponse>;
+  getPatientGoogleConfig: () => Promise<PatientGoogleOAuthConfigResponse>;
+  authorizePatientGoogle: () => Promise<PatientGoogleOAuthAuthorizeResponse>;
+  completePatientGoogleCallback: (
+    payload: PatientGoogleOAuthCallbackRequest,
+  ) => Promise<PatientLoginResponse>;
+  completePatientOnboarding: (payload: PatientOnboardingRequest) => Promise<PatientProfile>;
+  getPatientProfileCompletion: () => Promise<PatientProfileCompletionResponse>;
+  getPatientDashboard: () => Promise<PatientDashboardResponse>;
+  getPatientNotifications: (limit?: number) => Promise<PatientNotificationsResponse>;
+  markPatientNotificationRead: (notificationId: number) => Promise<PatientNotificationItem>;
+  markAllPatientNotificationsRead: () => Promise<PatientNotificationsResponse>;
 }
 
 /**
@@ -2840,6 +2889,130 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       const response = await http.post<PrescriptionSafetyScreenResponse>(
         "/api/v1/prescriptions/me/safety-screen",
         payload,
+      );
+      return response.data;
+    },
+    async registerPatientLocal(
+      payload: PatientLocalRegisterRequest,
+    ): Promise<PatientLocalRegisterResponse> {
+      const response = await http.post<PatientLocalRegisterResponse>(
+        "/api/v1/auth/patient/register",
+        payload,
+      );
+      return response.data;
+    },
+    async verifyPatientEmail(
+      payload: PatientVerifyEmailRequest,
+    ): Promise<PatientVerifyEmailResponse> {
+      const response = await http.post<PatientVerifyEmailResponse>(
+        "/api/v1/auth/patient/verify-email",
+        payload,
+      );
+      return response.data;
+    },
+    async resendPatientVerification(
+      payload: PatientResendVerificationRequest,
+    ): Promise<PatientGenericMessageResponse> {
+      const response = await http.post<PatientGenericMessageResponse>(
+        "/api/v1/auth/patient/resend-verification",
+        payload,
+      );
+      return response.data;
+    },
+    async loginPatientWithPassword(
+      payload: PatientPasswordLoginRequest,
+    ): Promise<PatientLoginResponse> {
+      const response = await http.post<PatientLoginResponse>(
+        "/api/v1/auth/patient/login",
+        payload,
+      );
+      return response.data;
+    },
+    async requestPatientPasswordReset(
+      payload: PatientForgotPasswordRequest,
+    ): Promise<PatientGenericMessageResponse> {
+      const response = await http.post<PatientGenericMessageResponse>(
+        "/api/v1/auth/patient/forgot-password",
+        payload,
+      );
+      return response.data;
+    },
+    async resetPatientPassword(
+      payload: PatientResetPasswordRequest,
+    ): Promise<PatientGenericMessageResponse> {
+      const response = await http.post<PatientGenericMessageResponse>(
+        "/api/v1/auth/patient/reset-password",
+        payload,
+      );
+      return response.data;
+    },
+    async changePatientPassword(
+      payload: PatientChangePasswordRequest,
+    ): Promise<PatientChangePasswordResponse> {
+      const response = await http.post<PatientChangePasswordResponse>(
+        "/api/v1/auth/patient/change-password",
+        payload,
+      );
+      return response.data;
+    },
+    async getPatientGoogleConfig(): Promise<PatientGoogleOAuthConfigResponse> {
+      const response = await http.get<PatientGoogleOAuthConfigResponse>(
+        "/api/v1/auth/patient/google/config",
+      );
+      return response.data;
+    },
+    async authorizePatientGoogle(): Promise<PatientGoogleOAuthAuthorizeResponse> {
+      const response = await http.get<PatientGoogleOAuthAuthorizeResponse>(
+        "/api/v1/auth/patient/google/authorize",
+      );
+      return response.data;
+    },
+    async completePatientGoogleCallback(
+      payload: PatientGoogleOAuthCallbackRequest,
+    ): Promise<PatientLoginResponse> {
+      const response = await http.post<PatientLoginResponse>(
+        "/api/v1/auth/patient/google/callback",
+        payload,
+      );
+      return response.data;
+    },
+    async completePatientOnboarding(
+      payload: PatientOnboardingRequest,
+    ): Promise<PatientProfile> {
+      const response = await http.post<PatientProfile>(
+        "/api/v1/patients/me/onboarding",
+        payload,
+      );
+      return response.data;
+    },
+    async getPatientProfileCompletion(): Promise<PatientProfileCompletionResponse> {
+      const response = await http.get<PatientProfileCompletionResponse>(
+        "/api/v1/patients/me/profile-completion",
+      );
+      return response.data;
+    },
+    async getPatientDashboard(): Promise<PatientDashboardResponse> {
+      const response = await http.get<PatientDashboardResponse>("/api/v1/patients/me/dashboard");
+      return response.data;
+    },
+    async getPatientNotifications(limit = 30): Promise<PatientNotificationsResponse> {
+      const response = await http.get<PatientNotificationsResponse>(
+        "/api/v1/patients/me/notifications",
+        { params: { limit } },
+      );
+      return response.data;
+    },
+    async markPatientNotificationRead(
+      notificationId: number,
+    ): Promise<PatientNotificationItem> {
+      const response = await http.patch<PatientNotificationItem>(
+        `/api/v1/patients/me/notifications/${notificationId}/read`,
+      );
+      return response.data;
+    },
+    async markAllPatientNotificationsRead(): Promise<PatientNotificationsResponse> {
+      const response = await http.post<PatientNotificationsResponse>(
+        "/api/v1/patients/me/notifications/read-all",
       );
       return response.data;
     },

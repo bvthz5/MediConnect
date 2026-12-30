@@ -16,6 +16,7 @@ dependencies = [
     "structlog>=24.4.0,<26.0.0",
     "azure-identity>=1.19.0,<2.0.0",
     "argon2-cffi>=23.1.0,<26.0.0",
+    "python-multipart>=0.0.37",
 ]
 
 [project.optional-dependencies]

@@ -29,6 +29,23 @@ class PatientProfileRecord:
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    gender: str | None = None
+    preferred_language: str | None = None
+    address_line1: str | None = None
+    address_line2: str | None = None
+    city: str | None = None
+    district: str | None = None
+    state: str | None = None
+    postal_code: str | None = None
+    country: str | None = None
+    emergency_contact_name: str | None = None
+    emergency_contact_relationship: str | None = None
+    emergency_contact_phone: str | None = None
+    blood_group: str | None = None
+    known_allergies_note: str | None = None
+    chronic_conditions_note: str | None = None
+    current_medications_note: str | None = None
+    onboarding_completed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +125,23 @@ def _to_profile_record(row: Patient) -> PatientProfileRecord:
         is_active=bool(row.is_active),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        gender=row.gender,
+        preferred_language=row.preferred_language,
+        address_line1=row.address_line1,
+        address_line2=row.address_line2,
+        city=row.city,
+        district=row.district,
+        state=row.state,
+        postal_code=row.postal_code,
+        country=row.country,
+        emergency_contact_name=row.emergency_contact_name,
+        emergency_contact_relationship=row.emergency_contact_relationship,
+        emergency_contact_phone=row.emergency_contact_phone,
+        blood_group=row.blood_group,
+        known_allergies_note=row.known_allergies_note,
+        chronic_conditions_note=row.chronic_conditions_note,
+        current_medications_note=row.current_medications_note,
+        onboarding_completed_at=row.onboarding_completed_at,
     )
 
 

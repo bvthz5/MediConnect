@@ -52,6 +52,43 @@ class Patient(Base):
     date_of_birth: Mapped[date | None] = mapped_column("DateOfBirth", DATE, nullable=True)
     phone: Mapped[str | None] = mapped_column("Phone", NVARCHAR(20), nullable=True)
     national_id: Mapped[str | None] = mapped_column("NationalID", NVARCHAR(30), nullable=True)
+    gender: Mapped[str | None] = mapped_column("Gender", NVARCHAR(30), nullable=True)
+    preferred_language: Mapped[str | None] = mapped_column(
+        "PreferredLanguage", NVARCHAR(40), nullable=True
+    )
+    address_line1: Mapped[str | None] = mapped_column(
+        "AddressLine1", NVARCHAR(250), nullable=True
+    )
+    address_line2: Mapped[str | None] = mapped_column(
+        "AddressLine2", NVARCHAR(250), nullable=True
+    )
+    city: Mapped[str | None] = mapped_column("City", NVARCHAR(100), nullable=True)
+    district: Mapped[str | None] = mapped_column("District", NVARCHAR(100), nullable=True)
+    state: Mapped[str | None] = mapped_column("State", NVARCHAR(100), nullable=True)
+    postal_code: Mapped[str | None] = mapped_column("PostalCode", NVARCHAR(20), nullable=True)
+    country: Mapped[str | None] = mapped_column("Country", NVARCHAR(100), nullable=True)
+    emergency_contact_name: Mapped[str | None] = mapped_column(
+        "EmergencyContactName", NVARCHAR(150), nullable=True
+    )
+    emergency_contact_relationship: Mapped[str | None] = mapped_column(
+        "EmergencyContactRelationship", NVARCHAR(60), nullable=True
+    )
+    emergency_contact_phone: Mapped[str | None] = mapped_column(
+        "EmergencyContactPhone", NVARCHAR(20), nullable=True
+    )
+    blood_group: Mapped[str | None] = mapped_column("BloodGroup", NVARCHAR(10), nullable=True)
+    known_allergies_note: Mapped[str | None] = mapped_column(
+        "KnownAllergiesNote", NVARCHAR(1000), nullable=True
+    )
+    chronic_conditions_note: Mapped[str | None] = mapped_column(
+        "ChronicConditionsNote", NVARCHAR(1000), nullable=True
+    )
+    current_medications_note: Mapped[str | None] = mapped_column(
+        "CurrentMedicationsNote", NVARCHAR(1000), nullable=True
+    )
+    onboarding_completed_at: Mapped[datetime | None] = mapped_column(
+        "OnboardingCompletedAt", DATETIME2(precision=3), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(
         "IsActive", BIT, nullable=False, server_default=text("1")
     )

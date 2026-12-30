@@ -493,6 +493,16 @@ class Settings(BaseSettings):
     google_client_secret: str | None = Field(default=None, repr=False)
     google_redirect_uri: str = ""
     google_doctor_redirect_uri: str = ""
+    google_patient_redirect_uri: str = ""
+
+    # Patient Portal Configuration
+    patient_portal_port: int = Field(default=5173, ge=1, le=65535)
+    patient_portal_base_url: str = "http://localhost:5173"
+    patient_registration_enabled: bool = True
+    patient_email_verification_required: bool = True
+    patient_email_verification_token_ttl_minutes: int = Field(default=30, ge=5, le=1440)
+    patient_email_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
+    patient_onboarding_required: bool = True
 
     # Local Doctor Password Authentication, Invitations, MFA & Password Lifecycle
     local_password_auth_enabled: bool = True
@@ -875,6 +885,24 @@ class Settings(BaseSettings):
             self.google_client_id.strip()
             and (self.google_client_secret or "").strip()
             and self.resolved_google_doctor_redirect_uri
+        )
+
+    @property
+    def resolved_google_patient_redirect_uri(self) -> str:
+        """Return the configured Patient Portal Google OAuth callback URL."""
+        configured = self.google_patient_redirect_uri.strip()
+        if configured:
+            return configured
+        base = self.patient_portal_base_url.strip().rstrip("/")
+        return f"{base}/auth/google/callback" if base else ""
+
+    @property
+    def is_patient_google_oauth_configured(self) -> bool:
+        """Return True when Google OAuth 2.0 is configured for the Patient Portal."""
+        return bool(
+            self.google_client_id.strip()
+            and (self.google_client_secret or "").strip()
+            and self.resolved_google_patient_redirect_uri
         )
 
     @property

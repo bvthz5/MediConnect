@@ -22,6 +22,7 @@ from app.core.telemetry import SecurityEventName, emit_security_event
 LOCAL_JWT_ISSUER = "mediconnect-local-auth"
 LOCAL_JWT_AUDIENCE = "mediconnect-doctor-portal"
 LOCAL_ADMIN_JWT_AUDIENCE = "mediconnect-admin-portal"
+LOCAL_PATIENT_JWT_AUDIENCE = "mediconnect-patient-portal"
 
 _ephemeral_lock = threading.Lock()
 _ephemeral_local_key: str | None = None
@@ -123,11 +124,53 @@ def issue_hospital_admin_local_access_token(
     return token, ttl_seconds
 
 
+def issue_patient_local_access_token(
+    settings: Settings,
+    *,
+    user_id: int,
+    email: str,
+    display_name: str,
+    auth_method: str = "local_password",
+    min_iat: float | None = None,
+) -> tuple[str, int]:
+    """Issue a signed HS256 JWT for an authenticated MediConnect Patient."""
+    if auth_method not in ("local_password", "google_oauth"):
+        raise AuthenticationError("Unsupported Patient authentication method.")
+    now = datetime.now(UTC)
+    iat_ts = now.timestamp()
+    if min_iat is not None and iat_ts <= min_iat:
+        iat_ts = min_iat + 0.05
+    ttl_seconds = settings.local_jwt_access_ttl_minutes * 60
+    exp = now + timedelta(seconds=ttl_seconds)
+    payload: dict[str, Any] = {
+        "iss": LOCAL_JWT_ISSUER,
+        "aud": LOCAL_PATIENT_JWT_AUDIENCE,
+        "sub": str(user_id),
+        "uid": user_id,
+        "jti": str(uuid.uuid4()),
+        "iat": iat_ts,
+        "nbf": int(now.timestamp()),
+        "exp": int(exp.timestamp()),
+        "auth_method": auth_method,
+        "roles": ["Patient"],
+        "must_change_password": False,
+        "email": email,
+        "name": display_name,
+    }
+    signing_key = get_local_jwt_signing_key(settings)
+    token = jwt.encode(payload, signing_key, algorithm="HS256")
+    return token, ttl_seconds
+
+
 def verify_local_access_token(
     settings: Settings,
     token: str,
     *,
-    expected_audiences: tuple[str, ...] = (LOCAL_JWT_AUDIENCE, LOCAL_ADMIN_JWT_AUDIENCE),
+    expected_audiences: tuple[str, ...] = (
+        LOCAL_JWT_AUDIENCE,
+        LOCAL_ADMIN_JWT_AUDIENCE,
+        LOCAL_PATIENT_JWT_AUDIENCE,
+    ),
 ) -> dict[str, Any]:
     """Verify signature, issuer, audience, expiry, and required claims of a MediConnect JWT."""
     signing_key = get_local_jwt_signing_key(settings)

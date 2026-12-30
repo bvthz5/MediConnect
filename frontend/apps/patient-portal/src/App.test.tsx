@@ -1,4 +1,3 @@
-import { ApiRequestError } from "@mediconnect/api-client";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -12,17 +11,17 @@ const msalAuthState = vi.hoisted(() => ({
 }));
 
 const apiMocks = vi.hoisted(() => ({
-  getApiHealth: vi.fn().mockResolvedValue({
-    status: "ok",
-    service: "MediConnect API",
-    version: "0.1.0",
-    environment: "local",
-    api_version: "v1",
-    timestamp_utc: "2026-12-15T00:00:00Z",
-    registered_modules: [],
-  }),
   getCurrentPrincipal: vi.fn(),
-  registerPatient: vi.fn(),
+  getMyPatientProfile: vi.fn(),
+  getPatientDashboard: vi.fn(),
+  getPatientNotifications: vi.fn().mockResolvedValue({ unread_count: 0, items: [] }),
+  getPatientGoogleConfig: vi.fn().mockResolvedValue({ enabled: true }),
+  registerPatientLocal: vi.fn(),
+  loginPatientWithPassword: vi.fn(),
+  verifyPatientEmail: vi.fn(),
+  requestPatientPasswordReset: vi.fn(),
+  resetPatientPassword: vi.fn(),
+  logoutSession: vi.fn().mockResolvedValue({ status: "signed_out", revoked: true }),
   hospitalIdProvider: null as (() => number | null) | null,
 }));
 
@@ -41,6 +40,16 @@ vi.mock("@azure/msal-react", () => ({
 }));
 
 vi.mock("./lib/api", () => ({
+  getStoredPatientLocalToken: () => window.sessionStorage.getItem("mediconnect.patient.local_token"),
+  setStoredPatientLocalToken: (token: string | null) => {
+    if (token) {
+      window.sessionStorage.setItem("mediconnect.patient.local_token", token);
+    } else {
+      window.sessionStorage.removeItem("mediconnect.patient.local_token");
+    }
+  },
+  getEffectivePatientAccessToken: async () =>
+    window.sessionStorage.getItem("mediconnect.patient.local_token"),
   registerPatientHospitalIdProvider: (provider: (() => number | null) | null) => {
     apiMocks.hospitalIdProvider = provider;
   },
@@ -50,181 +59,179 @@ vi.mock("./lib/api", () => ({
 
 describe("Patient Portal App", () => {
   beforeEach(() => {
+    window.sessionStorage.clear();
     msalAuthState.isAuthenticated = false;
     msalAuthState.inProgress = "none";
     msalAuthState.accounts = [];
     apiMocks.getCurrentPrincipal.mockReset();
-    apiMocks.registerPatient.mockReset();
+    apiMocks.getMyPatientProfile.mockReset();
+    apiMocks.getPatientDashboard.mockReset();
+    apiMocks.registerPatientLocal.mockReset();
+    apiMocks.loginPatientWithPassword.mockReset();
     window.history.pushState({}, "", "/");
   });
 
-  it("renders Patient Portal shell, sign-in controls, and live API health status", async () => {
+  it("renders patient-first public landing page with Sign in and Create account links and no ERP jargon", () => {
     render(<App />);
-    expect(screen.getByText("Patient Portal")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sign In" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create Account" })).toBeInTheDocument();
-    expect(await screen.findByText(/MediConnect API v0\.1\.0 Connected/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Your health, connected\./i })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /Sign in/i })[0]).toHaveAttribute("href", "/login");
+    expect(screen.getAllByRole("link", { name: /Create account/i })[0]).toHaveAttribute(
+      "href",
+      "/register",
+    );
+    expect(screen.queryByText(/Smart ERP/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Argon2id/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Consent Shield/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("note", { name: /Medical emergency notice/i })).toBeInTheDocument();
   });
 
-  it("blocks unauthenticated navigation on protected routes and allows authenticated patients", async () => {
-    window.history.pushState({}, "", "/appointments");
-    apiMocks.getCurrentPrincipal.mockResolvedValue({
-      subject_id: "pat-001",
-      identity_provider: "EntraExternalID",
-      roles: ["Patient"],
-      email: "pat-001@mediconnect.local",
-      display_name: "Synthetic Patient",
-      mfa_verified: false,
-      patient_id: 201,
+  it("supports accessible FAQ accordion and mobile menu on the landing page", () => {
+    render(<App />);
+
+    const googleFaq = screen.getByRole("button", {
+      name: /How does Continue with Google work for patients\?/i,
+    });
+    expect(googleFaq).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(googleFaq);
+    expect(googleFaq).toHaveAttribute("aria-expanded", "true");
+
+    const menuButton = screen.getByRole("button", { name: /Open navigation menu/i });
+    fireEvent.click(menuButton);
+    expect(menuButton).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(menuButton).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("renders Help, Privacy, and Terms public pages", () => {
+    window.history.pushState({}, "", "/help");
+    const { unmount } = render(<App />);
+    expect(screen.getByRole("heading", { name: /How can we help you\?/i })).toBeInTheDocument();
+    unmount();
+
+    window.history.pushState({}, "", "/privacy");
+    const privacyView = render(<App />);
+    expect(
+      screen.getByRole("heading", { name: /MediConnect Patient Privacy Policy/i }),
+    ).toBeInTheDocument();
+    privacyView.unmount();
+
+    window.history.pushState({}, "", "/terms");
+    render(<App />);
+    expect(
+      screen.getByRole("heading", { name: /MediConnect Patient Portal Terms of Use/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("validates and submits registration form on /register", async () => {
+    window.history.pushState({}, "", "/register");
+    apiMocks.registerPatientLocal.mockResolvedValue({
+      message: "If registration is accepted, please check your email for verification instructions.",
+      next_step: "email_verification",
     });
 
-    const { rerender } = render(<App />);
-    expect(screen.getByText(/Sign-in Required \(Microsoft Entra External ID\)/i)).toBeInTheDocument();
+    render(<App />);
+    fireEvent.change(screen.getByLabelText("First name"), { target: { value: "Asha" } });
+    fireEvent.change(screen.getByLabelText("Last name"), { target: { value: "Nair" } });
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "asha@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "StrongPassword!2026" },
+    });
+    fireEvent.change(screen.getByLabelText("Confirm password"), {
+      target: { value: "StrongPassword!2026" },
+    });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /Create account/i }));
 
-    msalAuthState.isAuthenticated = true;
-    msalAuthState.accounts = [{ name: "Synthetic Patient", username: "pat-001@mediconnect.local" }];
-    rerender(<App />);
-
-    expect(await screen.findByRole("button", { name: "Sign Out" })).toBeInTheDocument();
-    expect(await screen.findByText("Appointments & Waiting List")).toBeInTheDocument();
+    expect(await screen.findByText("Check your email")).toBeInTheDocument();
+    expect(apiMocks.registerPatientLocal).toHaveBeenCalledTimes(1);
   });
 
-  it("shows onboarding form on 401 unprovisioned response and provisions patient on submit", async () => {
-    msalAuthState.isAuthenticated = true;
-    msalAuthState.accounts = [{ name: "Asha Nair", username: "asha@example.com" }];
+  it("redirects unauthenticated user from protected /dashboard to /login", async () => {
+    window.history.pushState({}, "", "/dashboard");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
+  });
 
-    apiMocks.getCurrentPrincipal
-      .mockRejectedValueOnce(
-        new ApiRequestError({
-          message: "User account is not provisioned.",
-          statusCode: 401,
-          errorCode: "authentication_failed",
-          correlationId: "corr-1",
-        }),
-      )
-      .mockResolvedValueOnce({
-        user_id: 10,
-        subject_id: "pat-new-001",
-        identity_provider: "EntraExternalID",
-        roles: ["Patient"],
-        email: "asha@example.com",
-        display_name: "Asha Nair",
-        account_status: "Active",
-        mfa_verified: false,
-        patient_id: 501,
-      });
+  it("renders calm personalized dashboard for authenticated patient with completed onboarding", async () => {
+    window.sessionStorage.setItem("mediconnect.patient.local_token", "fake-jwt-token");
+    window.history.pushState({}, "", "/dashboard");
 
-    apiMocks.registerPatient.mockResolvedValue({
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
       user_id: 10,
-      patient_id: 501,
-      subject_id: "pat-new-001",
+      subject_id: "local-user:10",
       identity_provider: "EntraExternalID",
+      roles: ["Patient"],
       email: "asha@example.com",
       display_name: "Asha Nair",
       account_status: "Active",
-      roles: ["Patient"],
-      already_registered: false,
+      mfa_verified: false,
+      patient_id: 201,
+      hospital_memberships: [],
+    });
+    apiMocks.getMyPatientProfile.mockResolvedValue({
+      patient_id: 201,
+      user_id: 10,
+      first_name: "Asha",
+      last_name: "Nair",
+      date_of_birth: "1994-08-15",
+      phone: "+91 98765 43210",
+      onboarding_completed: true,
+      profile_completion: 100,
+      is_active: true,
+      created_at: "2026-12-30T08:00:00Z",
+      updated_at: "2026-12-30T08:00:00Z",
+    });
+    apiMocks.getPatientDashboard.mockResolvedValue({
+      patient: {
+        patient_id: 201,
+        display_name: "Asha Nair",
+        first_name: "Asha",
+        last_name: "Nair",
+        email: "asha@example.com",
+        email_verified: true,
+        onboarding_completed: true,
+        profile_completion: 100,
+      },
+      statistics: {
+        upcoming_appointments: 0,
+        total_appointments: 0,
+        prescriptions: 0,
+        medical_records: 0,
+      },
+      next_appointment: null,
+      unread_notifications_count: 0,
+      recent_notifications: [],
     });
 
     render(<App />);
-
-    expect(
-      await screen.findByText(/Complete Your MediConnect Patient Profile/i),
-    ).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: "Asha" } });
-    fireEvent.change(screen.getByLabelText(/Last name/i), { target: { value: "Nair" } });
-    fireEvent.click(screen.getByLabelText(/I acknowledge the MediConnect Privacy Notice/i));
-    fireEvent.click(screen.getByRole("button", { name: /Complete Registration/i }));
-
     await waitFor(() => {
-      expect(apiMocks.registerPatient).toHaveBeenCalledWith({
-        first_name: "Asha",
-        last_name: "Nair",
-        privacy_notice_accepted: true,
-        sms_reminders_consent: false,
-        email_reminders_consent: false,
-      });
+      expect(screen.getByText(/Good (morning|afternoon|evening), Asha\./i)).toBeInTheDocument();
     });
-
-    expect(await screen.findByText(/Patient Identity Provisioned \(Asha Nair\)/i)).toBeInTheDocument();
+    expect(screen.getByText("Your next appointment")).toBeInTheDocument();
+    expect(screen.getByText("No upcoming appointments")).toBeInTheDocument();
+    expect(screen.queryByText("Complete your patient profile")).not.toBeInTheDocument();
   });
 
-  it("rejects non-Patient roles and inactive Patient accounts in PatientRouteGuard", async () => {
-    msalAuthState.isAuthenticated = true;
-    msalAuthState.accounts = [{ name: "Staff User", username: "staff@hospital.local" }];
-    window.history.pushState({}, "", "/appointments");
-
-    apiMocks.getCurrentPrincipal.mockResolvedValueOnce({
+  it("blocks Doctor role from accessing Patient Portal protected routes", async () => {
+    window.sessionStorage.setItem("mediconnect.patient.local_token", "doctor-token");
+    window.history.pushState({}, "", "/dashboard");
+    apiMocks.getCurrentPrincipal.mockResolvedValue({
+      user_id: 50,
       subject_id: "doc-001",
       identity_provider: "EntraID",
       roles: ["Doctor"],
-      email: "doc@hospital.local",
-      display_name: "Dr. Staff",
+      email: "doc@hospital.org",
+      display_name: "Dr. Rao",
       account_status: "Active",
       mfa_verified: true,
+      doctor_id: 5,
+      hospital_memberships: [],
     });
-    const { unmount } = render(<App />);
+
+    render(<App />);
     expect(await screen.findByText("Patient Access Required")).toBeInTheDocument();
-    unmount();
-
-    apiMocks.getCurrentPrincipal.mockResolvedValueOnce({
-      subject_id: "pat-disabled",
-      identity_provider: "EntraExternalID",
-      roles: ["Patient"],
-      email: "pat@mediconnect.local",
-      display_name: "Disabled Patient",
-      account_status: "Disabled",
-      mfa_verified: false,
-      patient_id: 99,
-    });
-    render(<App />);
-    expect(await screen.findByText("Patient Account Inactive")).toBeInTheDocument();
-  });
-
-  it("switches patient hospital context cleanly without blocking global self-service overview", async () => {
-    msalAuthState.isAuthenticated = true;
-    msalAuthState.accounts = [{ name: "Multi Patient", username: "multi-pat@mediconnect.local" }];
-    window.history.pushState({}, "", "/");
-    apiMocks.getCurrentPrincipal.mockResolvedValue({
-      user_id: 25,
-      patient_id: 300,
-      subject_id: "pat-multi",
-      identity_provider: "EntraExternalID",
-      roles: ["Patient"],
-      email: "multi-pat@mediconnect.local",
-      display_name: "Multi Patient",
-      account_status: "Active",
-      mfa_verified: false,
-      hospital_memberships: [
-        {
-          hospital_id: 1,
-          hospital_code: "HOSP_A",
-          hospital_name: "Hospital A",
-          hospital_status: "Active",
-          role: "Patient",
-          is_active: true,
-        },
-        {
-          hospital_id: 2,
-          hospital_code: "HOSP_B",
-          hospital_name: "Hospital B",
-          hospital_status: "Active",
-          role: "Patient",
-          is_active: true,
-        },
-      ],
-    });
-
-    render(<App />);
-    expect(await screen.findByText(/Patient Identity Provisioned \(Multi Patient\)/i)).toBeInTheDocument();
-    const selector = await screen.findByLabelText("Active Hospital");
-    expect(apiMocks.hospitalIdProvider?.()).toBeNull();
-
-    fireEvent.change(selector, { target: { value: "1" } });
-    await waitFor(() => expect(apiMocks.hospitalIdProvider?.()).toBe(1));
-
-    fireEvent.change(selector, { target: { value: "2" } });
-    await waitFor(() => expect(apiMocks.hospitalIdProvider?.()).toBe(2));
   });
 });

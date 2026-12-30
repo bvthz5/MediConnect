@@ -1,3 +1,130 @@
 @import "tailwindcss";
 @import "@mediconnect/shared-config/tokens.css";
 @source "../../../packages/ui/src";
+
+:root {
+  --mc-primary: #087f75;
+  --mc-primary-hover: #066b63;
+  --mc-primary-soft: #eaf7f5;
+  --mc-heading: #12304a;
+  --mc-body: #526575;
+  --mc-muted: #5f7180;
+  --mc-border: #e2e8eb;
+  --mc-surface: #ffffff;
+  --mc-bg: #f5f8fa;
+  --mc-success: #087f5b;
+  --mc-warning: #a86413;
+  --mc-danger: #c43c45;
+  --mc-radius-card: 16px;
+  --mc-shadow-soft: 0 1px 2px rgba(18, 48, 74, 0.04), 0 8px 24px -12px rgba(18, 48, 74, 0.08);
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--mc-bg);
+  color: var(--mc-heading);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Purposeful, restrained motion */
+@keyframes mc-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mc-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mc-check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.mc-animate-fade-in {
+  animation: mc-fade-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-animate-fade-up {
+  animation: mc-fade-up 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-animate-hero {
+  animation: mc-fade-up 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-animate-check {
+  animation: mc-check-pop 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mc-reveal {
+  opacity: 0;
+  transform: translateY(16px);
+  transition:
+    opacity 450ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 450ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition-delay: var(--mc-delay, 0ms);
+}
+
+.mc-reveal[data-visible="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.mc-card-elevate {
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease,
+    box-shadow 200ms ease;
+}
+
+.mc-card-elevate:hover {
+  transform: translateY(-2px);
+  border-color: rgba(8, 127, 117, 0.32);
+  box-shadow: 0 10px 28px -14px rgba(18, 48, 74, 0.14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .mc-reveal {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  .mc-card-elevate:hover {
+    transform: none !important;
+  }
+  .mc-animate-fade-in,
+  .mc-animate-fade-up,
+  .mc-animate-hero,
+  .mc-animate-check {
+    animation: none !important;
+    transition: none !important;
+  }
+}

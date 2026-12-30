@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import DomainValidationError
+from app.modules.audit.models import AuditEvent
 
 GLOBAL_AUDIT_EVENT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
@@ -80,6 +81,23 @@ def record_global_audit_event(
         )
     normalized_entity_id = entity_id.strip()[:80] if entity_id and entity_id.strip() else None
 
+    normalized_correlation = _normalize_correlation_id(correlation_id)
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "sqlite":
+        session.add(
+            AuditEvent(
+                actor_user_id=actor_user_id,
+                event_type=normalized_type,
+                entity_name=normalized_entity,
+                entity_id=normalized_entity_id,
+                event_summary=normalized_summary,
+                correlation_id=(
+                    uuid.UUID(normalized_correlation) if normalized_correlation else None
+                ),
+            )
+        )
+        return
+
     session.execute(
         _RECORD_GLOBAL_AUDIT_SQL,
         {
@@ -88,6 +106,6 @@ def record_global_audit_event(
             "entity_name": normalized_entity,
             "entity_id": normalized_entity_id,
             "event_summary": normalized_summary,
-            "correlation_id": _normalize_correlation_id(correlation_id),
+            "correlation_id": normalized_correlation,
         },
     )

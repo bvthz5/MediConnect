@@ -24,6 +24,9 @@ EmailTemplateKey = Literal[
     "doctor_local_activation",
     "password_reset",
     "password_changed",
+    "patient_email_verification",
+    "patient_password_reset",
+    "patient_password_changed",
     "welcome",
     "invitation_reminder",
     "account_suspended",
@@ -68,6 +71,24 @@ SUPPORTED_TEMPLATE_METADATA: dict[EmailTemplateKey, dict[str, str]] = {
         "label": "Doctor Password Changed",
         "eyebrow": "Security Notice",
         "file": "password_changed.html",
+        "requires_cta_url": "false",
+    },
+    "patient_email_verification": {
+        "label": "Patient Email Verification",
+        "eyebrow": "Patient Onboarding",
+        "file": "patient_email_verification.html",
+        "requires_cta_url": "true",
+    },
+    "patient_password_reset": {
+        "label": "Patient Password Reset",
+        "eyebrow": "Account Security",
+        "file": "patient_password_reset.html",
+        "requires_cta_url": "true",
+    },
+    "patient_password_changed": {
+        "label": "Patient Password Changed",
+        "eyebrow": "Security Notice",
+        "file": "patient_password_changed.html",
         "requires_cta_url": "false",
     },
     "invitation_reminder": {
@@ -246,6 +267,8 @@ def build_sample_template_context(
         "doctor_invitation",
         "doctor_local_activation",
         "password_reset",
+        "patient_email_verification",
+        "patient_password_reset",
         "invitation_reminder",
     )
     base_url = (
@@ -353,6 +376,24 @@ def render_email_template(
             f"Your {brand_name} Doctor Portal password has been changed.",
             "",
         ),
+        "patient_email_verification": (
+            f"Verify your {brand_name} account",
+            f"Verify your {brand_name} email address",
+            f"Verify your email address to activate your {brand_name} patient account.",
+            "Verify Email Address",
+        ),
+        "patient_password_reset": (
+            f"Reset your {brand_name} Patient Portal password",
+            "Reset your Patient Portal password",
+            f"Use this single-use link to reset your {brand_name} Patient Portal password.",
+            "Reset Password",
+        ),
+        "patient_password_changed": (
+            f"Your {brand_name} Patient Portal password was updated",
+            "Password updated",
+            f"Your {brand_name} Patient Portal password has been changed.",
+            "",
+        ),
         "invitation_reminder": (
             f"Reminder: Complete your {hospital_name} invitation on {brand_name}",
             f"Reminder: Pending invitation for {hospital_name}",
@@ -393,16 +434,38 @@ def render_email_template(
         "doctor_local_activation",
         "password_reset",
         "password_changed",
+        "patient_email_verification",
+        "patient_password_reset",
+        "patient_password_changed",
+    )
+    is_patient_template = template_key in (
+        "patient_email_verification",
+        "patient_password_reset",
+        "patient_password_changed",
     )
     detail_rows: list[tuple[str, str]] = []
-    if template_key not in ("password_reset", "password_changed"):
+    if template_key not in (
+        "password_reset",
+        "password_changed",
+        "patient_email_verification",
+        "patient_password_reset",
+        "patient_password_changed",
+    ):
         detail_rows.append(("Hospital", hospital_name))
         if hospital_code:
             detail_rows.append(("Hospital Code", hospital_code))
         detail_rows.append(("Assigned Role", role_name))
+    elif is_patient_template:
+        detail_rows.append(("Account Type", "MediConnect Patient"))
     if recipient_email:
         detail_rows.append(("Account Email", recipient_email))
-    if template_key not in ("password_reset", "password_changed"):
+    if template_key not in (
+        "password_reset",
+        "password_changed",
+        "patient_email_verification",
+        "patient_password_reset",
+        "patient_password_changed",
+    ):
         detail_rows.append(("Invited By", inviter_name))
     detail_rows.append(
         (

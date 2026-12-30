@@ -67,6 +67,30 @@ export const patientProfileFormSchema = z.object({
     .refine((val) => val === "" || PHONE_REGEX.test(val), {
       message: "Enter a valid phone number (e.g. +91 98765 43210).",
     }),
+  gender: z.string().trim().max(30).optional().or(z.literal("")),
+  preferred_language: z.string().trim().max(40).optional().or(z.literal("")),
+  address_line1: z.string().trim().max(250).optional().or(z.literal("")),
+  address_line2: z.string().trim().max(250).optional().or(z.literal("")),
+  city: z.string().trim().max(100).optional().or(z.literal("")),
+  district: z.string().trim().max(100).optional().or(z.literal("")),
+  state: z.string().trim().max(100).optional().or(z.literal("")),
+  postal_code: z.string().trim().max(20).optional().or(z.literal("")),
+  country: z.string().trim().max(100).optional().or(z.literal("")),
+  emergency_contact_name: z.string().trim().max(150).optional().or(z.literal("")),
+  emergency_contact_relationship: z.string().trim().max(60).optional().or(z.literal("")),
+  emergency_contact_phone: z
+    .string()
+    .trim()
+    .max(20, "Emergency phone must be 20 characters or fewer.")
+    .refine((val) => val === "" || PHONE_REGEX.test(val), {
+      message: "Enter a valid emergency contact phone number.",
+    })
+    .optional()
+    .or(z.literal("")),
+  blood_group: z.string().trim().max(10).optional().or(z.literal("")),
+  known_allergies_note: z.string().trim().max(1000).optional().or(z.literal("")),
+  chronic_conditions_note: z.string().trim().max(1000).optional().or(z.literal("")),
+  current_medications_note: z.string().trim().max(1000).optional().or(z.literal("")),
 });
 
 export type PatientProfileFormValues = z.infer<typeof patientProfileFormSchema>;

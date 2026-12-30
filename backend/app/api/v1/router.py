@@ -11,6 +11,7 @@ from app.modules.documents.router import router as documents_router
 from app.modules.hospital.router import router as hospital_router
 from app.modules.identity.doctor_auth_router import router as doctor_auth_router
 from app.modules.identity.hospital_admin_auth_router import router as hospital_admin_auth_router
+from app.modules.identity.patient_auth_router import router as patient_auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.messaging.router import router as messaging_router
 from app.modules.notification.router import router as notification_router
@@ -26,6 +27,7 @@ api_v1_router = APIRouter()
 api_v1_router.include_router(health_router)
 api_v1_router.include_router(doctor_auth_router)
 api_v1_router.include_router(hospital_admin_auth_router)
+api_v1_router.include_router(patient_auth_router)
 api_v1_router.include_router(identity_router)
 api_v1_router.include_router(hospital_router)
 api_v1_router.include_router(doctor_router)

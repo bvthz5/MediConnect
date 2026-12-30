@@ -21,6 +21,7 @@ from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.local_jwt import (
     LOCAL_ADMIN_JWT_AUDIENCE,
     LOCAL_JWT_ISSUER,
+    LOCAL_PATIENT_JWT_AUDIENCE,
     verify_local_access_token,
 )
 from app.core.logging import get_logger
@@ -150,11 +151,15 @@ class TokenVerifier:
             "google_oauth" if raw_auth_method == "google_oauth" else "local_password"
         )
         audience = str(verified.get("aud") or "")
-        roles = (
-            frozenset({RoleName.HOSPITAL_ADMIN})
-            if audience == LOCAL_ADMIN_JWT_AUDIENCE
-            else frozenset({RoleName.DOCTOR})
-        )
+        if audience == LOCAL_ADMIN_JWT_AUDIENCE:
+            roles = frozenset({RoleName.HOSPITAL_ADMIN})
+            identity_provider = IdentityProvider.ENTRA_ID
+        elif audience == LOCAL_PATIENT_JWT_AUDIENCE:
+            roles = frozenset({RoleName.PATIENT})
+            identity_provider = IdentityProvider.ENTRA_EXTERNAL_ID
+        else:
+            roles = frozenset({RoleName.DOCTOR})
+            identity_provider = IdentityProvider.ENTRA_ID
 
         subject = f"local-user:{raw_uid}"
         raw_jti = verified.get("jti")
@@ -183,7 +188,7 @@ class TokenVerifier:
 
         return AuthenticatedUser(
             subject_id=subject,
-            identity_provider=IdentityProvider.ENTRA_ID,
+            identity_provider=identity_provider,
             roles=roles,
             email=verified.get("email"),
             display_name=verified.get("name"),

@@ -252,7 +252,7 @@ class AuthActionToken(Base):
         UniqueConstraint("TokenHash", name="UQ_AuthActionToken_TokenHash"),
         CheckConstraint(
             "TokenType IN (N'DoctorActivation', N'HospitalAdminActivation', "
-            "N'PasswordReset', N'LocalAuthEnrollment')",
+            "N'PatientEmailVerification', N'PasswordReset', N'LocalAuthEnrollment')",
             name="CK_AuthActionToken_TokenType",
         ),
         CheckConstraint(

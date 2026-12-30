@@ -271,6 +271,25 @@ export interface PatientProfile {
   last_name: string;
   date_of_birth: string | null;
   phone: string | null;
+  gender?: string | null;
+  preferred_language?: string | null;
+  address_line1?: string | null;
+  address_line2?: string | null;
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  country?: string | null;
+  emergency_contact_name?: string | null;
+  emergency_contact_relationship?: string | null;
+  emergency_contact_phone?: string | null;
+  blood_group?: string | null;
+  known_allergies_note?: string | null;
+  chronic_conditions_note?: string | null;
+  current_medications_note?: string | null;
+  onboarding_completed?: boolean;
+  onboarding_completed_at?: string | null;
+  profile_completion?: number;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -281,6 +300,22 @@ export interface PatientProfileUpdateRequest {
   last_name?: string;
   date_of_birth?: string | null;
   phone?: string | null;
+  gender?: string | null;
+  preferred_language?: string | null;
+  address_line1?: string | null;
+  address_line2?: string | null;
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  country?: string | null;
+  emergency_contact_name?: string | null;
+  emergency_contact_relationship?: string | null;
+  emergency_contact_phone?: string | null;
+  blood_group?: string | null;
+  known_allergies_note?: string | null;
+  chronic_conditions_note?: string | null;
+  current_medications_note?: string | null;
 }
 
 export type ConsentType = "PrivacyNotice" | "SmsReminders" | "EmailReminders";
@@ -3020,4 +3055,179 @@ export interface PrescriptionSafetyScreenResponse {
   allergy_status: AllergyAssessmentStatus;
   screening_notice: string | null;
   warnings: PrescriptionSafetyWarning[];
+}
+
+// ============================================================
+// PATIENT PORTAL PHASE 1 AUTH, ONBOARDING, DASHBOARD & NOTIFS
+// ============================================================
+
+export interface PatientLocalRegisterRequest {
+  full_name: string;
+  email: string;
+  password: string;
+  confirm_password: string;
+  privacy_consent: boolean;
+  terms_consent: boolean;
+}
+
+export interface PatientLocalRegisterResponse {
+  message: string;
+  next_step: "email_verification" | "login";
+}
+
+export interface PatientVerifyEmailRequest {
+  token: string;
+}
+
+export interface PatientVerifyEmailResponse {
+  status: "verified" | "already_verified";
+  message: string;
+}
+
+export interface PatientResendVerificationRequest {
+  email: string;
+}
+
+export interface PatientGenericMessageResponse {
+  status: string;
+  message: string;
+}
+
+export interface PatientPasswordLoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface PatientLoginResponse {
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  user_id: number;
+  patient_id: number;
+  email: string;
+  display_name: string;
+  auth_method: "local_password" | "google_oauth";
+  onboarding_completed: boolean;
+}
+
+export interface PatientForgotPasswordRequest {
+  email: string;
+}
+
+export interface PatientResetPasswordRequest {
+  token: string;
+  new_password: string;
+  confirm_password: string;
+}
+
+export interface PatientChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+  confirm_password: string;
+}
+
+export interface PatientChangePasswordResponse {
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  message: string;
+}
+
+export interface PatientGoogleOAuthConfigResponse {
+  enabled: boolean;
+}
+
+export interface PatientGoogleOAuthAuthorizeResponse {
+  authorize_url: string;
+  state: string;
+}
+
+export interface PatientGoogleOAuthCallbackRequest {
+  code: string;
+  state: string;
+}
+
+export interface PatientOnboardingRequest {
+  first_name: string;
+  last_name: string;
+  date_of_birth: string;
+  phone: string;
+  gender?: string | null;
+  preferred_language?: string | null;
+  address_line1?: string | null;
+  address_line2?: string | null;
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  country?: string | null;
+  emergency_contact_name?: string | null;
+  emergency_contact_relationship?: string | null;
+  emergency_contact_phone?: string | null;
+  blood_group?: string | null;
+  known_allergies_note?: string | null;
+  chronic_conditions_note?: string | null;
+  current_medications_note?: string | null;
+  privacy_notice_accepted: boolean;
+  sms_reminders_consent: boolean;
+  email_reminders_consent: boolean;
+}
+
+export interface PatientProfileCompletionResponse {
+  percentage: number;
+  onboarding_completed: boolean;
+  completed_fields: string[];
+  missing_fields: string[];
+}
+
+export interface PatientDashboardPatientSummary {
+  patient_id: number;
+  display_name: string;
+  first_name: string;
+  last_name: string;
+  email: string | null;
+  email_verified: boolean;
+  onboarding_completed: boolean;
+  profile_completion: number;
+}
+
+export interface PatientDashboardStatistics {
+  upcoming_appointments: number;
+  total_appointments: number;
+  prescriptions: number;
+  medical_records: number;
+}
+
+export interface PatientNextAppointmentSummary {
+  appointment_id: number;
+  doctor_name: string;
+  hospital_name: string;
+  department_name: string | null;
+  scheduled_at: string;
+  appointment_mode: string;
+  status: string;
+}
+
+export interface PatientNotificationItem {
+  notification_id: number;
+  notification_type: string;
+  channel: string;
+  status: string;
+  scheduled_at: string;
+  created_at: string;
+  read_at: string | null;
+  is_read: boolean;
+}
+
+export interface PatientNotificationsResponse {
+  unread_count: number;
+  items: PatientNotificationItem[];
+}
+
+export interface PatientDashboardResponse {
+  patient: PatientDashboardPatientSummary;
+  statistics: PatientDashboardStatistics;
+  next_appointment: PatientNextAppointmentSummary | null;
+  unread_notifications_count: number;
+  recent_notifications: PatientNotificationItem[];
 }
