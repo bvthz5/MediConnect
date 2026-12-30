@@ -216,3 +216,27 @@ def test_doctor_notifications_aggregates_doctor_scoped_events_and_enforces_isola
     assert inv_only.status_code == 200
     assert len(inv_only.json()["items"]) == 1
     assert inv_only.json()["items"][0]["target_route"] == "/investigations"
+
+
+def test_notification_queries_compile_for_mssql_without_is_1_or_is_0() -> None:
+    """Verify BIT filters in notifications compile to = 1 / = 0 on MSSQL (not IS 1 / IS 0)."""
+    from sqlalchemy import false, select, true
+    from sqlalchemy.dialects import mssql
+
+    from app.modules.messaging.models import ThreadMessage
+    from app.modules.notification.models import HospitalAnnouncement
+
+    ann_sql = str(
+        select(HospitalAnnouncement.announcement_id)
+        .where(HospitalAnnouncement.is_active == true())
+        .compile(dialect=mssql.dialect())
+    )
+    msg_sql = str(
+        select(ThreadMessage.message_id)
+        .where(ThreadMessage.is_read == false())
+        .compile(dialect=mssql.dialect())
+    )
+    assert "IS 1" not in ann_sql
+    assert "= 1" in ann_sql
+    assert "IS 0" not in msg_sql
+    assert "= 0" in msg_sql

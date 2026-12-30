@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy import or_, select
+from sqlalchemy import false, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AuthorizationError
@@ -211,7 +211,7 @@ def list_my_doctor_notifications(
             select(HospitalAnnouncement)
             .where(
                 HospitalAnnouncement.hospital_id == hospital_id,
-                HospitalAnnouncement.is_active.is_(True),
+                HospitalAnnouncement.is_active == true(),
                 HospitalAnnouncement.target_audience.in_(("All", "Doctors")),
                 or_(
                     HospitalAnnouncement.expires_at.is_(None),
@@ -254,7 +254,7 @@ def list_my_doctor_notifications(
             ConversationThread.hospital_id == hospital_id,
             ConversationThread.doctor_id == doctor_id,
             ThreadMessage.sender_role == "Patient",
-            ThreadMessage.is_read.is_(False),
+            ThreadMessage.is_read == false(),
         )
         .order_by(ThreadMessage.sent_at.desc())
         .limit(10)
@@ -327,7 +327,7 @@ def list_my_hospital_announcements(
             select(HospitalAnnouncement)
             .where(
                 HospitalAnnouncement.hospital_id == context.hospital_id,
-                HospitalAnnouncement.is_active.is_(True),
+                HospitalAnnouncement.is_active == true(),
                 HospitalAnnouncement.target_audience.in_(("All", "Doctors")),
                 or_(
                     HospitalAnnouncement.expires_at.is_(None),
