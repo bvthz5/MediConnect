@@ -86,6 +86,12 @@ pnpm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
+
+# MediConnect local uploaded documents
+.local_documents/
+backend/.local_documents/
+
+
 # Docker / Local Data Volumes & Database Backups
 .docker-data/
 azurite-data/
