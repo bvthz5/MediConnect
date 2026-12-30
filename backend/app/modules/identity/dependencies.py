@@ -30,7 +30,7 @@ def get_identity_service(
     return IdentityService(repository=repository, session=session)
 
 
-async def get_current_principal(
+def get_current_principal(
     token_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     service: Annotated[IdentityService, Depends(get_identity_service)],
     correlation_id: Annotated[str, Depends(get_correlation_id)],
