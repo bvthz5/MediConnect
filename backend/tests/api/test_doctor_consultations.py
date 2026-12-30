@@ -439,8 +439,8 @@ def test_soap_note_and_digital_attestation_finalization(
         slot = AppointmentSlot(
             hospital_id=HOSPITAL_A,
             doctor_id=101,
-            start_at=datetime(2026, 12, 31, 10, 0),
-            end_at=datetime(2026, 12, 31, 10, 30),
+            start_at=datetime(2027, 8, 15, 10, 0),
+            end_at=datetime(2027, 8, 15, 10, 30),
             slot_status="Booked",
         )
         db.add(slot)
