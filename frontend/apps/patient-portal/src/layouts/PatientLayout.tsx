@@ -6,11 +6,16 @@ import { usePatientAuth } from "../auth/PatientAuthContext";
 import { BrandMark } from "../components/ui/BrandMark";
 import {
   BellIcon,
+  CalendarIcon,
+  FileTextIcon,
   HelpCircleIcon,
   HomeIcon,
+  HospitalIcon,
   LogOutIcon,
   MenuIcon,
+  PillIcon,
   SettingsIcon,
+  StethoscopeIcon,
   UserIcon,
   XIcon,
   type IconProps,
@@ -28,6 +33,11 @@ interface NavItem {
 
 const PRIMARY_NAV_ITEMS: NavItem[] = [
   { label: "Overview", mobileLabel: "Home", href: "/dashboard", icon: HomeIcon },
+  { label: "Hospitals", mobileLabel: "Hospitals", href: "/hospitals", icon: HospitalIcon },
+  { label: "Find Doctors", mobileLabel: "Doctors", href: "/doctors", icon: StethoscopeIcon },
+  { label: "Appointments", mobileLabel: "Visits", href: "/appointments", icon: CalendarIcon },
+  { label: "Medical Records", mobileLabel: "Records", href: "/medical-records", icon: FileTextIcon },
+  { label: "Prescriptions", mobileLabel: "Rx", href: "/prescriptions", icon: PillIcon },
   {
     label: "Notifications",
     mobileLabel: "Alerts",
@@ -79,6 +89,8 @@ export function PatientLayout() {
 
   const isNavActive = (href: string) =>
     location.pathname === href ||
+    (href === "/hospitals" && location.pathname.startsWith("/hospitals/")) ||
+    (href === "/doctors" && location.pathname.startsWith("/doctors/")) ||
     (href === "/profile" && location.pathname === "/profile/edit");
 
   return (

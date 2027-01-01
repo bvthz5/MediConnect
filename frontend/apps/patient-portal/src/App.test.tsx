@@ -234,4 +234,31 @@ describe("Patient Portal App", () => {
     render(<App />);
     expect(await screen.findByText("Patient Access Required")).toBeInTheDocument();
   });
+
+  it("shows friendly cancellation feedback when Google OAuth returns access_denied", async () => {
+    window.history.pushState({}, "", "/auth/google/callback?error=access_denied");
+    render(<App />);
+    expect(await screen.findByText(/You cancelled Google sign-in/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Back to sign in/i })).toHaveAttribute("href", "/login");
+  });
+
+  it("validates login email client-side and surfaces backend error alerts safely", async () => {
+    window.history.pushState({}, "", "/login");
+    apiMocks.loginPatientWithPassword.mockRejectedValue(new Error("Invalid email or password."));
+
+    render(<App />);
+    const emailInput = screen.getByLabelText(/Email address/i);
+    const passwordInput = screen.getByLabelText(/^Password$/i);
+    const submitBtn = screen.getByRole("button", { name: /^Sign in$/i });
+
+    fireEvent.change(emailInput, { target: { value: "invalid-email" } });
+    fireEvent.change(passwordInput, { target: { value: "SomePassword123!" } });
+    fireEvent.click(submitBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/valid email address/i);
+    expect(apiMocks.loginPatientWithPassword).not.toHaveBeenCalled();
+
+    fireEvent.change(emailInput, { target: { value: "patient@example.com" } });
+    fireEvent.click(submitBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid email or password.");
+  });
 });

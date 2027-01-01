@@ -23,6 +23,11 @@ describe("@mediconnect/api-client", () => {
     expect(isHospitalScopedApiPath("/api/v1/identity/register/patient")).toBe(false);
     expect(isHospitalScopedApiPath("/api/v1/patients/me")).toBe(false);
     expect(isHospitalScopedApiPath("https://api.mediconnect.local/api/v1/patients/me/consents")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/patients/hospitals")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/patients/hospitals/1")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/patients/hospitals?city=Kochi")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/patients/doctors")).toBe(false);
+    expect(isHospitalScopedApiPath("/api/v1/patients/doctors/5")).toBe(false);
     // SuperAdmin platform-wide endpoints never require hospital selection
     expect(isHospitalScopedApiPath("/api/v1/platform")).toBe(false);
     expect(isHospitalScopedApiPath("/api/v1/platform/dashboard?days=30")).toBe(false);
@@ -116,6 +121,22 @@ describe("@mediconnect/api-client", () => {
       hospitalId: undefined,
       auth: "Bearer token-user-a",
     });
+
+    // Patient hospital discovery endpoints work without an active hospital selected
+    activeHospitalId = null;
+    await client.listPatientHospitals({ city: "Kochi" });
+    expect(capturedHeaders.at(-1)).toEqual({
+      url: "/api/v1/patients/hospitals",
+      hospitalId: undefined,
+      auth: "Bearer token-user-a",
+    });
+    await client.getPatientHospitalDetail(1);
+    expect(capturedHeaders.at(-1)).toEqual({
+      url: "/api/v1/patients/hospitals/1",
+      hospitalId: undefined,
+      auth: "Bearer token-user-a",
+    });
+    activeHospitalId = 2;
 
     // Missing hospital context fails closed for hospital-scoped endpoints
     activeHospitalId = null;

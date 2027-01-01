@@ -693,3 +693,194 @@ def test_patient_google_oauth_works_after_registration(
     body: dict[str, Any] = cb2.json()
     assert body["auth_method"] == "google_oauth"
     assert body["email"] == "google.patient@example.com"
+
+
+def test_patient_active_roles_query_compiles_valid_tsql_without_is_one() -> None:
+    """Regression test for P0.1: BIT columns must compile to `= 1`, never `IS 1`, on MSSQL."""
+    from sqlalchemy import select
+    from sqlalchemy.dialects import mssql
+
+    from app.modules.identity.models import Role, UserRole
+
+    stmt = (
+        select(Role.role_name)
+        .join(UserRole, UserRole.role_id == Role.role_id)
+        .where(UserRole.user_id == 1, UserRole.is_active == True)  # noqa: E712
+    )
+    compiled = str(stmt.compile(dialect=mssql.dialect()))
+    assert "IS 1" not in compiled.upper()
+    assert "[UserRole].[IsActive] = 1" in compiled
+
+
+def test_patient_login_error_cases_lockout_disabled_and_logout(
+    patient_portal_env: tuple[TestClient, sessionmaker[Session], CapturingEmailProvider, Settings],
+) -> None:
+    client, sf, email_provider, _settings = patient_portal_env
+
+    # Register and verify a synthetic patient
+    client.post(
+        "/api/v1/auth/patient/register",
+        json={
+            "full_name": "Kiran Rao",
+            "email": "kiran.rao@example.com",
+            "password": "StrongPassword!2026",
+            "confirm_password": "StrongPassword!2026",
+            "privacy_consent": True,
+            "terms_consent": True,
+        },
+    )
+    verify_token = _extract_token_from_email(email_provider.sent[0])
+    client.post("/api/v1/auth/patient/verify-email", json={"token": verify_token})
+
+    # Unknown account and wrong password return identical 401 message (enumeration-resistant)
+    unknown_resp = client.post(
+        "/api/v1/auth/patient/login",
+        json={"email": "nobody@example.com", "password": "WrongPassword!1"},
+    )
+    wrong_pw_resp = client.post(
+        "/api/v1/auth/patient/login",
+        json={"email": "kiran.rao@example.com", "password": "WrongPassword!1"},
+    )
+    assert unknown_resp.status_code == 401
+    assert wrong_pw_resp.status_code == 401
+    assert unknown_resp.json()["message"] == wrong_pw_resp.json()["message"]
+
+    # Invalid request schema -> 422
+    bad_schema_resp = client.post(
+        "/api/v1/auth/patient/login",
+        json={"email": "not-an-email", "password": ""},
+    )
+    assert bad_schema_resp.status_code == 422
+
+    # Valid login succeeds
+    ok_resp = client.post(
+        "/api/v1/auth/patient/login",
+        json={"email": "kiran.rao@example.com", "password": "StrongPassword!2026"},
+    )
+    assert ok_resp.status_code == 200
+    token = ok_resp.json()["access_token"]
+    assert (
+        client.get("/api/v1/identity/me", headers={"Authorization": f"Bearer {token}"}).status_code
+        == 200
+    )
+
+    # Logout revokes token
+    logout_resp = client.post(
+        "/api/v1/identity/logout",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert logout_resp.status_code == 200
+    assert (
+        client.get("/api/v1/identity/me", headers={"Authorization": f"Bearer {token}"}).status_code
+        == 401
+    )
+
+    # Invalid/tampered bearer token -> 401
+    assert (
+        client.get(
+            "/api/v1/identity/me",
+            headers={"Authorization": "Bearer invalid.jwt.token"},
+        ).status_code
+        == 401
+    )
+
+    # Disabled account -> 403
+    with sf() as db:
+        db.execute(
+            text(
+                "UPDATE UserAccount SET AccountStatus = 'Disabled' "
+                "WHERE Email = 'kiran.rao@example.com'"
+            )
+        )
+        db.commit()
+    disabled_resp = client.post(
+        "/api/v1/auth/patient/login",
+        json={"email": "kiran.rao@example.com", "password": "StrongPassword!2026"},
+    )
+    assert disabled_resp.status_code == 403
+
+
+def test_patient_google_oauth_security_and_error_cases(
+    patient_portal_env: tuple[TestClient, sessionmaker[Session], CapturingEmailProvider, Settings],
+) -> None:
+    client, sf, email_provider, settings = patient_portal_env
+
+    # Config & authorize URL checks
+    cfg_resp = client.get("/api/v1/auth/patient/google/config")
+    assert cfg_resp.status_code == 200
+    assert cfg_resp.json()["enabled"] is True
+
+    auth_resp = client.get("/api/v1/auth/patient/google/authorize")
+    assert auth_resp.status_code == 200
+    auth_query = parse_qs(urlparse(auth_resp.json()["authorize_url"]).query)
+    assert auth_query["redirect_uri"] == ["http://localhost:5173/auth/google/callback"]
+    assert auth_query["scope"] == ["openid email profile"]
+
+    # Invalid state -> 401
+    bad_state_resp = client.post(
+        "/api/v1/auth/patient/google/callback",
+        json={"code": "some-code", "state": "forged-state"},
+    )
+    assert bad_state_resp.status_code == 401
+
+    # Replay of consumed state -> 401
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key()
+
+    class _FakeSigningKey:
+        key = public_key
+
+    class _FakeJwksClient:
+        def get_signing_key_from_jwt(self, _token: str) -> _FakeSigningKey:
+            return _FakeSigningKey()
+
+    nonce_val = auth_query["nonce"][0]
+
+    def _unverified_email_transport(_request: httpx.Request) -> httpx.Response:
+        now = datetime.now(UTC)
+        id_token = jwt.encode(
+            {
+                "iss": "https://accounts.google.com",
+                "aud": settings.google_client_id,
+                "sub": "google-sub-unverified",
+                "email": "unverified.google@example.com",
+                "email_verified": False,
+                "nonce": nonce_val,
+                "iat": int(now.timestamp()),
+                "exp": int((now + timedelta(minutes=5)).timestamp()),
+            },
+            private_key,
+            algorithm="RS256",
+        )
+        return httpx.Response(200, json={"id_token": id_token})
+
+    fake_http = httpx.Client(transport=httpx.MockTransport(_unverified_email_transport))
+    fake_jwks = _FakeJwksClient()
+
+    def _override_google_service() -> Generator[PatientAuthService, None, None]:
+        db = sf()
+        try:
+            yield PatientAuthService(
+                session=db,
+                settings=settings,
+                email_service=MediConnectEmailService(settings=settings, provider=email_provider),
+                http_client=fake_http,
+                jwks_client=fake_jwks,  # type: ignore[arg-type]
+            )
+        finally:
+            db.close()
+
+    client.app.dependency_overrides[get_patient_auth_service] = _override_google_service  # type: ignore[attr-defined]
+
+    unverified_cb = client.post(
+        "/api/v1/auth/patient/google/callback",
+        json={"code": "code-unverified", "state": auth_resp.json()["state"]},
+    )
+    assert unverified_cb.status_code == 401
+
+    # Replaying the exact same state is rejected
+    replay_cb = client.post(
+        "/api/v1/auth/patient/google/callback",
+        json={"code": "code-unverified", "state": auth_resp.json()["state"]},
+    )
+    assert replay_cb.status_code == 401

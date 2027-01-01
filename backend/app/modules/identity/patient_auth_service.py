@@ -169,7 +169,7 @@ class PatientAuthService:
         rows = self._session.execute(
             select(Role.role_name)
             .join(UserRole, UserRole.role_id == Role.role_id)
-            .where(UserRole.user_id == user_id, UserRole.is_active.is_(True))
+            .where(UserRole.user_id == user_id, UserRole.is_active == True)  # noqa: E712
         ).scalars()
         return set(rows)
 

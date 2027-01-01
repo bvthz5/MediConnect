@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePatientAuth } from "../../auth/PatientAuthContext";
 import { AnimatedPage, SkeletonLoader } from "../../components/Motion";
-import { Button, EmptyState, ErrorState, PageHeader } from "../../components/ui/Primitives";
+import { Alert, Button, EmptyState, ErrorState, PageHeader } from "../../components/ui/Primitives";
 import { patientApiClient } from "../../lib/api";
 
 export function PatientNotificationsPage() {
@@ -79,6 +79,12 @@ export function PatientNotificationsPage() {
           ) : undefined
         }
       />
+
+      {(markReadMutation.isError || markAllMutation.isError) && (
+        <Alert tone="error">
+          Unable to update notification status. Please try again.
+        </Alert>
+      )}
 
       {data.items.length === 0 ? (
         <EmptyState

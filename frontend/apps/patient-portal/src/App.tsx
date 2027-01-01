@@ -11,14 +11,20 @@ import { PatientLoginPage } from "./features/auth/PatientLoginPage";
 import { PatientRegisterPage } from "./features/auth/PatientRegisterPage";
 import { PatientResetPasswordPage } from "./features/auth/PatientResetPasswordPage";
 import { PatientVerifyEmailPage } from "./features/auth/PatientVerifyEmailPage";
+import { PatientAppointmentsPage } from "./features/appointments/PatientAppointmentsPage";
 import { PatientDashboardPage } from "./features/dashboard/PatientDashboardPage";
+import { PatientDoctorDetailPage } from "./features/doctors/PatientDoctorDetailPage";
+import { PatientDoctorsPage } from "./features/doctors/PatientDoctorsPage";
+import { PatientHospitalDetailPage } from "./features/hospitals/PatientHospitalDetailPage";
+import { PatientHospitalsPage } from "./features/hospitals/PatientHospitalsPage";
 import { PatientLandingPage } from "./features/landing/PatientLandingPage";
 import { PatientHelpPage } from "./features/legal/PatientHelpPage";
 import { PatientPrivacyPage } from "./features/legal/PatientPrivacyPage";
 import { PatientTermsPage } from "./features/legal/PatientTermsPage";
+import { PatientMedicalRecordsPage } from "./features/medical-records/PatientMedicalRecordsPage";
 import { PatientNotificationsPage } from "./features/notifications/PatientNotificationsPage";
 import { PatientOnboardingPage } from "./features/onboarding/PatientOnboardingPage";
-import { PlannedFeaturePage } from "./features/planned/PlannedFeaturePage";
+import { PatientPrescriptionsPage } from "./features/prescriptions/PatientPrescriptionsPage";
 import { PatientProfilePage } from "./features/profile/PatientProfilePage";
 import { PatientSettingsPage } from "./features/settings/PatientSettingsPage";
 import { PatientLayout } from "./layouts/PatientLayout";
@@ -118,10 +124,15 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/hospitals"
                   element={
                     <PatientRouteGuard>
-                      <PlannedFeaturePage
-                        title="Participating Hospitals"
-                        summary="Browse active MediConnect hospitals, departments, and available clinical services."
-                      />
+                      <PatientHospitalsPage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/hospitals/:hospitalId"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientHospitalDetailPage />
                     </PatientRouteGuard>
                   }
                 />
@@ -129,10 +140,15 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/doctors"
                   element={
                     <PatientRouteGuard>
-                      <PlannedFeaturePage
-                        title="Find a Doctor"
-                        summary="Search doctors by hospital, department, and specialization."
-                      />
+                      <PatientDoctorsPage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/doctors/:doctorId"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientDoctorDetailPage />
                     </PatientRouteGuard>
                   }
                 />
@@ -140,10 +156,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/appointments"
                   element={
                     <PatientRouteGuard>
-                      <PlannedFeaturePage
-                        title="My Appointments"
-                        summary="View, book, and manage your outpatient hospital visits."
-                      />
+                      <PatientAppointmentsPage />
                     </PatientRouteGuard>
                   }
                 />
@@ -151,10 +164,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/medical-records"
                   element={
                     <PatientRouteGuard>
-                      <PlannedFeaturePage
-                        title="Health Records"
-                        summary="View your authorized consultation summaries and clinical documents."
-                      />
+                      <PatientMedicalRecordsPage />
                     </PatientRouteGuard>
                   }
                 />
@@ -162,10 +172,7 @@ export function App({ msal = msalInstance }: AppProps) {
                   path="/prescriptions"
                   element={
                     <PatientRouteGuard>
-                      <PlannedFeaturePage
-                        title="Prescriptions"
-                        summary="View doctor-issued electronic prescriptions and medication instructions."
-                      />
+                      <PatientPrescriptionsPage />
                     </PatientRouteGuard>
                   }
                 />

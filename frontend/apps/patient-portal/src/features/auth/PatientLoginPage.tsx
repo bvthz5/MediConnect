@@ -67,7 +67,9 @@ export function PatientLoginPage() {
   };
 
   const handleGoogleLogin = async () => {
+    if (googleLoading) return;
     setError(null);
+    clearAuthError();
     setGoogleLoading(true);
     try {
       const { authorize_url } = await patientApiClient.authorizePatientGoogle();

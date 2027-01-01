@@ -205,11 +205,26 @@ import type {
   PlatformUserListResponse,
   PlatformUserRestoreRequest,
   PlatformUserRoleAssignRequest,
+  PatientAppointmentItem,
+  PatientAppointmentListResponse,
+  PatientAvailableSlotsResponse,
+  PatientBookAppointmentRequest,
+  PatientCancelAppointmentRequest,
   PatientChangePasswordRequest,
   PatientChangePasswordResponse,
   PatientDashboardResponse,
+  PatientDoctorDetailResponse,
+  PatientDoctorDirectoryQuery,
+  PatientDoctorDirectoryResponse,
   PatientForgotPasswordRequest,
   PatientGenericMessageResponse,
+  PatientHospitalDetailResponse,
+  PatientHospitalDirectoryQuery,
+  PatientHospitalDirectoryResponse,
+  PatientMedicalRecordDetailResponse,
+  PatientMedicalRecordListResponse,
+  PatientPrescriptionListResponse,
+  PatientPrescriptionSummary,
   PatientGoogleOAuthAuthorizeResponse,
   PatientGoogleOAuthCallbackRequest,
   PatientGoogleOAuthConfigResponse,
@@ -262,6 +277,8 @@ const GLOBAL_OR_SELF_SCOPED_PREFIXES = [
   "/api/v1/identity/register/patient",
   "/api/v1/identity/invitations/accept",
   "/api/v1/patients/me",
+  "/api/v1/patients/hospitals",
+  "/api/v1/patients/doctors",
   "/api/v1/platform",
 ] as const;
 
@@ -1025,6 +1042,60 @@ export interface MediConnectApiClient {
   getPatientNotifications: (limit?: number) => Promise<PatientNotificationsResponse>;
   markPatientNotificationRead: (notificationId: number) => Promise<PatientNotificationItem>;
   markAllPatientNotificationsRead: () => Promise<PatientNotificationsResponse>;
+  listPatientHospitals: (
+    query?: PatientHospitalDirectoryQuery,
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientHospitalDirectoryResponse>;
+  getPatientHospitalDetail: (
+    hospitalId: number,
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientHospitalDetailResponse>;
+  listPatientDoctors: (
+    query?: PatientDoctorDirectoryQuery,
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientDoctorDirectoryResponse>;
+  getPatientDoctorDetail: (
+    doctorId: number,
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientDoctorDetailResponse>;
+  getPatientDoctorSlots: (
+    doctorId: number,
+    hospitalId: number,
+    params?: { from_date?: string; to_date?: string },
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientAvailableSlotsResponse>;
+  listMyPatientAppointments: (
+    params?: { timeframe?: "upcoming" | "past" | "all"; status?: string; page?: number; page_size?: number },
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientAppointmentListResponse>;
+  bookMyPatientAppointment: (
+    payload: PatientBookAppointmentRequest,
+  ) => Promise<PatientAppointmentItem>;
+  getMyPatientAppointment: (
+    appointmentId: number,
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientAppointmentItem>;
+  cancelMyPatientAppointment: (
+    appointmentId: number,
+    payload?: PatientCancelAppointmentRequest,
+  ) => Promise<PatientAppointmentItem>;
+  listMyMedicalRecords: (
+    params?: { hospital_id?: number; page?: number; page_size?: number },
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientMedicalRecordListResponse>;
+  getMyMedicalRecordDetail: (
+    consultationId: number,
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientMedicalRecordDetailResponse>;
+  listMyPrescriptions: (
+    params?: { hospital_id?: number; page?: number; page_size?: number },
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientPrescriptionListResponse>;
+  getMyPrescriptionDetail: (
+    prescriptionId: number,
+    options?: { signal?: AbortSignal },
+  ) => Promise<PatientPrescriptionSummary>;
+  downloadMyPrescriptionPdf: (prescriptionId: number) => Promise<Blob>;
 }
 
 /**
@@ -3225,6 +3296,176 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     async markAllPatientNotificationsRead(): Promise<PatientNotificationsResponse> {
       const response = await http.post<PatientNotificationsResponse>(
         "/api/v1/patients/me/notifications/read-all",
+      );
+      return response.data;
+    },
+    async listPatientHospitals(
+      query: PatientHospitalDirectoryQuery = {},
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientHospitalDirectoryResponse> {
+      const cleanParams: Record<string, string | number> = {};
+      if (query.q?.trim()) cleanParams.q = query.q.trim();
+      if (query.city?.trim()) cleanParams.city = query.city.trim();
+      if (query.district?.trim()) cleanParams.district = query.district.trim();
+      if (query.hospital_type?.trim()) cleanParams.hospital_type = query.hospital_type.trim();
+      if (typeof query.department_id === "number") cleanParams.department_id = query.department_id;
+      if (typeof query.specialization_id === "number") {
+        cleanParams.specialization_id = query.specialization_id;
+      }
+      if (typeof query.page === "number") cleanParams.page = query.page;
+      if (typeof query.page_size === "number") cleanParams.page_size = query.page_size;
+
+      const response = await http.get<PatientHospitalDirectoryResponse>(
+        "/api/v1/patients/hospitals",
+        {
+          params: cleanParams,
+          signal: options?.signal,
+        },
+      );
+      return response.data;
+    },
+    async getPatientHospitalDetail(
+      hospitalId: number,
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientHospitalDetailResponse> {
+      const response = await http.get<PatientHospitalDetailResponse>(
+        `/api/v1/patients/hospitals/${hospitalId}`,
+        { signal: options?.signal },
+      );
+      return response.data;
+    },
+    async listPatientDoctors(
+      query: PatientDoctorDirectoryQuery = {},
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientDoctorDirectoryResponse> {
+      const cleanParams: Record<string, string | number | boolean> = {};
+      if (query.q?.trim()) cleanParams.q = query.q.trim();
+      if (typeof query.hospital_id === "number") cleanParams.hospital_id = query.hospital_id;
+      if (typeof query.department_id === "number") cleanParams.department_id = query.department_id;
+      if (typeof query.specialization_id === "number") {
+        cleanParams.specialization_id = query.specialization_id;
+      }
+      if (query.online_only) cleanParams.online_only = true;
+      if (typeof query.page === "number") cleanParams.page = query.page;
+      if (typeof query.page_size === "number") cleanParams.page_size = query.page_size;
+
+      const response = await http.get<PatientDoctorDirectoryResponse>(
+        "/api/v1/patients/doctors",
+        {
+          params: cleanParams,
+          signal: options?.signal,
+        },
+      );
+      return response.data;
+    },
+    async getPatientDoctorDetail(
+      doctorId: number,
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientDoctorDetailResponse> {
+      const response = await http.get<PatientDoctorDetailResponse>(
+        `/api/v1/patients/doctors/${doctorId}`,
+        { signal: options?.signal },
+      );
+      return response.data;
+    },
+    async getPatientDoctorSlots(
+      doctorId: number,
+      hospitalId: number,
+      params: { from_date?: string; to_date?: string } = {},
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientAvailableSlotsResponse> {
+      const response = await http.get<PatientAvailableSlotsResponse>(
+        `/api/v1/patients/doctors/${doctorId}/slots`,
+        {
+          params: { hospital_id: hospitalId, ...params },
+          signal: options?.signal,
+        },
+      );
+      return response.data;
+    },
+    async listMyPatientAppointments(
+      params: { timeframe?: "upcoming" | "past" | "all"; status?: string; page?: number; page_size?: number } = {},
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientAppointmentListResponse> {
+      const response = await http.get<PatientAppointmentListResponse>(
+        "/api/v1/patients/me/appointments",
+        { params, signal: options?.signal },
+      );
+      return response.data;
+    },
+    async bookMyPatientAppointment(
+      payload: PatientBookAppointmentRequest,
+    ): Promise<PatientAppointmentItem> {
+      const response = await http.post<PatientAppointmentItem>(
+        "/api/v1/patients/me/appointments",
+        payload,
+      );
+      return response.data;
+    },
+    async getMyPatientAppointment(
+      appointmentId: number,
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientAppointmentItem> {
+      const response = await http.get<PatientAppointmentItem>(
+        `/api/v1/patients/me/appointments/${appointmentId}`,
+        { signal: options?.signal },
+      );
+      return response.data;
+    },
+    async cancelMyPatientAppointment(
+      appointmentId: number,
+      payload: PatientCancelAppointmentRequest = {},
+    ): Promise<PatientAppointmentItem> {
+      const response = await http.post<PatientAppointmentItem>(
+        `/api/v1/patients/me/appointments/${appointmentId}/cancel`,
+        payload,
+      );
+      return response.data;
+    },
+    async listMyMedicalRecords(
+      params: { hospital_id?: number; page?: number; page_size?: number } = {},
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientMedicalRecordListResponse> {
+      const response = await http.get<PatientMedicalRecordListResponse>(
+        "/api/v1/patients/me/medical-records",
+        { params, signal: options?.signal },
+      );
+      return response.data;
+    },
+    async getMyMedicalRecordDetail(
+      consultationId: number,
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientMedicalRecordDetailResponse> {
+      const response = await http.get<PatientMedicalRecordDetailResponse>(
+        `/api/v1/patients/me/medical-records/${consultationId}`,
+        { signal: options?.signal },
+      );
+      return response.data;
+    },
+    async listMyPrescriptions(
+      params: { hospital_id?: number; page?: number; page_size?: number } = {},
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientPrescriptionListResponse> {
+      const response = await http.get<PatientPrescriptionListResponse>(
+        "/api/v1/patients/me/prescriptions",
+        { params, signal: options?.signal },
+      );
+      return response.data;
+    },
+    async getMyPrescriptionDetail(
+      prescriptionId: number,
+      options?: { signal?: AbortSignal },
+    ): Promise<PatientPrescriptionSummary> {
+      const response = await http.get<PatientPrescriptionSummary>(
+        `/api/v1/patients/me/prescriptions/${prescriptionId}`,
+        { signal: options?.signal },
+      );
+      return response.data;
+    },
+    async downloadMyPrescriptionPdf(prescriptionId: number): Promise<Blob> {
+      const response = await http.get<Blob>(
+        `/api/v1/patients/me/prescriptions/${prescriptionId}/pdf`,
+        { responseType: "blob" },
       );
       return response.data;
     },

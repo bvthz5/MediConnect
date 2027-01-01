@@ -18,7 +18,11 @@ export function PatientGoogleCallbackPage() {
 
     const oauthError = searchParams.get("error");
     if (oauthError) {
-      setError("Google sign-in was cancelled or denied.");
+      setError(
+        oauthError === "access_denied"
+          ? "You cancelled Google sign-in. No changes were made to your account."
+          : "Google sign-in could not be completed. Please try again.",
+      );
       return;
     }
 

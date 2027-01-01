@@ -6,8 +6,12 @@ import {
   ArrowRightIcon,
   BellIcon,
   CalendarIcon,
+  FileTextIcon,
   HelpCircleIcon,
+  HospitalIcon,
+  PillIcon,
   SettingsIcon,
+  StethoscopeIcon,
   UserIcon,
 } from "../../components/ui/Icons";
 import { EmptyState, ErrorState, ProgressIndicator } from "../../components/ui/Primitives";
@@ -83,6 +87,36 @@ export function PatientDashboardPage() {
   const showProfileCompletion = patient.profile_completion < 100;
 
   const quickActions = [
+    {
+      title: "Explore hospitals",
+      description: "Browse participating hospitals, departments, and specializations.",
+      to: "/hospitals",
+      icon: HospitalIcon,
+    },
+    {
+      title: "Find doctors",
+      description: "Search active doctors by hospital, specialty, or telehealth.",
+      to: "/doctors",
+      icon: StethoscopeIcon,
+    },
+    {
+      title: "My appointments",
+      description: "Book available slots and manage your scheduled visits.",
+      to: "/appointments",
+      icon: CalendarIcon,
+    },
+    {
+      title: "Health records",
+      description: "Review finalized consultation summaries from past visits.",
+      to: "/medical-records",
+      icon: FileTextIcon,
+    },
+    {
+      title: "Prescriptions",
+      description: "View issued medications and download PDF prescriptions.",
+      to: "/prescriptions",
+      icon: PillIcon,
+    },
     {
       title: "My profile & consents",
       description: "Update your contact details and reminder preferences.",
@@ -189,11 +223,25 @@ export function PatientDashboardPage() {
                       {next_appointment.appointment_mode}
                     </p>
                   </div>
+                  <Link
+                    to="/appointments"
+                    className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl border border-[#E2E8EB] bg-white px-4 py-2 text-xs font-semibold text-[#12304A] hover:bg-[#F5F8FA]"
+                  >
+                    View details
+                  </Link>
                 </div>
               ) : (
                 <EmptyState
                   title="No upcoming appointments"
-                  description="When participating hospitals enable online appointment booking, your confirmed visits will appear here."
+                  description="You have no upcoming scheduled visits. Find a doctor to book an available slot."
+                  action={
+                    <Link
+                      to="/doctors"
+                      className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-[#087F75] px-4 py-2 text-xs font-semibold text-white hover:bg-[#066B63]"
+                    >
+                      Find a doctor
+                    </Link>
+                  }
                 />
               )}
             </div>

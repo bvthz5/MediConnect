@@ -9,6 +9,10 @@ from app.core.config import Settings, get_settings
 from app.database.session import bind_global_patient_session_context, get_db_session
 from app.modules.identity.dependencies import require_principal_roles
 from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.patient.appointments_service import PatientAppointmentsService
+from app.modules.patient.clinical_records_service import PatientClinicalRecordsService
+from app.modules.patient.doctor_discovery_service import PatientDoctorDiscoveryService
+from app.modules.patient.hospital_discovery_service import PatientHospitalDiscoveryService
 from app.modules.patient.repository import PatientRepositoryProtocol, SqlPatientRepository
 from app.modules.patient.service import PatientService
 from app.shared.constants.roles import RoleName
@@ -41,6 +45,34 @@ def get_patient_service(
 ) -> PatientService:
     """Provide the PatientService for profile and consent management."""
     return PatientService(repository=repository, session=session)
+
+
+def get_patient_hospital_discovery_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> PatientHospitalDiscoveryService:
+    """Provide the read-only PatientHospitalDiscoveryService."""
+    return PatientHospitalDiscoveryService(session=session)
+
+
+def get_patient_doctor_discovery_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> PatientDoctorDiscoveryService:
+    """Provide the read-only PatientDoctorDiscoveryService."""
+    return PatientDoctorDiscoveryService(session=session)
+
+
+def get_patient_appointments_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> PatientAppointmentsService:
+    """Provide the PatientAppointmentsService."""
+    return PatientAppointmentsService(session=session)
+
+
+def get_patient_clinical_records_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> PatientClinicalRecordsService:
+    """Provide the read-only PatientClinicalRecordsService."""
+    return PatientClinicalRecordsService(session=session)
 
 
 def get_source_ip(request: Request) -> str:

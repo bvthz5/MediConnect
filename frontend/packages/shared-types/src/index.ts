@@ -3371,3 +3371,246 @@ export interface PatientDashboardResponse {
   unread_notifications_count: number;
   recent_notifications: PatientNotificationItem[];
 }
+
+export interface PatientHospitalDepartmentSummary {
+  department_id: number;
+  department_name: string;
+  description: string | null;
+}
+
+export interface PatientHospitalSpecializationSummary {
+  specialization_id: number;
+  specialization_name: string;
+  description: string | null;
+}
+
+export interface PatientHospitalDirectoryItem {
+  hospital_id: number;
+  hospital_name: string;
+  hospital_type: string | null;
+  logo_url: string | null;
+  short_description: string | null;
+  city: string | null;
+  district: string | null;
+  state: string | null;
+  departments: PatientHospitalDepartmentSummary[];
+  specializations: PatientHospitalSpecializationSummary[];
+}
+
+export interface PatientHospitalDirectoryFilterOptions {
+  cities: string[];
+  districts: string[];
+  hospital_types: string[];
+  departments: PatientHospitalDepartmentSummary[];
+  specializations: PatientHospitalSpecializationSummary[];
+}
+
+export interface PatientHospitalDirectoryQuery {
+  q?: string;
+  city?: string;
+  district?: string;
+  hospital_type?: string;
+  department_id?: number;
+  specialization_id?: number;
+  page?: number;
+  page_size?: number;
+}
+
+export interface PatientHospitalDirectoryResponse {
+  items: PatientHospitalDirectoryItem[];
+  meta: PaginationMeta;
+  filters: PatientHospitalDirectoryFilterOptions;
+}
+
+export interface PatientHospitalDetailResponse {
+  hospital_id: number;
+  hospital_name: string;
+  hospital_type: string | null;
+  description: string | null;
+  logo_url: string | null;
+  phone: string | null;
+  email: string | null;
+  website: string | null;
+  line1: string | null;
+  line2: string | null;
+  city: string | null;
+  district: string | null;
+  state: string | null;
+  country: string | null;
+  postal_code: string | null;
+  timezone: string;
+  departments: PatientHospitalDepartmentSummary[];
+  specializations: PatientHospitalSpecializationSummary[];
+}
+
+export interface PatientDoctorHospitalAffiliation {
+  hospital_id: number;
+  hospital_name: string;
+  is_online_enabled: boolean;
+}
+
+export interface PatientDoctorDirectoryItem {
+  doctor_id: number;
+  full_name: string;
+  qualifications: string | null;
+  experience_years: number | null;
+  languages_spoken: string[];
+  profile_summary: string | null;
+  is_online_enabled: boolean;
+  hospitals: PatientDoctorHospitalAffiliation[];
+  departments: PatientHospitalDepartmentSummary[];
+  specializations: PatientHospitalSpecializationSummary[];
+}
+
+export interface PatientDoctorDirectoryFilterOptions {
+  hospitals: PatientDoctorHospitalAffiliation[];
+  departments: PatientHospitalDepartmentSummary[];
+  specializations: PatientHospitalSpecializationSummary[];
+}
+
+export interface PatientDoctorDirectoryQuery {
+  q?: string;
+  hospital_id?: number;
+  department_id?: number;
+  specialization_id?: number;
+  online_only?: boolean;
+  page?: number;
+  page_size?: number;
+}
+
+export interface PatientDoctorDirectoryResponse {
+  items: PatientDoctorDirectoryItem[];
+  meta: PaginationMeta;
+  filters: PatientDoctorDirectoryFilterOptions;
+}
+
+export interface PatientDoctorDetailResponse {
+  doctor_id: number;
+  full_name: string;
+  qualifications: string | null;
+  experience_years: number | null;
+  languages_spoken: string[];
+  profile_summary: string | null;
+  is_online_enabled: boolean;
+  hospitals: PatientDoctorHospitalAffiliation[];
+  departments: PatientHospitalDepartmentSummary[];
+  specializations: PatientHospitalSpecializationSummary[];
+}
+
+export interface PatientAvailableSlotItem {
+  slot_id: number;
+  start_at: string;
+  end_at: string;
+}
+
+export interface PatientAvailableSlotsResponse {
+  doctor_id: number;
+  doctor_name: string;
+  hospital_id: number;
+  hospital_name: string;
+  timezone: string;
+  is_online_enabled: boolean;
+  items: PatientAvailableSlotItem[];
+}
+
+export interface PatientBookAppointmentRequest {
+  hospital_id: number;
+  doctor_id: number;
+  slot_id: number;
+  appointment_mode: "InPerson" | "Online";
+}
+
+export interface PatientCancelAppointmentRequest {
+  reason?: string | null;
+}
+
+export interface PatientAppointmentItem {
+  appointment_id: number;
+  hospital_id: number;
+  hospital_name: string;
+  hospital_timezone: string;
+  doctor_id: number;
+  doctor_name: string;
+  doctor_qualifications: string | null;
+  slot_id: number;
+  start_at: string;
+  end_at: string;
+  appointment_mode: string;
+  appointment_status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PatientAppointmentListResponse {
+  items: PatientAppointmentItem[];
+  meta: PaginationMeta;
+}
+
+export interface PatientConsultationNoteSummary {
+  note_id: number;
+  version_no: number;
+  note_status: string;
+  note_text: string;
+  created_at: string;
+}
+
+export interface PatientMedicalRecordItem {
+  consultation_id: number;
+  appointment_id: number;
+  hospital_id: number;
+  hospital_name: string;
+  doctor_id: number;
+  doctor_name: string;
+  doctor_qualifications: string | null;
+  started_at: string;
+  completed_at: string | null;
+  notes_count: number;
+  latest_note_preview: string | null;
+}
+
+export interface PatientMedicalRecordDetailResponse {
+  consultation_id: number;
+  appointment_id: number;
+  hospital_id: number;
+  hospital_name: string;
+  doctor_id: number;
+  doctor_name: string;
+  doctor_qualifications: string | null;
+  started_at: string;
+  completed_at: string | null;
+  notes: PatientConsultationNoteSummary[];
+}
+
+export interface PatientMedicalRecordListResponse {
+  items: PatientMedicalRecordItem[];
+  meta: PaginationMeta;
+}
+
+export interface PatientPrescriptionItemDetail {
+  prescription_item_id: number;
+  medication_name: string;
+  dosage: string;
+  frequency: string;
+  duration: string | null;
+  instructions: string | null;
+  display_order: number;
+}
+
+export interface PatientPrescriptionSummary {
+  prescription_id: number;
+  prescription_number: string;
+  consultation_id: number;
+  hospital_id: number;
+  hospital_name: string;
+  doctor_id: number;
+  doctor_name: string;
+  prescribed_at: string;
+  prescription_status: string;
+  items_count: number;
+  items: PatientPrescriptionItemDetail[];
+}
+
+export interface PatientPrescriptionListResponse {
+  items: PatientPrescriptionSummary[];
+  meta: PaginationMeta;
+}
