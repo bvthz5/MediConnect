@@ -1,12 +1,16 @@
 import { ApiRequestError } from "@mediconnect/api-client";
-import type { PatientAppointmentItem } from "@mediconnect/shared-types";
+import type {
+  PatientAppointmentItem,
+  PatientTelehealthSessionResponse,
+} from "@mediconnect/shared-types";
+import { TelehealthVideoRoom } from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AnimatedPage, SkeletonLoader } from "../../components/Motion";
 import { CalendarIcon } from "../../components/ui/Icons";
 import { Alert, Button, EmptyState, ErrorState, PageHeader } from "../../components/ui/Primitives";
-import { patientApiClient } from "../../lib/api";
+import { getEffectivePatientAccessToken, patientApiClient } from "../../lib/api";
 
 function formatSlotTime(iso: string): string {
   const dt = new Date(iso);
@@ -56,6 +60,9 @@ export function PatientAppointmentsPage() {
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [activeTelehealthSession, setActiveTelehealthSession] =
+    useState<PatientTelehealthSessionResponse | null>(null);
+  const [joiningAppointmentId, setJoiningAppointmentId] = useState<number | null>(null);
 
   const slotsQuery = useQuery({
     queryKey: ["patient-doctor-slots", bookingDoctorId, bookingHospitalId],
@@ -116,6 +123,21 @@ export function PatientAppointmentsPage() {
     },
   });
 
+  const handleJoinVideoCall = async (appointmentId: number) => {
+    setActionError(null);
+    setJoiningAppointmentId(appointmentId);
+    try {
+      const session = await patientApiClient.getPatientAppointmentTelehealthSession(appointmentId);
+      setActiveTelehealthSession(session);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Unable to join telehealth video call.",
+      );
+    } finally {
+      setJoiningAppointmentId(null);
+    }
+  };
+
   const items: PatientAppointmentItem[] = appointmentsQuery.data?.items ?? [];
   const meta = appointmentsQuery.data?.meta;
 
@@ -137,6 +159,18 @@ export function PatientAppointmentsPage() {
 
       {bookingSuccess && <Alert tone="success">{bookingSuccess}</Alert>}
       {actionError && <Alert tone="error">{actionError}</Alert>}
+
+      {activeTelehealthSession && (
+        <TelehealthVideoRoom
+          appointmentId={activeTelehealthSession.appointment_id}
+          roomRef={activeTelehealthSession.provider_session_ref}
+          selfRole="patient"
+          peerLabel={activeTelehealthSession.doctor_name}
+          apiBaseUrl={import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"}
+          getAccessToken={getEffectivePatientAccessToken}
+          onLeave={() => setActiveTelehealthSession(null)}
+        />
+      )}
 
       {/* Slot Booking Flow when navigated from a Doctor */}
       {hasBookingTarget && (
@@ -384,13 +418,24 @@ export function PatientAppointmentsPage() {
                         </Button>
                       </div>
                     ) : (
-                      <Button
-                        variant="secondary"
-                        onClick={() => setCancellingId(appt.appointment_id)}
-                        className="min-h-[38px] px-3.5 py-1.5 text-xs"
-                      >
-                        Cancel visit
-                      </Button>
+                      <>
+                        {appt.appointment_mode === "Online" && (
+                          <Button
+                            loading={joiningAppointmentId === appt.appointment_id}
+                            onClick={() => void handleJoinVideoCall(appt.appointment_id)}
+                            className="min-h-[38px] px-3.5 py-1.5 text-xs"
+                          >
+                            Join Video Call
+                          </Button>
+                        )}
+                        <Button
+                          variant="secondary"
+                          onClick={() => setCancellingId(appt.appointment_id)}
+                          className="min-h-[38px] px-3.5 py-1.5 text-xs"
+                        >
+                          Cancel visit
+                        </Button>
+                      </>
                     )}
                   </div>
                 )}

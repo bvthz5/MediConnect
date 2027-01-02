@@ -2,11 +2,17 @@ import type {
   DoctorTelehealthSessionItem,
   TelehealthSessionStatus,
 } from "@mediconnect/shared-types";
-import { StatePanel, StatusBadge, useTenantContext, type BadgeTone } from "@mediconnect/ui";
+import {
+  StatePanel,
+  StatusBadge,
+  TelehealthVideoRoom,
+  useTenantContext,
+  type BadgeTone,
+} from "@mediconnect/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { doctorApiClient } from "../../lib/api";
+import { doctorApiClient, getEffectiveDoctorAccessToken } from "../../lib/api";
 
 function sessionStatusTone(status: TelehealthSessionStatus | null): BadgeTone {
   switch (status) {
@@ -44,6 +50,7 @@ export function DoctorTelehealthPage() {
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedVideoId, setSelectedVideoId] = useState<string>("");
   const [selectedAudioId, setSelectedAudioId] = useState<string>("");
+  const [inCallAppointmentId, setInCallAppointmentId] = useState<number | null>(null);
 
   const sessionsQuery = useQuery({
     queryKey: ["doctor-telehealth-sessions", selectedHospitalId, statusFilter],
@@ -381,6 +388,18 @@ export function DoctorTelehealthPage() {
                           : "Request ACS Join Token"}
                       </button>
                     )}
+                    {selectedSession.appointment_status === "Booked" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopLocalMedia();
+                          setInCallAppointmentId(selectedSession.appointment_id);
+                        }}
+                        className="rounded-lg bg-[#087F75] px-4 py-2 text-xs font-semibold text-white hover:bg-[#066B63]"
+                      >
+                        Join In-App Video Call
+                      </button>
+                    )}
                     {selectedSession.session_status === "Started" && (
                       <button
                         type="button"
@@ -409,6 +428,21 @@ export function DoctorTelehealthPage() {
                     : "Open Consultations"}
                 </button>
               </div>
+
+              {inCallAppointmentId === selectedSession.appointment_id && (
+                <TelehealthVideoRoom
+                  appointmentId={selectedSession.appointment_id}
+                  roomRef={
+                    selectedSession.provider_session_ref ||
+                    `mc-appt-${selectedSession.appointment_id}`
+                  }
+                  selfRole="doctor"
+                  peerLabel={selectedSession.patient_name}
+                  apiBaseUrl={import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"}
+                  getAccessToken={getEffectiveDoctorAccessToken}
+                  onLeave={() => setInCallAppointmentId(null)}
+                />
+              )}
 
               {/* Pre-Call Device & Media Controls */}
               <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-4 space-y-3">

@@ -2,24 +2,30 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.dependencies import get_correlation_id
+from app.core.dependencies import _get_jwks_provider, get_correlation_id
 from app.core.exceptions import AuthorizationError, DomainValidationError, NotFoundError
+from app.core.security import TokenVerifier
 from app.database.session import get_db_session
 from app.modules.appointment.models import Appointment
 from app.modules.audit.models import AuditEvent
 from app.modules.consultation.models import Consultation
+from app.modules.doctor.models import Doctor
 from app.modules.hospital.context import HospitalContext
 from app.modules.hospital.dependencies import require_doctor_hospital_context
-from app.modules.hospital.models import HospitalPatient
+from app.modules.hospital.models import Hospital, HospitalPatient
+from app.modules.identity.models import UserAccount
+from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.patient.dependencies import require_patient_self_principal
 from app.modules.patient.models import Patient
 from app.modules.scheduling.models import AppointmentSlot
 from app.modules.telehealth.models import TelehealthSession
@@ -29,11 +35,15 @@ from app.modules.telehealth.schemas import (
     DoctorTelehealthSessionItem,
     DoctorTelehealthSessionListResponse,
     DoctorTelehealthSessionStatusUpdateRequest,
+    PatientTelehealthSessionResponse,
     TelehealthSessionStatus,
 )
 from app.shared.constants.roles import RoleName
 
 router = APIRouter(prefix="/telehealth", tags=["Telehealth"])
+
+# In-memory WebRTC signaling rooms keyed by appointment_id -> {role: WebSocket}
+_TELEHEALTH_SIGNALING_ROOMS: dict[int, dict[str, WebSocket]] = {}
 
 _ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "Scheduled": {"Started", "Failed"},
@@ -436,3 +446,185 @@ def issue_telehealth_join_token(
         expires_on=token_response.expires_on,
         recording_enabled=False,
     )
+
+
+@router.get(
+    "/patient/appointments/{appointment_id}",
+    response_model=PatientTelehealthSessionResponse,
+)
+def get_patient_appointment_telehealth_session(
+    appointment_id: int,
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_patient_self_principal)],
+    db: Annotated[Session, Depends(get_db_session)],
+) -> PatientTelehealthSessionResponse:
+    """Return (or initialize) the telehealth video room for the patient's Online appointment."""
+    if principal.patient_id is None or principal.patient_id <= 0:
+        raise NotFoundError("Patient profile was not found.")
+
+    row = db.execute(
+        select(Appointment, AppointmentSlot, Doctor, Hospital)
+        .join(AppointmentSlot, AppointmentSlot.slot_id == Appointment.slot_id)
+        .join(Doctor, Doctor.doctor_id == Appointment.doctor_id)
+        .join(Hospital, Hospital.hospital_id == Appointment.hospital_id)
+        .where(
+            Appointment.appointment_id == appointment_id,
+            Appointment.patient_id == principal.patient_id,
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError("Appointment was not found.")
+
+    appt, slot, doc, hosp = row
+    if appt.appointment_mode != "Online":
+        raise DomainValidationError("Only Online appointments support telehealth video calls.")
+    if appt.appointment_status not in ("Booked", "Completed"):
+        raise DomainValidationError(
+            f"Cannot join telehealth for an appointment with status '{appt.appointment_status}'."
+        )
+
+    session_row = db.execute(
+        select(TelehealthSession).where(
+            TelehealthSession.appointment_id == appt.appointment_id,
+            TelehealthSession.hospital_id == appt.hospital_id,
+        )
+    ).scalar_one_or_none()
+    if session_row is None:
+        room_ref = f"mc-h{appt.hospital_id}-a{appt.appointment_id}-{uuid.uuid4().hex[:12]}"
+        session_row = TelehealthSession(
+            appointment_id=appt.appointment_id,
+            provider_session_ref=room_ref,
+            session_status="Scheduled",
+            scheduled_start_at=slot.start_at,
+            hospital_id=appt.hospital_id,
+        )
+        db.add(session_row)
+        db.commit()
+        db.refresh(session_row)
+
+    raw_doc = f"{doc.first_name.strip()} {doc.last_name.strip()}".strip()
+    doc_name = raw_doc if raw_doc.lower().startswith("dr.") else f"Dr. {raw_doc}"
+    return PatientTelehealthSessionResponse(
+        telehealth_session_id=int(session_row.telehealth_session_id),
+        appointment_id=int(appt.appointment_id),
+        provider_session_ref=session_row.provider_session_ref or "",
+        session_status=session_row.session_status,  # type: ignore[arg-type]
+        doctor_name=doc_name,
+        hospital_name=hosp.hospital_name,
+        start_at=slot.start_at,
+        end_at=slot.end_at,
+        recording_enabled=False,
+    )
+
+
+@router.websocket("/ws/{appointment_id}")
+async def telehealth_signaling_ws(
+    websocket: WebSocket,
+    appointment_id: int,
+    db: Annotated[Session, Depends(get_db_session)],
+    token: Annotated[str, Query()] = "",
+) -> None:
+    """In-app WebRTC signaling WebSocket relaying offers, answers, and ICE candidates."""
+    if not token.strip():
+        await websocket.close(code=4401, reason="Missing authentication token.")
+        return
+
+    settings = get_settings()
+    verifier = TokenVerifier(
+        settings=settings,
+        jwks_provider=_get_jwks_provider(settings.jwks_cache_ttl_seconds),
+    )
+    try:
+        auth_user = await verifier.verify_bearer_token(token.strip())
+    except Exception:
+        await websocket.close(code=4401, reason="Invalid or expired token.")
+        return
+
+    if auth_user.local_user_id is not None:
+        user = db.get(UserAccount, auth_user.local_user_id)
+    else:
+        user = db.execute(
+            select(UserAccount).where(
+                UserAccount.identity_provider == auth_user.identity_provider.value,
+                UserAccount.external_subject_id == auth_user.subject_id,
+            )
+        ).scalar_one_or_none()
+    if user is None:
+        await websocket.close(code=4403, reason="User account not found.")
+        return
+
+    appt = db.get(Appointment, appointment_id)
+    if appt is None or appt.appointment_mode != "Online" or appt.appointment_status != "Booked":
+        await websocket.close(code=4404, reason="Eligible Online appointment not found.")
+        return
+
+    doc = db.get(Doctor, appt.doctor_id)
+    pat = db.get(Patient, appt.patient_id)
+    if doc is not None and user.user_id == doc.user_id:
+        peer_role = "doctor"
+    elif pat is not None and user.user_id == pat.user_id:
+        peer_role = "patient"
+    else:
+        await websocket.close(code=4403, reason="Not authorized for this telehealth room.")
+        return
+
+    await websocket.accept()
+    room = _TELEHEALTH_SIGNALING_ROOMS.setdefault(appointment_id, {})
+    existing_peers = [r for r in room if r != peer_role]
+    room[peer_role] = websocket
+
+    await websocket.send_text(
+        json.dumps(
+            {
+                "type": "room-state",
+                "selfRole": peer_role,
+                "peers": existing_peers,
+            }
+        )
+    )
+    for other_role, other_ws in list(room.items()):
+        if other_role != peer_role:
+            try:
+                await other_ws.send_text(
+                    json.dumps(
+                        {
+                            "type": "peer-joined",
+                            "role": peer_role,
+                            "displayName": user.display_name,
+                        }
+                    )
+                )
+            except Exception:
+                room.pop(other_role, None)
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                payload = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            payload["fromRole"] = peer_role
+            encoded = json.dumps(payload)
+            for other_role, other_ws in list(room.items()):
+                if other_role != peer_role:
+                    try:
+                        await other_ws.send_text(encoded)
+                    except Exception:
+                        room.pop(other_role, None)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if room.get(peer_role) is websocket:
+            room.pop(peer_role, None)
+        if not room:
+            _TELEHEALTH_SIGNALING_ROOMS.pop(appointment_id, None)
+        else:
+            for other_role, other_ws in list(room.items()):
+                try:
+                    await other_ws.send_text(
+                        json.dumps({"type": "peer-left", "role": peer_role})
+                    )
+                except Exception:
+                    room.pop(other_role, None)

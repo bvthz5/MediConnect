@@ -3032,6 +3032,18 @@ export interface DoctorTelehealthJoinTokenResponse {
   recording_enabled: boolean;
 }
 
+export interface PatientTelehealthSessionResponse {
+  telehealth_session_id: number;
+  appointment_id: number;
+  provider_session_ref: string;
+  session_status: TelehealthSessionStatus;
+  doctor_name: string;
+  hospital_name: string;
+  start_at: string;
+  end_at: string;
+  recording_enabled: boolean;
+}
+
 export interface HospitalAnnouncementItem {
   announcement_id: number;
   hospital_id: number;

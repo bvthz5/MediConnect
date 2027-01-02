@@ -42,7 +42,9 @@ class CapturingEmailProvider:
         return EmailProviderVerification(
             provider=self.provider_name,
             configured=True,
-            verified=True,
+            sender_name="MediConnect Test",
+            sender_address="noreply@mediconnect-test.local",
+            connection_status="connected",
             detail="Capturing test provider",
         )
 
@@ -80,6 +82,7 @@ class CapturingEmailProvider:
         return EmailDeliveryStatusResult(
             provider=self.provider_name,
             message_id=message_id,
+            supported=True,
             status="Delivered",
         )
 

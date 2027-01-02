@@ -67,3 +67,17 @@ class DoctorTelehealthJoinTokenResponse(BaseModel):
     token: str
     expires_on: datetime
     recording_enabled: bool = False
+
+
+class PatientTelehealthSessionResponse(BaseModel):
+    """Telehealth room metadata for an authenticated patient's Online appointment."""
+
+    telehealth_session_id: int
+    appointment_id: int
+    provider_session_ref: str
+    session_status: TelehealthSessionStatus
+    doctor_name: str
+    hospital_name: str
+    start_at: datetime
+    end_at: datetime
+    recording_enabled: bool = False

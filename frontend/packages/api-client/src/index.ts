@@ -64,6 +64,7 @@ import type {
   DoctorTelehealthJoinTokenResponse,
   DoctorTelehealthSessionItem,
   DoctorTelehealthSessionListResponse,
+  PatientTelehealthSessionResponse,
   DoctorMfaEnrollResponse,
   DoctorMfaRecoveryRegenerateResponse,
   DoctorMfaRecoveryRequest,
@@ -949,6 +950,9 @@ export interface MediConnectApiClient {
   getDoctorTelehealthJoinToken: (
     sessionId: number,
   ) => Promise<DoctorTelehealthJoinTokenResponse>;
+  getPatientAppointmentTelehealthSession: (
+    appointmentId: number,
+  ) => Promise<PatientTelehealthSessionResponse>;
   getDoctorAnalytics: (params?: {
     date_from?: string;
     date_to?: string;
@@ -3089,6 +3093,14 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     ): Promise<DoctorTelehealthJoinTokenResponse> {
       const response = await http.post<DoctorTelehealthJoinTokenResponse>(
         `/api/v1/telehealth/me/sessions/${sessionId}/join-token`,
+      );
+      return response.data;
+    },
+    async getPatientAppointmentTelehealthSession(
+      appointmentId: number,
+    ): Promise<PatientTelehealthSessionResponse> {
+      const response = await http.get<PatientTelehealthSessionResponse>(
+        `/api/v1/telehealth/patient/appointments/${appointmentId}`,
       );
       return response.data;
     },

@@ -289,6 +289,51 @@ class PatientAppointmentsService:
                 created_at=now,
             )
         )
+        if doc.user_id != principal.user_id:
+            self._session.add(
+                Notification(
+                    recipient_user_id=doc.user_id,
+                    appointment_id=appt.appointment_id,
+                    hospital_id=payload.hospital_id,
+                    notification_type=NotificationType.CONFIRMATION.value,
+                    channel=NotificationChannel.EMAIL.value,
+                    scheduled_at=now,
+                    notification_status=NotificationStatus.SENT.value,
+                    created_at=now,
+                )
+            )
+        if payload.appointment_mode == AppointmentMode.ONLINE.value:
+            reminder_at = max(now, slot.start_at - timedelta(hours=24))
+            reminder_status = (
+                NotificationStatus.SENT.value
+                if reminder_at <= now
+                else NotificationStatus.QUEUED.value
+            )
+            self._session.add(
+                Notification(
+                    recipient_user_id=principal.user_id,
+                    appointment_id=appt.appointment_id,
+                    hospital_id=payload.hospital_id,
+                    notification_type=NotificationType.REMINDER_24H.value,
+                    channel=NotificationChannel.EMAIL.value,
+                    scheduled_at=reminder_at,
+                    notification_status=reminder_status,
+                    created_at=now,
+                )
+            )
+            if doc.user_id != principal.user_id:
+                self._session.add(
+                    Notification(
+                        recipient_user_id=doc.user_id,
+                        appointment_id=appt.appointment_id,
+                        hospital_id=payload.hospital_id,
+                        notification_type=NotificationType.REMINDER_24H.value,
+                        channel=NotificationChannel.EMAIL.value,
+                        scheduled_at=reminder_at,
+                        notification_status=reminder_status,
+                        created_at=now,
+                    )
+                )
         self._session.add(
             AuditEvent(
                 actor_user_id=principal.user_id,
@@ -492,6 +537,20 @@ class PatientAppointmentsService:
                 created_at=now,
             )
         )
+        doc = self._session.get(Doctor, appt.doctor_id)
+        if doc is not None and doc.user_id != principal.user_id:
+            self._session.add(
+                Notification(
+                    recipient_user_id=doc.user_id,
+                    appointment_id=appt.appointment_id,
+                    hospital_id=appt.hospital_id,
+                    notification_type=NotificationType.CANCELLATION.value,
+                    channel=NotificationChannel.EMAIL.value,
+                    scheduled_at=now,
+                    notification_status=NotificationStatus.SENT.value,
+                    created_at=now,
+                )
+            )
         reason_note = f" Reason: {payload.reason.strip()}" if payload.reason else ""
         self._session.add(
             AuditEvent(

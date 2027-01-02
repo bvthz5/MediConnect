@@ -4,6 +4,10 @@ export { StatePanel, type StatePanelProps, type StateVariant } from "./component
 export { StatusBadge, type BadgeTone, type StatusBadgeProps } from "./components/StatusBadge";
 export { SurfaceCard, type SurfaceCardProps } from "./components/SurfaceCard";
 export {
+  TelehealthVideoRoom,
+  type TelehealthVideoRoomProps,
+} from "./components/TelehealthVideoRoom";
+export {
   filterAuthorizedHospitals,
   TenantProvider,
   useTenantContext,
