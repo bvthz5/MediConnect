@@ -9,6 +9,30 @@ import { patientApiClient } from "../../lib/api";
 
 const PAGE_SIZE = 12;
 
+function DoctorAvatar({
+  photoUrl,
+  fullName,
+}: {
+  photoUrl?: string | null;
+  fullName: string;
+}) {
+  const [broken, setBroken] = useState(false);
+  if (photoUrl && !broken) {
+    const src = photoUrl.startsWith("/api/")
+      ? `${import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"}${photoUrl}`
+      : photoUrl;
+    return (
+      <img
+        src={src}
+        alt={fullName}
+        onError={() => setBroken(true)}
+        className="h-12 w-12 shrink-0 rounded-full border border-[#E2E8EB] bg-white object-cover"
+      />
+    );
+  }
+  return <Avatar name={fullName} size="lg" />;
+}
+
 export function PatientDoctorsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -282,7 +306,7 @@ export function PatientDoctorsPage() {
               >
                 <div className="space-y-3.5">
                   <div className="flex items-start gap-3.5">
-                    <Avatar name={doc.full_name} size="lg" />
+                    <DoctorAvatar photoUrl={doc.profile_photo_url} fullName={doc.full_name} />
                     <div className="min-w-0 flex-1">
                       <h2 className="truncate text-base font-semibold text-[#12304A]">
                         {doc.full_name}

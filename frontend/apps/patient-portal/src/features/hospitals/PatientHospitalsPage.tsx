@@ -10,13 +10,18 @@ import { patientApiClient } from "../../lib/api";
 
 const PAGE_SIZE = 12;
 
-function isSafeHttpUrl(raw: string | null | undefined): raw is string {
-  if (!raw) return false;
+function resolveHospitalLogoUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/api/v1/hospital/public/")) {
+    const base = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+    return `${base}${trimmed}`;
+  }
   try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -28,11 +33,12 @@ function HospitalLogo({
   hospitalName: string;
 }) {
   const [broken, setBroken] = useState(false);
+  const resolved = resolveHospitalLogoUrl(logoUrl);
 
-  if (isSafeHttpUrl(logoUrl) && !broken) {
+  if (resolved && !broken) {
     return (
       <img
-        src={logoUrl}
+        src={resolved}
         alt={`${hospitalName} logo`}
         onError={() => setBroken(true)}
         className="h-12 w-12 shrink-0 rounded-xl border border-[#E2E8EB] bg-white object-cover"

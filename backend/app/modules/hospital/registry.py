@@ -20,6 +20,8 @@ KEY_PROFILE_REGISTRATION = "hospital.profile.registration_number"
 KEY_PROFILE_TYPE = "hospital.profile.hospital_type"
 KEY_PROFILE_DESCRIPTION = "hospital.profile.description"
 KEY_PROFILE_LOGO_URL = "hospital.profile.logo_url"
+KEY_PROFILE_IMAGE_BLOB_KEY = "hospital.profile.image_blob_key"
+KEY_PROFILE_IMAGE_CONTENT_TYPE = "hospital.profile.image_content_type"
 KEY_CONTACT_EMAIL = "hospital.contact.email"
 KEY_CONTACT_PHONE = "hospital.contact.phone"
 KEY_CONTACT_WEBSITE = "hospital.contact.website"
@@ -140,6 +142,18 @@ CANONICAL_CONFIG_REGISTRY: dict[str, CanonicalConfigKeySpec] = {
         required=False,
         max_length=500,
         description="HTTPS URL for the hospital facility logo.",
+    ),
+    KEY_PROFILE_IMAGE_BLOB_KEY: CanonicalConfigKeySpec(
+        key=KEY_PROFILE_IMAGE_BLOB_KEY,
+        required=False,
+        max_length=512,
+        description="Internal Blob storage key for uploaded hospital facility image.",
+    ),
+    KEY_PROFILE_IMAGE_CONTENT_TYPE: CanonicalConfigKeySpec(
+        key=KEY_PROFILE_IMAGE_CONTENT_TYPE,
+        required=False,
+        max_length=100,
+        description="MIME content type for uploaded hospital facility image.",
     ),
     KEY_CONTACT_WEBSITE: CanonicalConfigKeySpec(
         key=KEY_CONTACT_WEBSITE,

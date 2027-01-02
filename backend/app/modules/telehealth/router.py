@@ -35,6 +35,7 @@ from app.modules.telehealth.schemas import (
     DoctorTelehealthSessionItem,
     DoctorTelehealthSessionListResponse,
     DoctorTelehealthSessionStatusUpdateRequest,
+    PatientTelehealthSessionListResponse,
     PatientTelehealthSessionResponse,
     TelehealthSessionStatus,
 )
@@ -44,6 +45,26 @@ router = APIRouter(prefix="/telehealth", tags=["Telehealth"])
 
 # In-memory WebRTC signaling rooms keyed by appointment_id -> {role: WebSocket}
 _TELEHEALTH_SIGNALING_ROOMS: dict[int, dict[str, WebSocket]] = {}
+# Active patient incoming-call notification sockets keyed by patient_id
+_PATIENT_CALL_SOCKETS: dict[int, set[WebSocket]] = {}
+
+
+def _format_doc_name(doc: Doctor) -> str:
+    raw_doc = f"{doc.first_name.strip()} {doc.last_name.strip()}".strip()
+    return raw_doc if raw_doc.lower().startswith("dr.") else f"Dr. {raw_doc}"
+
+
+async def _push_patient_call_event(patient_id: int, payload: dict[str, object]) -> None:
+    sockets = list(_PATIENT_CALL_SOCKETS.get(patient_id, set()))
+    if not sockets:
+        return
+    encoded = json.dumps(payload, default=str)
+    for ws in sockets:
+        try:
+            await ws.send_text(encoded)
+        except Exception:
+            _PATIENT_CALL_SOCKETS.get(patient_id, set()).discard(ws)
+
 
 _ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "Scheduled": {"Started", "Failed"},
@@ -295,7 +316,7 @@ def create_or_get_telehealth_session(
     "/me/sessions/{telehealth_session_id}/status",
     response_model=DoctorTelehealthSessionItem,
 )
-def update_telehealth_session_status(
+async def update_telehealth_session_status(
     telehealth_session_id: int,
     payload: DoctorTelehealthSessionStatusUpdateRequest,
     context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],
@@ -368,6 +389,31 @@ def update_telehealth_session_status(
     )
     db.commit()
     db.refresh(session_row)
+
+    if payload.session_status == "Started":
+        doc = db.get(Doctor, context.doctor_id)
+        hosp = db.get(Hospital, context.hospital_id)
+        await _push_patient_call_event(
+            int(patient.patient_id),
+            {
+                "type": "incoming-call",
+                "appointment_id": int(appt.appointment_id),
+                "telehealth_session_id": int(session_row.telehealth_session_id),
+                "provider_session_ref": session_row.provider_session_ref or "",
+                "doctor_name": _format_doc_name(doc) if doc else "Your Doctor",
+                "hospital_name": hosp.hospital_name if hosp else "MediConnect Hospital",
+                "start_at": slot.start_at.isoformat(),
+            },
+        )
+    elif payload.session_status in ("Completed", "Failed"):
+        await _push_patient_call_event(
+            int(patient.patient_id),
+            {
+                "type": "call-ended",
+                "appointment_id": int(appt.appointment_id),
+            },
+        )
+
     return _build_session_item(
         appt=appt,
         slot=slot,
@@ -446,6 +492,133 @@ def issue_telehealth_join_token(
         expires_on=token_response.expires_on,
         recording_enabled=False,
     )
+
+
+@router.get(
+    "/patient/sessions",
+    response_model=PatientTelehealthSessionListResponse,
+)
+def list_patient_telehealth_sessions(
+    principal: Annotated[AuthenticatedPrincipal, Depends(require_patient_self_principal)],
+    db: Annotated[Session, Depends(get_db_session)],
+) -> PatientTelehealthSessionListResponse:
+    """List the authenticated patient's Online telehealth visits and any active incoming call."""
+    if principal.patient_id is None or principal.patient_id <= 0:
+        raise NotFoundError("Patient profile was not found.")
+
+    rows = db.execute(
+        select(Appointment, AppointmentSlot, Doctor, Hospital, TelehealthSession)
+        .join(AppointmentSlot, AppointmentSlot.slot_id == Appointment.slot_id)
+        .join(Doctor, Doctor.doctor_id == Appointment.doctor_id)
+        .join(Hospital, Hospital.hospital_id == Appointment.hospital_id)
+        .outerjoin(
+            TelehealthSession,
+            TelehealthSession.appointment_id == Appointment.appointment_id,
+        )
+        .where(
+            Appointment.patient_id == principal.patient_id,
+            Appointment.appointment_mode == "Online",
+            Appointment.appointment_status.in_(("Booked", "Completed")),
+        )
+        .order_by(AppointmentSlot.start_at.desc())
+    ).all()
+
+    items: list[PatientTelehealthSessionResponse] = []
+    active_incoming: PatientTelehealthSessionResponse | None = None
+    for appt, slot, doc, hosp, session_row in rows:
+        sess_status: TelehealthSessionStatus = (
+            session_row.session_status  # type: ignore[assignment]
+            if session_row is not None
+            else "Scheduled"
+        )
+        item = PatientTelehealthSessionResponse(
+            telehealth_session_id=(
+                int(session_row.telehealth_session_id) if session_row is not None else 0
+            ),
+            appointment_id=int(appt.appointment_id),
+            provider_session_ref=(
+                session_row.provider_session_ref or ""
+                if session_row is not None
+                else f"mc-h{appt.hospital_id}-a{appt.appointment_id}"
+            ),
+            session_status=sess_status,
+            doctor_name=_format_doc_name(doc),
+            hospital_name=hosp.hospital_name,
+            start_at=slot.start_at,
+            end_at=slot.end_at,
+            recording_enabled=False,
+        )
+        items.append(item)
+        if (
+            active_incoming is None
+            and appt.appointment_status == "Booked"
+            and sess_status == "Started"
+        ):
+            active_incoming = item
+
+    return PatientTelehealthSessionListResponse(
+        total=len(items),
+        active_incoming_call=active_incoming,
+        items=items,
+    )
+
+
+@router.websocket("/patient/ws/calls")
+async def patient_incoming_calls_ws(
+    websocket: WebSocket,
+    db: Annotated[Session, Depends(get_db_session)],
+    token: Annotated[str, Query()] = "",
+) -> None:
+    """Real-time WebSocket notifying a signed-in patient when a doctor starts a video call."""
+    if not token.strip():
+        await websocket.close(code=4401, reason="Missing authentication token.")
+        return
+
+    settings = get_settings()
+    verifier = TokenVerifier(
+        settings=settings,
+        jwks_provider=_get_jwks_provider(settings.jwks_cache_ttl_seconds),
+    )
+    try:
+        auth_user = await verifier.verify_bearer_token(token.strip())
+    except Exception:
+        await websocket.close(code=4401, reason="Invalid or expired token.")
+        return
+
+    if auth_user.local_user_id is not None:
+        user = db.get(UserAccount, auth_user.local_user_id)
+    else:
+        user = db.execute(
+            select(UserAccount).where(
+                UserAccount.identity_provider == auth_user.identity_provider.value,
+                UserAccount.external_subject_id == auth_user.subject_id,
+            )
+        ).scalar_one_or_none()
+    if user is None:
+        await websocket.close(code=4403, reason="User account not found.")
+        return
+
+    patient = db.execute(
+        select(Patient).where(Patient.user_id == user.user_id)
+    ).scalar_one_or_none()
+    if patient is None:
+        await websocket.close(code=4403, reason="Patient profile not found.")
+        return
+
+    patient_id = int(patient.patient_id)
+    await websocket.accept()
+    _PATIENT_CALL_SOCKETS.setdefault(patient_id, set()).add(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        bucket = _PATIENT_CALL_SOCKETS.get(patient_id)
+        if bucket is not None:
+            bucket.discard(websocket)
+            if not bucket:
+                _PATIENT_CALL_SOCKETS.pop(patient_id, None)
 
 
 @router.get(
@@ -623,8 +796,6 @@ async def telehealth_signaling_ws(
         else:
             for other_role, other_ws in list(room.items()):
                 try:
-                    await other_ws.send_text(
-                        json.dumps({"type": "peer-left", "role": peer_role})
-                    )
+                    await other_ws.send_text(json.dumps({"type": "peer-left", "role": peer_role}))
                 except Exception:
                     room.pop(other_role, None)

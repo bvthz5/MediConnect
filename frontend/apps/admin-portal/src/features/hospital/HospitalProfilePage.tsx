@@ -9,6 +9,7 @@ import {
   SemanticBadge,
 } from "../platform/components/PlatformPrimitives";
 import { useToast } from "../platform/components/ToastProvider";
+import { adminApiClient } from "../../lib/api";
 import { fetchHospitalProfile, hospitalKeys, updateHospitalProfile } from "./hospitalApi";
 
 const HOSPITAL_TYPES = [
@@ -170,6 +171,53 @@ export function HospitalProfilePage() {
     },
   });
 
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [imagePreviewBroken, setImagePreviewBroken] = useState(false);
+
+  const uploadImageMutation = useMutation({
+    mutationFn: (file: File) => adminApiClient.uploadHospitalProfileImage(file),
+    onSuccess: (updated) => {
+      setImageError(null);
+      setImagePreviewBroken(false);
+      setForm((f) => ({ ...f, logo_url: updated.logo_url ?? "" }));
+      queryClient.setQueryData(["hospital-profile", selectedHospitalId], updated);
+      pushToast({ title: "Hospital image uploaded.", tone: "success" });
+    },
+    onError: (err) => {
+      setImageError(err instanceof Error ? err.message : "Unable to upload hospital image.");
+    },
+  });
+
+  const deleteImageMutation = useMutation({
+    mutationFn: () => adminApiClient.deleteHospitalProfileImage(),
+    onSuccess: (updated) => {
+      setImageError(null);
+      setImagePreviewBroken(false);
+      setForm((f) => ({ ...f, logo_url: updated.logo_url ?? "" }));
+      queryClient.setQueryData(["hospital-profile", selectedHospitalId], updated);
+      pushToast({ title: "Hospital image removed.", tone: "success" });
+    },
+    onError: (err) => {
+      setImageError(err instanceof Error ? err.message : "Unable to remove hospital image.");
+    },
+  });
+
+  const handleHospitalImageSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setImageError("Select a PNG, JPEG, or WebP image.");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setImageError("Hospital image must be 2 MB or smaller.");
+      return;
+    }
+    setImageError(null);
+    uploadImageMutation.mutate(file);
+  };
+
   const validateForm = (): HospitalProfileUpdateRequest | null => {
     const errs: Record<string, string> = {};
     if (form.hospital_name.trim().length < 2) errs.hospital_name = "Hospital name is required.";
@@ -189,7 +237,11 @@ export function HospitalProfilePage() {
     if (form.website.trim() && !/^https?:\/\//i.test(form.website.trim())) {
       errs.website = "Website must start with https:// or http://.";
     }
-    if (form.logo_url.trim() && !/^https?:\/\//i.test(form.logo_url.trim())) {
+    if (
+      form.logo_url.trim() &&
+      !form.logo_url.trim().startsWith("/api/v1/hospital/public/") &&
+      !/^https?:\/\//i.test(form.logo_url.trim())
+    ) {
       errs.logo_url = "Logo URL must start with https:// or http://.";
     }
     if (
@@ -430,16 +482,57 @@ export function HospitalProfilePage() {
 
               <div>
                 <label htmlFor="profile-logo-url" className="block text-xs font-semibold text-slate-700">
-                  Logo URL
+                  Hospital Image / Logo
                 </label>
+                <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                  {form.logo_url.trim() && !imagePreviewBroken ? (
+                    <img
+                      src={
+                        form.logo_url.trim().startsWith("/api/")
+                          ? `${import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"}${form.logo_url.trim()}`
+                          : form.logo_url.trim()
+                      }
+                      alt="Hospital preview"
+                      onError={() => setImagePreviewBroken(true)}
+                      className="h-12 w-12 rounded-xl border border-slate-200 bg-white object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-[11px] font-semibold text-slate-400">
+                      No Img
+                    </div>
+                  )}
+                  <label className="cursor-pointer rounded-lg border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100">
+                    {uploadImageMutation.isPending ? "Uploading..." : "Upload Image"}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleHospitalImageSelect}
+                      className="sr-only"
+                    />
+                  </label>
+                  {form.logo_url.trim() && (
+                    <button
+                      type="button"
+                      disabled={deleteImageMutation.isPending}
+                      onClick={() => deleteImageMutation.mutate()}
+                      className="text-xs font-semibold text-rose-700 hover:underline"
+                    >
+                      {deleteImageMutation.isPending ? "Removing..." : "Remove Image"}
+                    </button>
+                  )}
+                </div>
+                {imageError && <p className="mt-1 text-xs text-rose-600">{imageError}</p>}
                 <input
                   id="profile-logo-url"
                   name="logo_url"
-                  type="url"
-                  placeholder="https://..."
+                  type="text"
+                  placeholder="Or paste https://... image URL"
                   value={form.logo_url}
-                  onChange={(e) => setForm((f) => ({ ...f, logo_url: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                  onChange={(e) => {
+                    setImagePreviewBroken(false);
+                    setForm((f) => ({ ...f, logo_url: e.target.value }));
+                  }}
+                  className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
                 />
                 {fieldErrors.logo_url && (
                   <p className="mt-1 text-xs text-rose-600">{fieldErrors.logo_url}</p>

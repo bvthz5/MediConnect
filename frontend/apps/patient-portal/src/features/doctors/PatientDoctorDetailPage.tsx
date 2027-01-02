@@ -1,5 +1,6 @@
 import { ApiRequestError } from "@mediconnect/api-client";
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AnimatedPage, SkeletonLoader } from "../../components/Motion";
 import { Avatar, EmptyState, ErrorState } from "../../components/ui/Primitives";
@@ -7,6 +8,7 @@ import { patientApiClient } from "../../lib/api";
 
 export function PatientDoctorDetailPage() {
   const { doctorId } = useParams<{ doctorId: string }>();
+  const [photoBroken, setPhotoBroken] = useState(false);
 
   const isValidId = Boolean(doctorId && /^\d+$/.test(doctorId) && Number(doctorId) > 0);
   const parsedDoctorId = isValidId ? Number(doctorId) : 0;
@@ -98,7 +100,20 @@ export function PatientDoctorDetailPage() {
 
       <section className="rounded-2xl border border-[#E2E8EB] bg-white p-6 shadow-2xs sm:p-7">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-          <Avatar name={doctor.full_name} size="lg" />
+          {doctor.profile_photo_url && !photoBroken ? (
+            <img
+              src={
+                doctor.profile_photo_url.startsWith("/api/")
+                  ? `${import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"}${doctor.profile_photo_url}`
+                  : doctor.profile_photo_url
+              }
+              alt={doctor.full_name}
+              onError={() => setPhotoBroken(true)}
+              className="h-14 w-14 shrink-0 rounded-full border border-[#E2E8EB] bg-white object-cover"
+            />
+          ) : (
+            <Avatar name={doctor.full_name} size="lg" />
+          )}
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-bold tracking-tight text-[#12304A] sm:text-3xl">

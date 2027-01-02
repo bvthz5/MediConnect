@@ -222,6 +222,12 @@ class PatientDoctorDiscoveryService:
                 experience_years=doc.experience_years,
                 languages_spoken=_split_languages(doc.languages_spoken),
                 profile_summary=_clean_text(doc.profile_summary),
+                has_profile_photo=bool(doc.profile_photo_blob_key),
+                profile_photo_url=(
+                    f"/api/v1/doctors/public/{doc.doctor_id}/photo"
+                    if doc.profile_photo_blob_key
+                    else None
+                ),
                 is_online_enabled=bool(doc.is_online_enabled)
                 or any(a.is_online_enabled for a in affiliations_map.get(doc.doctor_id, [])),
                 hospitals=affiliations_map.get(doc.doctor_id, []),
@@ -283,6 +289,12 @@ class PatientDoctorDiscoveryService:
             experience_years=doc.experience_years,
             languages_spoken=_split_languages(doc.languages_spoken),
             profile_summary=_clean_text(doc.profile_summary),
+            has_profile_photo=bool(doc.profile_photo_blob_key),
+            profile_photo_url=(
+                f"/api/v1/doctors/public/{doc.doctor_id}/photo"
+                if doc.profile_photo_blob_key
+                else None
+            ),
             is_online_enabled=bool(doc.is_online_enabled)
             or any(a.is_online_enabled for a in affs),
             hospitals=affs,

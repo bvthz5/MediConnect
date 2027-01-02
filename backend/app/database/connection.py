@@ -12,6 +12,7 @@ Cloud-only database architecture:
 """
 
 import struct
+import threading
 import time
 from typing import Any
 from weakref import WeakSet
@@ -57,6 +58,8 @@ _TRANSIENT_AZURE_SQL_TOKENS: tuple[str, ...] = (
 )
 
 _engine: Engine | None = None
+_ENTRA_TOKEN_LOCK = threading.Lock()
+_ENTRA_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 
 
 def is_transient_azure_sql_error(exc: Exception) -> bool:
@@ -306,9 +309,23 @@ def create_database_engine(
         ) -> None:
             for conflict_key in ("authentication", "Authentication", "uid", "UID", "pwd", "PWD"):
                 cparams.pop(conflict_key, None)
-            access_token = credential.get_token(AZURE_SQL_TOKEN_SCOPE)
+            now_epoch = time.time()
+            cache_key = f"{effective_auth}:{cfg.azure_client_id}"
+            cached = _ENTRA_TOKEN_CACHE.get(cache_key)
+            if cached is not None and cached[1] - 120.0 > now_epoch:
+                token_str = cached[0]
+            else:
+                with _ENTRA_TOKEN_LOCK:
+                    now_epoch = time.time()
+                    cached = _ENTRA_TOKEN_CACHE.get(cache_key)
+                    if cached is not None and cached[1] - 120.0 > now_epoch:
+                        token_str = cached[0]
+                    else:
+                        access_token = credential.get_token(AZURE_SQL_TOKEN_SCOPE)
+                        token_str = access_token.token
+                        _ENTRA_TOKEN_CACHE[cache_key] = (token_str, float(access_token.expires_on))
             attrs_before = dict(cparams.get("attrs_before") or {})
-            attrs_before[SQL_COPT_SS_ACCESS_TOKEN] = _encode_azure_sql_token(access_token.token)
+            attrs_before[SQL_COPT_SS_ACCESS_TOKEN] = _encode_azure_sql_token(token_str)
             cparams["attrs_before"] = attrs_before
 
     logger.info(

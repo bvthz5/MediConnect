@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 export interface TelehealthVideoRoomProps {
   appointmentId: number;
@@ -36,9 +36,30 @@ export function TelehealthVideoRoom({
 }: TelehealthVideoRoomProps) {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const videoStageRef = useRef<HTMLDivElement | null>(null);
+  const windowRef = useRef<HTMLElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+
+  // Draggable self-view PiP offset (relative to bottom-right anchor)
+  const [pipOffset, setPipOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pipDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  // Draggable floating window mode for the entire video room
+  const [isFloating, setIsFloating] = useState(false);
+  const [windowPos, setWindowPos] = useState<{ x: number; y: number }>({ x: 32, y: 32 });
+  const windowDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
 
   const [status, setStatus] = useState<CallStatus>("connecting");
   const [statusDetail, setStatusDetail] = useState("Connecting to telehealth room...");
@@ -279,6 +300,77 @@ export function TelehealthVideoRoom({
     setChatInput("");
   };
 
+  const handlePipPointerDown = (e: ReactPointerEvent<HTMLVideoElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pipDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pipOffset.x,
+      origY: pipOffset.y,
+    };
+  };
+
+  const handlePipPointerMove = (e: ReactPointerEvent<HTMLVideoElement>) => {
+    const drag = pipDragRef.current;
+    if (!drag) return;
+    const stage = videoStageRef.current;
+    const pip = e.currentTarget;
+    let nextX = drag.origX + (e.clientX - drag.startX);
+    let nextY = drag.origY + (e.clientY - drag.startY);
+    if (stage) {
+      const minX = -(stage.clientWidth - pip.offsetWidth - 24);
+      const minY = -(stage.clientHeight - pip.offsetHeight - 24);
+      nextX = Math.min(0, Math.max(minX, nextX));
+      nextY = Math.min(0, Math.max(minY, nextY));
+    }
+    setPipOffset({ x: nextX, y: nextY });
+  };
+
+  const handlePipPointerUp = (e: ReactPointerEvent<HTMLVideoElement>) => {
+    if (pipDragRef.current) {
+      pipDragRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
+
+  const handleWindowPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isFloating) return;
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    windowDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: windowPos.x,
+      origY: windowPos.y,
+    };
+  };
+
+  const handleWindowPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = windowDragRef.current;
+    if (!drag || !isFloating) return;
+    const winW = windowRef.current?.offsetWidth ?? 640;
+    const winH = windowRef.current?.offsetHeight ?? 420;
+    const maxX = Math.max(0, window.innerWidth - Math.min(winW, window.innerWidth) - 12);
+    const maxY = Math.max(0, window.innerHeight - Math.min(winH, window.innerHeight) - 12);
+    const nextX = Math.min(maxX, Math.max(12, drag.origX + (e.clientX - drag.startX)));
+    const nextY = Math.min(maxY, Math.max(12, drag.origY + (e.clientY - drag.startY)));
+    setWindowPos({ x: nextX, y: nextY });
+  };
+
+  const handleWindowPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (windowDragRef.current) {
+      windowDragRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
+
   const statusTone =
     status === "connected"
       ? "bg-emerald-100 text-emerald-800"
@@ -288,27 +380,58 @@ export function TelehealthVideoRoom({
 
   return (
     <section
+      ref={windowRef}
       aria-label="In-App Telehealth Video Room"
-      className="rounded-2xl border border-[#087F75]/30 bg-slate-950 p-5 text-white shadow-lg"
+      style={
+        isFloating
+          ? {
+              left: `${windowPos.x}px`,
+              top: `${windowPos.y}px`,
+            }
+          : undefined
+      }
+      className={
+        isFloating
+          ? "fixed z-50 w-[min(92vw,880px)] rounded-2xl border border-[#087F75]/50 bg-slate-950 p-5 text-white shadow-2xl"
+          : "rounded-2xl border border-[#087F75]/30 bg-slate-950 p-5 text-white shadow-lg"
+      }
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+      <div
+        onPointerDown={handleWindowPointerDown}
+        onPointerMove={handleWindowPointerMove}
+        onPointerUp={handleWindowPointerUp}
+        onPointerCancel={handleWindowPointerUp}
+        className={`flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3 ${
+          isFloating ? "cursor-grab select-none active:cursor-grabbing" : ""
+        }`}
+      >
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-teal-300">
             Live Telehealth Video Room · {roomRef}
           </p>
           <p className="mt-0.5 text-sm font-medium text-slate-200">{statusDetail}</p>
         </div>
-        <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusTone}`}>
-          {status === "connected"
-            ? "Connected"
-            : status === "waiting"
-              ? "Waiting for Peer"
-              : status === "negotiating"
-                ? "Negotiating"
-                : status === "error"
-                  ? "Connection Error"
-                  : "Connecting"}
-        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsFloating((prev) => !prev)}
+            title={isFloating ? "Dock video room back inline" : "Pop out & move screen with cursor"}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+          >
+            {isFloating ? "Dock Window" : "Move Window"}
+          </button>
+          <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusTone}`}>
+            {status === "connected"
+              ? "Connected"
+              : status === "waiting"
+                ? "Waiting for Peer"
+                : status === "negotiating"
+                  ? "Negotiating"
+                  : status === "error"
+                    ? "Connection Error"
+                    : "Connecting"}
+          </span>
+        </div>
       </div>
 
       {mediaWarning && (
@@ -319,7 +442,10 @@ export function TelehealthVideoRoom({
 
       <div className="mt-4 grid gap-4 lg:grid-cols-12">
         <div className="relative lg:col-span-8">
-          <div className="relative flex h-64 items-center justify-center overflow-hidden rounded-xl bg-slate-900 sm:h-80">
+          <div
+            ref={videoStageRef}
+            className="relative flex h-64 items-center justify-center overflow-hidden rounded-xl bg-slate-900 sm:h-80"
+          >
             <video
               ref={remoteVideoRef}
               autoPlay
@@ -327,7 +453,7 @@ export function TelehealthVideoRoom({
               className="h-full w-full object-cover"
             />
             {!hasRemoteVideo && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
                 <p className="text-sm font-semibold text-slate-200">{peerLabel}</p>
                 <p className="mt-1 text-xs text-slate-400">{statusDetail}</p>
               </div>
@@ -337,7 +463,15 @@ export function TelehealthVideoRoom({
               autoPlay
               muted
               playsInline
-              className="absolute right-3 bottom-3 h-24 w-36 rounded-lg border border-slate-700 bg-slate-800 object-cover shadow-md"
+              title="Drag to move self-view"
+              onPointerDown={handlePipPointerDown}
+              onPointerMove={handlePipPointerMove}
+              onPointerUp={handlePipPointerUp}
+              onPointerCancel={handlePipPointerUp}
+              style={{
+                transform: `translate3d(${pipOffset.x}px, ${pipOffset.y}px, 0)`,
+              }}
+              className="absolute right-3 bottom-3 h-24 w-36 cursor-grab touch-none select-none rounded-lg border border-slate-700 bg-slate-800 object-cover shadow-md active:cursor-grabbing"
             />
           </div>
 

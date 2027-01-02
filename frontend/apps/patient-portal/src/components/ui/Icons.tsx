@@ -263,3 +263,21 @@ export function ClockIcon(props: IconProps) {
     </IconBase>
   );
 }
+
+export function VideoIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="2" y="6" width="14" height="12" rx="2" />
+      <path d="m16 10 6-3v10l-6-3Z" />
+    </IconBase>
+  );
+}
+
+export function SparklesIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="m12 3-1.9 5.1L5 10l5.1 1.9L12 17l1.9-5.1L19 10l-5.1-1.9Z" />
+      <path d="M5 3v4M3 5h4M19 17v4M17 19h4" />
+    </IconBase>
+  );
+}

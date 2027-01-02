@@ -64,6 +64,10 @@ import type {
   DoctorTelehealthJoinTokenResponse,
   DoctorTelehealthSessionItem,
   DoctorTelehealthSessionListResponse,
+  PatientAiChatRequest,
+  PatientAiChatResponse,
+  PatientAiHealthBriefResponse,
+  PatientTelehealthSessionListResponse,
   PatientTelehealthSessionResponse,
   DoctorMfaEnrollResponse,
   DoctorMfaRecoveryRegenerateResponse,
@@ -564,6 +568,8 @@ export interface MediConnectApiClient {
   updateHospitalProfile: (
     payload: HospitalProfileUpdateRequest,
   ) => Promise<HospitalProfileResponse>;
+  uploadHospitalProfileImage: (file: File) => Promise<HospitalProfileResponse>;
+  deleteHospitalProfileImage: () => Promise<HospitalProfileResponse>;
   getHospitalPreferences: () => Promise<HospitalPreferencesResponse>;
   updateHospitalPreferences: (
     payload: HospitalPreferencesUpdateRequest,
@@ -953,6 +959,9 @@ export interface MediConnectApiClient {
   getPatientAppointmentTelehealthSession: (
     appointmentId: number,
   ) => Promise<PatientTelehealthSessionResponse>;
+  listPatientTelehealthSessions: () => Promise<PatientTelehealthSessionListResponse>;
+  getPatientAiHealthBrief: () => Promise<PatientAiHealthBriefResponse>;
+  chatWithPatientAi: (payload: PatientAiChatRequest) => Promise<PatientAiChatResponse>;
   getDoctorAnalytics: (params?: {
     date_from?: string;
     date_to?: string;
@@ -1755,6 +1764,22 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
       payload: HospitalProfileUpdateRequest,
     ): Promise<HospitalProfileResponse> {
       const response = await http.put<HospitalProfileResponse>("/api/v1/hospital/profile", payload);
+      return response.data;
+    },
+    async uploadHospitalProfileImage(file: File): Promise<HospitalProfileResponse> {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await http.post<HospitalProfileResponse>(
+        "/api/v1/hospital/profile/image",
+        formData,
+        { headers: { "Content-Type": "multipart/form-data" } },
+      );
+      return response.data;
+    },
+    async deleteHospitalProfileImage(): Promise<HospitalProfileResponse> {
+      const response = await http.delete<HospitalProfileResponse>(
+        "/api/v1/hospital/profile/image",
+      );
       return response.data;
     },
     async getHospitalPreferences(): Promise<HospitalPreferencesResponse> {
@@ -3101,6 +3126,25 @@ export function createApiClient(config: ApiClientConfig): MediConnectApiClient {
     ): Promise<PatientTelehealthSessionResponse> {
       const response = await http.get<PatientTelehealthSessionResponse>(
         `/api/v1/telehealth/patient/appointments/${appointmentId}`,
+      );
+      return response.data;
+    },
+    async listPatientTelehealthSessions(): Promise<PatientTelehealthSessionListResponse> {
+      const response = await http.get<PatientTelehealthSessionListResponse>(
+        "/api/v1/telehealth/patient/sessions",
+      );
+      return response.data;
+    },
+    async getPatientAiHealthBrief(): Promise<PatientAiHealthBriefResponse> {
+      const response = await http.get<PatientAiHealthBriefResponse>(
+        "/api/v1/patients/me/ai/health-brief",
+      );
+      return response.data;
+    },
+    async chatWithPatientAi(payload: PatientAiChatRequest): Promise<PatientAiChatResponse> {
+      const response = await http.post<PatientAiChatResponse>(
+        "/api/v1/patients/me/ai/chat",
+        payload,
       );
       return response.data;
     },

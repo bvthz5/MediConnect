@@ -11,8 +11,10 @@ import {
   HospitalIcon,
   PillIcon,
   SettingsIcon,
+  SparklesIcon,
   StethoscopeIcon,
   UserIcon,
+  VideoIcon,
 } from "../../components/ui/Icons";
 import { EmptyState, ErrorState, ProgressIndicator } from "../../components/ui/Primitives";
 import { patientApiClient } from "../../lib/api";
@@ -104,6 +106,18 @@ export function PatientDashboardPage() {
       description: "Book available slots and manage your scheduled visits.",
       to: "/appointments",
       icon: CalendarIcon,
+    },
+    {
+      title: "Telehealth video visits",
+      description: "Join live video calls with your doctor right inside MediConnect.",
+      to: "/telehealth",
+      icon: VideoIcon,
+    },
+    {
+      title: "AI Care Assistant",
+      description: "Ask questions about symptoms, prescriptions, or visit prep.",
+      to: "/ai-assistant",
+      icon: SparklesIcon,
     },
     {
       title: "Health records",

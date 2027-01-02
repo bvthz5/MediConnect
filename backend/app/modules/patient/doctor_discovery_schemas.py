@@ -28,6 +28,8 @@ class PatientDoctorDirectoryItem(BaseModel):
     experience_years: int | None = None
     languages_spoken: list[str] = Field(default_factory=list)
     profile_summary: str | None = None
+    has_profile_photo: bool = False
+    profile_photo_url: str | None = None
     is_online_enabled: bool = False
     hospitals: list[PatientDoctorHospitalAffiliation] = Field(default_factory=list)
     departments: list[PatientHospitalDepartmentSummary] = Field(default_factory=list)
@@ -59,6 +61,8 @@ class PatientDoctorDetailResponse(BaseModel):
     experience_years: int | None = None
     languages_spoken: list[str] = Field(default_factory=list)
     profile_summary: str | None = None
+    has_profile_photo: bool = False
+    profile_photo_url: str | None = None
     is_online_enabled: bool = False
     hospitals: list[PatientDoctorHospitalAffiliation] = Field(default_factory=list)
     departments: list[PatientHospitalDepartmentSummary] = Field(default_factory=list)

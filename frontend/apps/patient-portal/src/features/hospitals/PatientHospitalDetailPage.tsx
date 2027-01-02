@@ -9,12 +9,22 @@ import { patientApiClient } from "../../lib/api";
 
 function isSafeHttpUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
+  if (raw.trim().startsWith("/api/v1/hospital/public/")) return true;
   try {
     const parsed = new URL(raw);
     return parsed.protocol === "http:" || parsed.protocol === "https:";
   } catch {
     return false;
   }
+}
+
+function resolveLogoUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/api/v1/hospital/public/")) {
+    const base = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+    return `${base}${trimmed}`;
+  }
+  return trimmed;
 }
 
 export function PatientHospitalDetailPage() {
@@ -125,7 +135,7 @@ export function PatientHospitalDetailPage() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
           {isSafeHttpUrl(hospital.logo_url) && !logoBroken ? (
             <img
-              src={hospital.logo_url}
+              src={resolveLogoUrl(hospital.logo_url)}
               alt={`${hospital.hospital_name} logo`}
               onError={() => setLogoBroken(true)}
               className="h-16 w-16 shrink-0 rounded-2xl border border-[#E2E8EB] bg-white object-cover"

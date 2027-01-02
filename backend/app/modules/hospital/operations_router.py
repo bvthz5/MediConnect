@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import time
+import uuid
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_correlation_id
+from app.core.exceptions import DomainValidationError, NotFoundError
 from app.database.session import get_db_session
 from app.integrations.email import EntraB2BInvitationProvider
+from app.modules.audit.models import AuditEvent
+from app.modules.documents.storage import DocumentStorageService, ValidatedUpload, sanitize_filename
 from app.modules.hospital.context import HospitalContext
 from app.modules.hospital.dependencies import require_hospital_admin_context
+from app.modules.hospital.models import Hospital, HospitalConfiguration
 from app.modules.hospital.operations_schemas import (
     DoctorLeaveCreateRequest,
     HospitalAppointmentDetailResponse,
@@ -65,6 +72,11 @@ from app.modules.hospital.operations_schemas import (
     WorkingHourUpdateRequest,
 )
 from app.modules.hospital.operations_service import HospitalOperationsService
+from app.modules.hospital.registry import (
+    KEY_PROFILE_IMAGE_BLOB_KEY,
+    KEY_PROFILE_IMAGE_CONTENT_TYPE,
+    KEY_PROFILE_LOGO_URL,
+)
 from app.modules.platform.router import get_invitation_provider
 
 router = APIRouter(tags=["Hospital Operations"])
@@ -683,6 +695,183 @@ def update_hospital_profile(
     correlation_id: Annotated[str, Depends(get_correlation_id)],
 ) -> HospitalProfileResponse:
     return service.update_hospital_profile(context, payload, correlation_id)
+
+
+_MAX_HOSPITAL_IMAGE_BYTES = 2 * 1024 * 1024
+_ALLOWED_HOSPITAL_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+
+
+def _upsert_hospital_cfg(db: Session, *, hospital_id: int, key: str, value: str | None) -> None:
+    row = db.execute(
+        select(HospitalConfiguration).where(
+            HospitalConfiguration.hospital_id == hospital_id,
+            HospitalConfiguration.config_key == key,
+        )
+    ).scalar_one_or_none()
+    if value is None:
+        if row is not None:
+            db.delete(row)
+        return
+    if row is None:
+        db.add(
+            HospitalConfiguration(
+                hospital_id=hospital_id,
+                config_key=key,
+                config_value=value,
+            )
+        )
+    else:
+        row.config_value = value
+
+
+@router.post("/profile/image", response_model=HospitalProfileResponse)
+async def upload_hospital_profile_image(
+    file: Annotated[UploadFile, File(...)],
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalProfileResponse:
+    """Upload and persist a hospital image/logo (PNG, JPEG, WebP up to 2 MB) by HospitalAdmin."""
+    data = await file.read()
+    if not data:
+        raise DomainValidationError("Uploaded hospital image cannot be empty.")
+    if len(data) > _MAX_HOSPITAL_IMAGE_BYTES:
+        raise DomainValidationError("Hospital image must be 2 MB or smaller.")
+
+    ct = (file.content_type or "").split(";")[0].strip().lower()
+    if ct not in _ALLOWED_HOSPITAL_IMAGE_TYPES:
+        raise DomainValidationError("Hospital image must be a PNG, JPEG, or WebP image.")
+
+    safe_name = sanitize_filename(file.filename or "hospital.png")
+    blob_key = DocumentStorageService().save_document(
+        hospital_id=context.hospital_id,
+        patient_id=0,
+        upload=ValidatedUpload(
+            safe_filename=f"hospital_image_{safe_name}",
+            content_type=ct,
+            data=data,
+        ),
+    )
+    public_url = f"/api/v1/hospital/public/{context.hospital_id}/image?v={int(time.time())}"
+    _upsert_hospital_cfg(
+        db,
+        hospital_id=context.hospital_id,
+        key=KEY_PROFILE_IMAGE_BLOB_KEY,
+        value=blob_key,
+    )
+    _upsert_hospital_cfg(
+        db,
+        hospital_id=context.hospital_id,
+        key=KEY_PROFILE_IMAGE_CONTENT_TYPE,
+        value=ct,
+    )
+    _upsert_hospital_cfg(
+        db,
+        hospital_id=context.hospital_id,
+        key=KEY_PROFILE_LOGO_URL,
+        value=public_url,
+    )
+    try:
+        corr_uuid = uuid.UUID(correlation_id) if correlation_id else None
+    except ValueError:
+        corr_uuid = None
+    db.add(
+        AuditEvent(
+            actor_user_id=context.user_id,
+            hospital_id=context.hospital_id,
+            event_type="HospitalProfileImageUpdated",
+            entity_name="Hospital",
+            entity_id=str(context.hospital_id),
+            event_summary="HospitalAdmin uploaded hospital facility image.",
+            correlation_id=corr_uuid,
+        )
+    )
+    db.commit()
+    return service.get_hospital_profile(context)
+
+
+@router.delete("/profile/image", response_model=HospitalProfileResponse)
+def delete_hospital_profile_image(
+    context: Annotated[HospitalContext, Depends(require_hospital_admin_context)],
+    db: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[HospitalOperationsService, Depends(get_hospital_operations_service)],
+    correlation_id: Annotated[str, Depends(get_correlation_id)],
+) -> HospitalProfileResponse:
+    """Remove the uploaded hospital facility image."""
+    _upsert_hospital_cfg(
+        db,
+        hospital_id=context.hospital_id,
+        key=KEY_PROFILE_IMAGE_BLOB_KEY,
+        value=None,
+    )
+    _upsert_hospital_cfg(
+        db,
+        hospital_id=context.hospital_id,
+        key=KEY_PROFILE_IMAGE_CONTENT_TYPE,
+        value=None,
+    )
+    logo_row = db.execute(
+        select(HospitalConfiguration).where(
+            HospitalConfiguration.hospital_id == context.hospital_id,
+            HospitalConfiguration.config_key == KEY_PROFILE_LOGO_URL,
+        )
+    ).scalar_one_or_none()
+    if logo_row is not None and logo_row.config_value.startswith("/api/v1/hospital/public/"):
+        db.delete(logo_row)
+    try:
+        corr_uuid = uuid.UUID(correlation_id) if correlation_id else None
+    except ValueError:
+        corr_uuid = None
+    db.add(
+        AuditEvent(
+            actor_user_id=context.user_id,
+            hospital_id=context.hospital_id,
+            event_type="HospitalProfileImageDeleted",
+            entity_name="Hospital",
+            entity_id=str(context.hospital_id),
+            event_summary="HospitalAdmin removed hospital facility image.",
+            correlation_id=corr_uuid,
+        )
+    )
+    db.commit()
+    return service.get_hospital_profile(context)
+
+
+@router.get("/public/{hospital_id}/image")
+def get_public_hospital_image(
+    hospital_id: int,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> Response:
+    """Serve an active participating hospital's uploaded facility image."""
+    hosp = db.execute(
+        select(Hospital).where(
+            Hospital.hospital_id == hospital_id,
+            Hospital.hospital_status == "Active",
+        )
+    ).scalar_one_or_none()
+    if hosp is None:
+        raise NotFoundError("Hospital image was not found.")
+
+    rows = db.execute(
+        select(HospitalConfiguration).where(
+            HospitalConfiguration.hospital_id == hospital_id,
+            HospitalConfiguration.config_key.in_(
+                (KEY_PROFILE_IMAGE_BLOB_KEY, KEY_PROFILE_IMAGE_CONTENT_TYPE)
+            ),
+        )
+    ).scalars()
+    cfg_map = {r.config_key: r.config_value for r in rows}
+    blob_key = cfg_map.get(KEY_PROFILE_IMAGE_BLOB_KEY)
+    if not blob_key:
+        raise NotFoundError("Hospital image has not been uploaded.")
+
+    data = DocumentStorageService().load_document(blob_object_key=blob_key)
+    return Response(
+        content=data,
+        media_type=cfg_map.get(KEY_PROFILE_IMAGE_CONTENT_TYPE) or "image/png",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.get("/configuration/preferences", response_model=HospitalPreferencesResponse)

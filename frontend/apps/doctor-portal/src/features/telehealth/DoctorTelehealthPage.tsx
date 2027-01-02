@@ -191,6 +191,31 @@ export function DoctorTelehealthPage() {
     },
   });
 
+  const callPatientAndJoin = async (session: DoctorTelehealthSessionItem) => {
+    setActionError(null);
+    stopLocalMedia();
+    try {
+      let current = session;
+      if (!current.telehealth_session_id) {
+        current = await createSessionMutation.mutateAsync(current.appointment_id);
+      }
+      if (current.telehealth_session_id && current.session_status === "Scheduled") {
+        current = await updateStatusMutation.mutateAsync({
+          sessionId: current.telehealth_session_id,
+          sessionStatus: "Started",
+        });
+      }
+      setInCallAppointmentId(current.appointment_id);
+      setActionMessage(
+        `Calling ${current.patient_name} — in-app video room is live (${current.provider_session_ref ?? ""}).`,
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Unable to start video call with patient.",
+      );
+    }
+  };
+
   const items = sessionsQuery.data?.items ?? [];
   const selectedSession: DoctorTelehealthSessionItem | null =
     items.find((item) => item.appointment_id === selectedApptId) ?? items[0] ?? null;
@@ -345,6 +370,18 @@ export function DoctorTelehealthPage() {
 
               {/* Session Lifecycle Controls */}
               <div className="flex flex-wrap gap-2.5">
+                {selectedSession.appointment_status === "Booked" &&
+                  selectedSession.session_status !== "Completed" &&
+                  selectedSession.session_status !== "Failed" && (
+                    <button
+                      type="button"
+                      disabled={createSessionMutation.isPending || updateStatusMutation.isPending}
+                      onClick={() => void callPatientAndJoin(selectedSession)}
+                      className="rounded-lg bg-[#087F75] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#066B63] disabled:opacity-60"
+                    >
+                      Call Patient &amp; Join Video
+                    </button>
+                  )}
                 {!selectedSession.telehealth_session_id ? (
                   <button
                     type="button"

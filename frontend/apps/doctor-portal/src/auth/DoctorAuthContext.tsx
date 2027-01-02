@@ -177,7 +177,6 @@ export function DoctorAuthProvider({ children }: { children: ReactNode }) {
         setStoredDoctorLocalToken(res.access_token);
         setLocalToken(res.access_token);
         queryClient.removeQueries({ queryKey: ["doctor-identity-me"] });
-        await queryClient.invalidateQueries({ queryKey: ["doctor-identity-me"] });
       } catch (err) {
         setStoredDoctorLocalToken(null);
         setLocalToken(null);

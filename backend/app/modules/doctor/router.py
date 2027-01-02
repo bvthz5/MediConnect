@@ -166,6 +166,29 @@ def get_my_profile_photo(
     )
 
 
+@router.get("/public/{doctor_id}/photo")
+def get_public_doctor_photo(
+    doctor_id: int,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> Response:
+    """Serve an active participating doctor's uploaded profile photograph for directory views."""
+    doctor = db.execute(
+        select(Doctor).where(
+            Doctor.doctor_id == doctor_id,
+            Doctor.doctor_status == "Active",
+        )
+    ).scalar_one_or_none()
+    if doctor is None or not doctor.profile_photo_blob_key:
+        raise NotFoundError("Profile photograph has not been uploaded.")
+
+    data = DocumentStorageService().load_document(blob_object_key=doctor.profile_photo_blob_key)
+    return Response(
+        content=data,
+        media_type=doctor.profile_photo_content_type or "image/png",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 @router.delete("/me/photo", status_code=status.HTTP_204_NO_CONTENT)
 def delete_my_profile_photo(
     context: Annotated[HospitalContext, Depends(require_doctor_hospital_context)],

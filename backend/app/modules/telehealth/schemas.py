@@ -81,3 +81,11 @@ class PatientTelehealthSessionResponse(BaseModel):
     start_at: datetime
     end_at: datetime
     recording_enabled: bool = False
+
+
+class PatientTelehealthSessionListResponse(BaseModel):
+    """List of patient Online appointments and any active incoming video call."""
+
+    total: int
+    active_incoming_call: PatientTelehealthSessionResponse | None = None
+    items: list[PatientTelehealthSessionResponse] = Field(default_factory=list)

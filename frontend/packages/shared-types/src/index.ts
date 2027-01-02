@@ -1403,6 +1403,8 @@ export interface PlatformDoctorSummary {
   account_status: string;
   professional_registration_no: string;
   profile_summary: string | null;
+  has_profile_photo?: boolean;
+  profile_photo_url?: string | null;
   is_online_enabled: boolean;
   doctor_status: DoctorStatus | string;
   activated_at: string | null;
@@ -3044,6 +3046,56 @@ export interface PatientTelehealthSessionResponse {
   recording_enabled: boolean;
 }
 
+export interface PatientTelehealthSessionListResponse {
+  total: number;
+  active_incoming_call: PatientTelehealthSessionResponse | null;
+  items: PatientTelehealthSessionResponse[];
+}
+
+export interface PatientAiChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface PatientAiChatRequest {
+  message: string;
+  history?: PatientAiChatTurn[];
+}
+
+export interface PatientAiSuggestedDoctor {
+  doctor_id: number;
+  doctor_name: string;
+  qualifications: string | null;
+  hospital_id: number;
+  hospital_name: string;
+  specialties: string[];
+  is_online_enabled: boolean;
+}
+
+export interface PatientAiSuggestedAction {
+  label: string;
+  route: string;
+}
+
+export interface PatientAiChatResponse {
+  reply: string;
+  intent: string;
+  urgency_level: "routine" | "soon" | "urgent_emergency";
+  ai_engine: "azure_openai" | "openai" | "gemini" | "clinical_nlp_grounded";
+  suggested_doctors: PatientAiSuggestedDoctor[];
+  suggested_actions: PatientAiSuggestedAction[];
+  follow_up_prompts: string[];
+  disclaimer: string;
+}
+
+export interface PatientAiHealthBriefResponse {
+  greeting: string;
+  summary: string;
+  highlights: string[];
+  recommended_actions: PatientAiSuggestedAction[];
+  ai_engine: "azure_openai" | "openai" | "gemini" | "clinical_nlp_grounded";
+}
+
 export interface HospitalAnnouncementItem {
   announcement_id: number;
   hospital_id: number;
@@ -3468,6 +3520,8 @@ export interface PatientDoctorDirectoryItem {
   experience_years: number | null;
   languages_spoken: string[];
   profile_summary: string | null;
+  has_profile_photo?: boolean;
+  profile_photo_url?: string | null;
   is_online_enabled: boolean;
   hospitals: PatientDoctorHospitalAffiliation[];
   departments: PatientHospitalDepartmentSummary[];
@@ -3503,6 +3557,8 @@ export interface PatientDoctorDetailResponse {
   experience_years: number | null;
   languages_spoken: string[];
   profile_summary: string | null;
+  has_profile_photo?: boolean;
+  profile_photo_url?: string | null;
   is_online_enabled: boolean;
   hospitals: PatientDoctorHospitalAffiliation[];
   departments: PatientHospitalDepartmentSummary[];

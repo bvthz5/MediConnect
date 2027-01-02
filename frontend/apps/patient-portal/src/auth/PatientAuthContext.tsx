@@ -173,8 +173,15 @@ export function PatientAuthProvider({ children }: { children: ReactNode }) {
       setStoredPatientLocalToken(res.access_token);
       setLocalToken(res.access_token);
       setSessionExpired(false);
-      await queryClient.invalidateQueries({ queryKey: ["patient-identity-me"] });
-      await queryClient.invalidateQueries({ queryKey: ["patient-profile"] });
+      // Warm dashboard & notifications in parallel instead of blocking navigation
+      void queryClient.prefetchQuery({
+        queryKey: ["patient-dashboard", res.user_id],
+        queryFn: () => patientApiClient.getPatientDashboard(),
+      });
+      void queryClient.prefetchQuery({
+        queryKey: ["patient-notifications", res.user_id],
+        queryFn: () => patientApiClient.getPatientNotifications(10),
+      });
       return res;
     },
     [queryClient],
@@ -187,8 +194,10 @@ export function PatientAuthProvider({ children }: { children: ReactNode }) {
       setStoredPatientLocalToken(res.access_token);
       setLocalToken(res.access_token);
       setSessionExpired(false);
-      await queryClient.invalidateQueries({ queryKey: ["patient-identity-me"] });
-      await queryClient.invalidateQueries({ queryKey: ["patient-profile"] });
+      void queryClient.prefetchQuery({
+        queryKey: ["patient-dashboard", res.user_id],
+        queryFn: () => patientApiClient.getPatientDashboard(),
+      });
       return res;
     },
     [queryClient],

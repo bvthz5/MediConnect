@@ -11,6 +11,7 @@ import { PatientLoginPage } from "./features/auth/PatientLoginPage";
 import { PatientRegisterPage } from "./features/auth/PatientRegisterPage";
 import { PatientResetPasswordPage } from "./features/auth/PatientResetPasswordPage";
 import { PatientVerifyEmailPage } from "./features/auth/PatientVerifyEmailPage";
+import { PatientAiAssistantPage } from "./features/ai/PatientAiAssistantPage";
 import { PatientAppointmentsPage } from "./features/appointments/PatientAppointmentsPage";
 import { PatientDashboardPage } from "./features/dashboard/PatientDashboardPage";
 import { PatientDoctorDetailPage } from "./features/doctors/PatientDoctorDetailPage";
@@ -27,6 +28,7 @@ import { PatientOnboardingPage } from "./features/onboarding/PatientOnboardingPa
 import { PatientPrescriptionsPage } from "./features/prescriptions/PatientPrescriptionsPage";
 import { PatientProfilePage } from "./features/profile/PatientProfilePage";
 import { PatientSettingsPage } from "./features/settings/PatientSettingsPage";
+import { PatientTelehealthPage } from "./features/telehealth/PatientTelehealthPage";
 import { PatientLayout } from "./layouts/PatientLayout";
 import { PatientRouteGuard } from "./routes/PatientRouteGuard";
 
@@ -157,6 +159,22 @@ export function App({ msal = msalInstance }: AppProps) {
                   element={
                     <PatientRouteGuard>
                       <PatientAppointmentsPage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/telehealth"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientTelehealthPage />
+                    </PatientRouteGuard>
+                  }
+                />
+                <Route
+                  path="/ai-assistant"
+                  element={
+                    <PatientRouteGuard>
+                      <PatientAiAssistantPage />
                     </PatientRouteGuard>
                   }
                 />

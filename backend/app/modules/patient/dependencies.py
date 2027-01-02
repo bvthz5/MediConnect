@@ -9,6 +9,7 @@ from app.core.config import Settings, get_settings
 from app.database.session import bind_global_patient_session_context, get_db_session
 from app.modules.identity.dependencies import require_principal_roles
 from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.patient.ai_service import PatientAiService
 from app.modules.patient.appointments_service import PatientAppointmentsService
 from app.modules.patient.clinical_records_service import PatientClinicalRecordsService
 from app.modules.patient.doctor_discovery_service import PatientDoctorDiscoveryService
@@ -73,6 +74,13 @@ def get_patient_clinical_records_service(
 ) -> PatientClinicalRecordsService:
     """Provide the read-only PatientClinicalRecordsService."""
     return PatientClinicalRecordsService(session=session)
+
+
+def get_patient_ai_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> PatientAiService:
+    """Provide the dynamic PatientAiService."""
+    return PatientAiService(session=session)
 
 
 def get_source_ip(request: Request) -> str:

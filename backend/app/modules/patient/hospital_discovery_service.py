@@ -72,6 +72,8 @@ def _clean_http_url(value: str | None) -> str | None:
     cleaned = (value or "").strip()
     if not cleaned:
         return None
+    if cleaned.startswith("/api/v1/hospital/public/"):
+        return cleaned
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
         return cleaned

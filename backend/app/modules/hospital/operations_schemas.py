@@ -837,6 +837,8 @@ class HospitalProfileUpdateRequest(BaseModel):
         cleaned = _clean_optional(value)
         if cleaned is None:
             return None
+        if cleaned.startswith("/api/v1/hospital/public/"):
+            return cleaned
         if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
             raise ValueError("URL must start with https:// or http://.")
         return cleaned

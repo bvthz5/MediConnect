@@ -7,6 +7,12 @@ from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.core.dependencies import get_correlation_id
 from app.modules.identity.schemas import AuthenticatedPrincipal
+from app.modules.patient.ai_schemas import (
+    PatientAiChatRequest,
+    PatientAiChatResponse,
+    PatientAiHealthBriefResponse,
+)
+from app.modules.patient.ai_service import PatientAiService
 from app.modules.patient.appointments_schemas import (
     PatientAppointmentItem,
     PatientAppointmentListResponse,
@@ -23,6 +29,7 @@ from app.modules.patient.clinical_records_schemas import (
 )
 from app.modules.patient.clinical_records_service import PatientClinicalRecordsService
 from app.modules.patient.dependencies import (
+    get_patient_ai_service,
     get_patient_appointments_service,
     get_patient_clinical_records_service,
     get_patient_doctor_discovery_service,
@@ -609,3 +616,34 @@ async def download_my_prescription_pdf(
             "Content-Disposition": f'attachment; filename="prescription-{rx_number}.pdf"',
         },
     )
+
+
+@router.get(
+    "/me/ai/health-brief",
+    response_model=PatientAiHealthBriefResponse,
+    summary="Generate dynamic AI care brief from patient records",
+)
+async def get_my_ai_health_brief(
+    principal: Annotated[
+        AuthenticatedPrincipal,
+        Depends(require_patient_self_principal),
+    ],
+    service: Annotated[PatientAiService, Depends(get_patient_ai_service)],
+) -> PatientAiHealthBriefResponse:
+    return service.get_health_brief(principal)
+
+
+@router.post(
+    "/me/ai/chat",
+    response_model=PatientAiChatResponse,
+    summary="Chat with the dynamic AI Care Assistant grounded in live patient records",
+)
+async def chat_with_my_ai_assistant(
+    payload: PatientAiChatRequest,
+    principal: Annotated[
+        AuthenticatedPrincipal,
+        Depends(require_patient_self_principal),
+    ],
+    service: Annotated[PatientAiService, Depends(get_patient_ai_service)],
+) -> PatientAiChatResponse:
+    return service.chat(principal, payload)

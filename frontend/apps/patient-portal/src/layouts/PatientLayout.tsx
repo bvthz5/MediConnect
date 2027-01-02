@@ -15,13 +15,15 @@ import {
   MenuIcon,
   PillIcon,
   SettingsIcon,
+  SparklesIcon,
   StethoscopeIcon,
   UserIcon,
+  VideoIcon,
   XIcon,
   type IconProps,
 } from "../components/ui/Icons";
 import { Alert, Avatar } from "../components/ui/Primitives";
-import { patientApiClient } from "../lib/api";
+import { getEffectivePatientAccessToken, patientApiClient } from "../lib/api";
 
 interface NavItem {
   label: string;
@@ -36,6 +38,8 @@ const PRIMARY_NAV_ITEMS: NavItem[] = [
   { label: "Hospitals", mobileLabel: "Hospitals", href: "/hospitals", icon: HospitalIcon },
   { label: "Find Doctors", mobileLabel: "Doctors", href: "/doctors", icon: StethoscopeIcon },
   { label: "Appointments", mobileLabel: "Visits", href: "/appointments", icon: CalendarIcon },
+  { label: "Telehealth Video", mobileLabel: "Video", href: "/telehealth", icon: VideoIcon },
+  { label: "AI Care Assistant", mobileLabel: "AI Help", href: "/ai-assistant", icon: SparklesIcon },
   { label: "Medical Records", mobileLabel: "Records", href: "/medical-records", icon: FileTextIcon },
   { label: "Prescriptions", mobileLabel: "Rx", href: "/prescriptions", icon: PillIcon },
   {
@@ -55,6 +59,12 @@ export function PatientLayout() {
   const { status, isAuthenticated, principal, profile, authError, signOut } = usePatientAuth();
   const { clearTenantContext } = useTenantContext();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [wsIncomingCall, setWsIncomingCall] = useState<{
+    appointment_id: number;
+    doctor_name: string;
+    hospital_name: string;
+  } | null>(null);
+  const [dismissedCallApptId, setDismissedCallApptId] = useState<number | null>(null);
 
   const notificationsQuery = useQuery({
     queryKey: ["patient-notifications", principal?.user_id ?? "none"],
@@ -62,6 +72,56 @@ export function PatientLayout() {
     enabled: status === "authenticated",
     retry: false,
   });
+
+  const telehealthPollQuery = useQuery({
+    queryKey: ["patient-telehealth-incoming", principal?.user_id ?? "none"],
+    queryFn: () => patientApiClient.listPatientTelehealthSessions(),
+    enabled: status === "authenticated",
+    refetchInterval: 6000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (status !== "authenticated") {
+      setWsIncomingCall(null);
+      return;
+    }
+    let closed = false;
+    let ws: WebSocket | null = null;
+    const connect = async () => {
+      const token = await getEffectivePatientAccessToken();
+      if (!token || closed) return;
+      const apiBase = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+      const wsBase = apiBase.replace(/^http/i, "ws").replace(/\/+$/, "");
+      ws = new WebSocket(
+        `${wsBase}/api/v1/telehealth/patient/ws/calls?token=${encodeURIComponent(token)}`,
+      );
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+          if (msg.type === "incoming-call" && typeof msg.appointment_id === "number") {
+            setDismissedCallApptId(null);
+            setWsIncomingCall({
+              appointment_id: msg.appointment_id,
+              doctor_name: String(msg.doctor_name ?? "Your Doctor"),
+              hospital_name: String(msg.hospital_name ?? "MediConnect Hospital"),
+            });
+            void telehealthPollQuery.refetch();
+          } else if (msg.type === "call-ended") {
+            setWsIncomingCall(null);
+            void telehealthPollQuery.refetch();
+          }
+        } catch {
+          // Ignore malformed payloads
+        }
+      };
+    };
+    void connect();
+    return () => {
+      closed = true;
+      ws?.close();
+    };
+  }, [status]);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -260,6 +320,54 @@ export function PatientLayout() {
                 {authError}
               </Alert>
             )}
+            {(() => {
+              const polled = telehealthPollQuery.data?.active_incoming_call ?? null;
+              const incoming = wsIncomingCall ?? (polled ? {
+                appointment_id: polled.appointment_id,
+                doctor_name: polled.doctor_name,
+                hospital_name: polled.hospital_name,
+              } : null);
+              if (
+                !incoming ||
+                dismissedCallApptId === incoming.appointment_id ||
+                location.pathname === "/telehealth"
+              ) {
+                return null;
+              }
+              return (
+                <div
+                  role="alert"
+                  className="mb-6 flex flex-col justify-between gap-3 rounded-2xl border-2 border-[#087F75] bg-[#EAF7F5] p-4 shadow-sm sm:flex-row sm:items-center"
+                >
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#087F75]">
+                      Incoming Video Call
+                    </p>
+                    <p className="text-sm font-bold text-[#12304A]">
+                      {incoming.doctor_name} is calling you ({incoming.hospital_name})
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate(`/telehealth?appointment_id=${incoming.appointment_id}&auto_join=1`)
+                      }
+                      className="rounded-xl bg-[#087F75] px-4 py-2 text-xs font-semibold text-white hover:bg-[#066B63]"
+                    >
+                      Answer &amp; Join Call
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDismissedCallApptId(incoming.appointment_id)}
+                      className="rounded-xl border border-[#D4DFE5] bg-white px-3 py-2 text-xs font-semibold text-[#526575] hover:bg-[#F5F8FA]"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
             <Outlet />
           </main>
         </div>
@@ -271,8 +379,12 @@ export function PatientLayout() {
           aria-label="Mobile bottom navigation"
           className="fixed inset-x-0 bottom-0 z-30 border-t border-[#E2E8EB] bg-white/95 backdrop-blur-xs md:hidden"
         >
-          <div className="grid grid-cols-4">
-            {PRIMARY_NAV_ITEMS.map((item) => {
+          <div className="grid grid-cols-5">
+            {PRIMARY_NAV_ITEMS.filter((it) =>
+              ["/dashboard", "/doctors", "/appointments", "/telehealth", "/ai-assistant"].includes(
+                it.href,
+              ),
+            ).map((item) => {
               const Icon = item.icon;
               const active = isNavActive(item.href);
               return (
