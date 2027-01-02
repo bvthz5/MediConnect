@@ -93,7 +93,12 @@ from app.modules.identity.models import (
 from app.modules.identity.schemas import AuthenticatedPrincipal
 from app.modules.notifications.email_service import MediConnectEmailService
 from app.shared.constants.roles import RoleName
-from app.shared.constants.statuses import AccountStatus, DoctorStatus, HospitalStatus
+from app.shared.constants.statuses import (
+    AccountStatus,
+    DoctorStatus,
+    HospitalStatus,
+    IdentityProvider,
+)
 
 logger = get_logger(__name__)
 
@@ -252,7 +257,10 @@ class DoctorAuthService:
         )
 
         user = self._session.execute(
-            select(UserAccount).where(func.lower(UserAccount.email) == email)
+            select(UserAccount).where(
+                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                func.lower(UserAccount.email) == email,
+            )
         ).scalar_one_or_none()
         cred = (
             self._session.execute(
@@ -795,7 +803,10 @@ class DoctorAuthService:
             return generic
 
         user = self._session.execute(
-            select(UserAccount).where(func.lower(UserAccount.email) == email)
+            select(UserAccount).where(
+                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                func.lower(UserAccount.email) == email,
+            )
         ).scalar_one_or_none()
         if user is None or user.account_status != AccountStatus.ACTIVE.value:
             return generic
@@ -1318,7 +1329,10 @@ class DoctorAuthService:
                 raise AuthorizationError("Linked doctor account was not found.")
         else:
             user = self._session.execute(
-                select(UserAccount).where(func.lower(UserAccount.email) == normalized_email)
+                select(UserAccount).where(
+                    UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                    func.lower(UserAccount.email) == normalized_email,
+                )
             ).scalar_one_or_none()
             if user is None:
                 raise AuthorizationError(
