@@ -39,16 +39,16 @@ function HospitalLogo({
     return (
       <img
         src={resolved}
-        alt={`${hospitalName} logo`}
+        alt={`${hospitalName} photo`}
         onError={() => setBroken(true)}
-        className="h-12 w-12 shrink-0 rounded-xl border border-[#E2E8EB] bg-white object-cover"
+        className="aspect-square h-20 w-20 shrink-0 rounded-xl border border-[#E2E8EB] bg-white object-cover shadow-2xs"
       />
     );
   }
 
   return (
-    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#EAF7F5] text-[#087F75]">
-      <HospitalIcon className="h-6 w-6" />
+    <div className="flex aspect-square h-20 w-20 shrink-0 items-center justify-center rounded-xl border border-[#087F75]/15 bg-[#EAF7F5] text-[#087F75]">
+      <HospitalIcon className="h-8 w-8" />
     </div>
   );
 }

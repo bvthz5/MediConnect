@@ -284,6 +284,7 @@ const GLOBAL_OR_SELF_SCOPED_PREFIXES = [
   "/api/v1/patients/me",
   "/api/v1/patients/hospitals",
   "/api/v1/patients/doctors",
+  "/api/v1/telehealth/patient",
   "/api/v1/platform",
 ] as const;
 

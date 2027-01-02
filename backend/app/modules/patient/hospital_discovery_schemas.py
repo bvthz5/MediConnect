@@ -34,6 +34,8 @@ class PatientHospitalDirectoryItem(BaseModel):
     city: str | None = None
     district: str | None = None
     state: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     departments: list[PatientHospitalDepartmentSummary] = Field(default_factory=list)
     specializations: list[PatientHospitalSpecializationSummary] = Field(default_factory=list)
 
@@ -66,6 +68,7 @@ class PatientHospitalDetailResponse(BaseModel):
     logo_url: str | None = None
     phone: str | None = None
     email: str | None = None
+    emergency_phone: str | None = None
     website: str | None = None
     line1: str | None = None
     line2: str | None = None
@@ -74,6 +77,8 @@ class PatientHospitalDetailResponse(BaseModel):
     state: str | None = None
     country: str | None = None
     postal_code: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     timezone: str = "UTC"
     departments: list[PatientHospitalDepartmentSummary] = Field(default_factory=list)
     specializations: list[PatientHospitalSpecializationSummary] = Field(default_factory=list)

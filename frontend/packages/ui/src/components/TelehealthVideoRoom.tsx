@@ -100,7 +100,7 @@ export function TelehealthVideoRoom({
         return;
       }
 
-      // Acquire camera/mic if available; degrade gracefully in headless/no-device environments
+      // Acquire camera/mic if available; fall back to audio-only if camera is busy on same PC
       if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function") {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
@@ -113,12 +113,28 @@ export function TelehealthVideoRoom({
             localVideoRef.current.srcObject = stream;
           }
         } catch {
-          if (!disposed) {
-            setMediaWarning(
-              "Camera/microphone unavailable or permission denied — joined in receive-only mode.",
-            );
+          try {
+            const audioOnly = await navigator.mediaDevices.getUserMedia({
+              video: false,
+              audio: true,
+            });
+            if (disposed) {
+              for (const track of audioOnly.getTracks()) track.stop();
+              return;
+            }
+            localStreamRef.current = audioOnly;
             setCameraEnabled(false);
-            setMicEnabled(false);
+            setMediaWarning(
+              "Camera is busy or unavailable — joined with microphone audio and live video receive.",
+            );
+          } catch {
+            if (!disposed) {
+              setMediaWarning(
+                "Camera/microphone unavailable or permission denied — joined in receive-only mode.",
+              );
+              setCameraEnabled(false);
+              setMicEnabled(false);
+            }
           }
         }
       } else {
@@ -127,33 +143,84 @@ export function TelehealthVideoRoom({
         setMicEnabled(false);
       }
 
+      if (disposed) return;
+
       const pc = new RTCPeerConnection({
         iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
       });
       pcRef.current = pc;
 
+      const remoteStream = new MediaStream();
+      if (remoteVideoRef.current) {
+        remoteVideoRef.current.srcObject = remoteStream;
+      }
+
       if (localStreamRef.current) {
         for (const track of localStreamRef.current.getTracks()) {
           pc.addTrack(track, localStreamRef.current);
         }
+        if (localStreamRef.current.getVideoTracks().length === 0) {
+          pc.addTransceiver("video", { direction: "recvonly" });
+        }
+      } else {
+        pc.addTransceiver("video", { direction: "recvonly" });
+        pc.addTransceiver("audio", { direction: "recvonly" });
       }
 
       pc.ontrack = (event) => {
-        const [remoteStream] = event.streams;
-        if (remoteStream && remoteVideoRef.current) {
+        if (event.streams && event.streams[0]) {
+          for (const t of event.streams[0].getTracks()) {
+            if (!remoteStream.getTracks().some((existing) => existing.id === t.id)) {
+              remoteStream.addTrack(t);
+            }
+          }
+        } else if (event.track) {
+          if (!remoteStream.getTracks().some((existing) => existing.id === event.track.id)) {
+            remoteStream.addTrack(event.track);
+          }
+        }
+        if (remoteVideoRef.current) {
           remoteVideoRef.current.srcObject = remoteStream;
+          void remoteVideoRef.current.play().catch(() => undefined);
+        }
+        if (remoteStream.getVideoTracks().length > 0 || event.track?.kind === "video") {
           setHasRemoteVideo(true);
         }
+      };
+
+      const markConnected = () => {
+        if (disposed) return;
+        setStatus("connected");
+        setStatusDetail(`Connected with ${peerLabel}`);
       };
 
       pc.onconnectionstatechange = () => {
         if (disposed) return;
         if (pc.connectionState === "connected") {
-          setStatus("connected");
-          setStatusDetail(`Connected with ${peerLabel}`);
+          markConnected();
         } else if (pc.connectionState === "failed") {
           setStatus("error");
           setStatusDetail("Peer connection failed. Try rejoining the room.");
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (disposed) return;
+        if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+          markConnected();
+        }
+      };
+
+      const pendingCandidates: RTCIceCandidateInit[] = [];
+      const flushPendingCandidates = async () => {
+        while (pendingCandidates.length > 0) {
+          const cand = pendingCandidates.shift();
+          if (!cand) continue;
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          } catch {
+            // Ignore stale ICE candidate
+          }
         }
       };
 
@@ -163,9 +230,23 @@ export function TelehealthVideoRoom({
       );
       wsRef.current = ws;
 
+      const outgoingCandidates: RTCIceCandidateInit[] = [];
+      ws.onopen = () => {
+        while (outgoingCandidates.length > 0 && ws.readyState === WebSocket.OPEN) {
+          const cand = outgoingCandidates.shift();
+          if (cand) {
+            ws.send(JSON.stringify({ type: "ice-candidate", candidate: cand }));
+          }
+        }
+      };
+
       pc.onicecandidate = (event) => {
-        if (event.candidate && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "ice-candidate", candidate: event.candidate }));
+        if (!event.candidate) return;
+        const jsonCand = event.candidate.toJSON();
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ice-candidate", candidate: jsonCand }));
+        } else {
+          outgoingCandidates.push(jsonCand);
         }
       };
 
@@ -208,27 +289,31 @@ export function TelehealthVideoRoom({
             }
           } else if (msg.type === "offer" && msg.sdp) {
             setStatus("negotiating");
+            setStatusDetail(`Connecting video with ${peerLabel}...`);
             await pc.setRemoteDescription(
               new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit),
             );
+            await flushPendingCandidates();
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ type: "answer", sdp: answer }));
             }
-            setStatus("connected");
-            setStatusDetail(`Connected with ${peerLabel}`);
           } else if (msg.type === "answer" && msg.sdp) {
             await pc.setRemoteDescription(
               new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit),
             );
-            setStatus("connected");
-            setStatusDetail(`Connected with ${peerLabel}`);
+            await flushPendingCandidates();
           } else if (msg.type === "ice-candidate" && msg.candidate) {
-            try {
-              await pc.addIceCandidate(new RTCIceCandidate(msg.candidate as RTCIceCandidateInit));
-            } catch {
-              // Ignore late ICE candidates after teardown
+            const cand = msg.candidate as RTCIceCandidateInit;
+            if (pc.remoteDescription) {
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(cand));
+              } catch {
+                // Ignore late ICE candidates after teardown
+              }
+            } else {
+              pendingCandidates.push(cand);
             }
           } else if (msg.type === "chat" && typeof msg.text === "string") {
             setMessages((prev) => [

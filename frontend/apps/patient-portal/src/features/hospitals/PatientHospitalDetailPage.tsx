@@ -7,6 +7,22 @@ import { HospitalIcon, MailIcon, PhoneIcon } from "../../components/ui/Icons";
 import { EmptyState, ErrorState } from "../../components/ui/Primitives";
 import { patientApiClient } from "../../lib/api";
 
+function haversineDistanceKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 function isSafeHttpUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
   if (raw.trim().startsWith("/api/v1/hospital/public/")) return true;
@@ -30,6 +46,9 @@ function resolveLogoUrl(raw: string): string {
 export function PatientHospitalDetailPage() {
   const { hospitalId } = useParams<{ hospitalId: string }>();
   const [logoBroken, setLogoBroken] = useState(false);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [geoLoading, setGeoLoading] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
 
   const isValidId = Boolean(hospitalId && /^\d+$/.test(hospitalId) && Number(hospitalId) > 0);
   const parsedHospitalId = isValidId ? Number(hospitalId) : 0;
@@ -117,6 +136,58 @@ export function PatientHospitalDetailPage() {
   ].filter((part): part is string => Boolean(part && part.trim()));
 
   const safeWebsite = isSafeHttpUrl(hospital.website) ? hospital.website : null;
+  const hasCoords =
+    typeof hospital.latitude === "number" &&
+    typeof hospital.longitude === "number" &&
+    Number.isFinite(hospital.latitude) &&
+    Number.isFinite(hospital.longitude);
+  const locationQuery = addressParts.length > 0
+    ? `${hospital.hospital_name}, ${addressParts.join(", ")}`
+    : hospital.hospital_name;
+  const googleMapsUrl = hasCoords
+    ? `https://www.google.com/maps/search/?api=1&query=${hospital.latitude},${hospital.longitude}`
+    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(locationQuery)}`;
+  const directionsUrl = hasCoords
+    ? userCoords
+      ? `https://www.google.com/maps/dir/?api=1&origin=${userCoords.lat},${userCoords.lon}&destination=${hospital.latitude},${hospital.longitude}`
+      : `https://www.google.com/maps/dir/?api=1&destination=${hospital.latitude},${hospital.longitude}`
+    : userCoords
+      ? `https://www.google.com/maps/dir/?api=1&origin=${userCoords.lat},${userCoords.lon}&destination=${encodeURIComponent(locationQuery)}`
+      : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(locationQuery)}`;
+
+  const embedMapUrl = hasCoords
+    ? `https://maps.google.com/maps?q=${hospital.latitude},${hospital.longitude}&z=15&output=embed`
+    : `https://maps.google.com/maps?q=${encodeURIComponent(locationQuery)}&z=14&output=embed`;
+
+  const distanceKm =
+    hasCoords && userCoords
+      ? haversineDistanceKm(
+          userCoords.lat,
+          userCoords.lon,
+          hospital.latitude as number,
+          hospital.longitude as number,
+        )
+      : null;
+
+  const handleCheckDistance = () => {
+    setGeoError(null);
+    if (!navigator.geolocation) {
+      setGeoError("Location access is not supported by your browser.");
+      return;
+    }
+    setGeoLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserCoords({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+        setGeoLoading(false);
+      },
+      (err) => {
+        setGeoError(err.message || "Unable to access your current location.");
+        setGeoLoading(false);
+      },
+      { enableHighAccuracy: false, timeout: 10000 },
+    );
+  };
 
   return (
     <AnimatedPage className="space-y-6">
@@ -132,17 +203,17 @@ export function PatientHospitalDetailPage() {
 
       {/* Header Card */}
       <section className="rounded-2xl border border-[#E2E8EB] bg-white p-6 shadow-2xs sm:p-7">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
           {isSafeHttpUrl(hospital.logo_url) && !logoBroken ? (
             <img
               src={resolveLogoUrl(hospital.logo_url)}
-              alt={`${hospital.hospital_name} logo`}
+              alt={`${hospital.hospital_name} photo`}
               onError={() => setLogoBroken(true)}
-              className="h-16 w-16 shrink-0 rounded-2xl border border-[#E2E8EB] bg-white object-cover"
+              className="aspect-square h-28 w-28 shrink-0 rounded-2xl border border-[#E2E8EB] bg-white object-cover shadow-2xs sm:h-32 sm:w-32"
             />
           ) : (
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-[#EAF7F5] text-[#087F75]">
-              <HospitalIcon className="h-8 w-8" />
+            <div className="flex aspect-square h-28 w-28 shrink-0 items-center justify-center rounded-2xl border border-[#087F75]/15 bg-[#EAF7F5] text-[#087F75] sm:h-32 sm:w-32">
+              <HospitalIcon className="h-12 w-12" />
             </div>
           )}
 
@@ -179,10 +250,10 @@ export function PatientHospitalDetailPage() {
         </div>
       </section>
 
-      {/* Location & Contact */}
+      {/* Location, Contact & Interactive Map */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-[#E2E8EB] bg-white p-6 shadow-2xs">
-          <h2 className="text-base font-semibold text-[#12304A]">Location</h2>
+          <h2 className="text-base font-semibold text-[#12304A]">Location &amp; Distance</h2>
           {addressParts.length > 0 ? (
             <address className="mt-3 space-y-1 text-sm not-italic leading-relaxed text-[#526575]">
               {addressParts.map((line, index) => (
@@ -194,24 +265,80 @@ export function PatientHospitalDetailPage() {
               Address details are not available for this hospital.
             </p>
           )}
+          {hasCoords && (
+            <p className="mt-2 font-mono text-xs text-[#5F7180]">
+              Coordinates: {hospital.latitude?.toFixed(5)}, {hospital.longitude?.toFixed(5)}
+            </p>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={geoLoading}
+              onClick={handleCheckDistance}
+              className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-[#087F75] bg-[#EAF7F5] px-3.5 py-1.5 text-xs font-semibold text-[#087F75] hover:bg-[#d7f0ec] disabled:opacity-60"
+            >
+              {geoLoading ? "Detecting location..." : "Check Distance from My Location"}
+            </button>
+            <a
+              href={directionsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[38px] items-center justify-center rounded-xl bg-[#087F75] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#066B63]"
+            >
+              Get Directions
+            </a>
+            <a
+              href={googleMapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-[#E2E8EB] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#12304A] hover:bg-[#F5F8FA]"
+            >
+              Open in Maps
+            </a>
+          </div>
+
+          {distanceKm !== null && (
+            <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900">
+              Estimated straight-line distance from you: {distanceKm.toFixed(1)} km (approx.{" "}
+              {Math.max(5, Math.round((distanceKm / 30) * 60))} mins drive)
+            </div>
+          )}
+          {userCoords && !hasCoords && (
+            <p className="mt-2 text-xs text-[#526575]">
+              Your location is active — click <strong>Get Directions</strong> to see exact travel
+              distance and route in Maps.
+            </p>
+          )}
+          {geoError && <p className="mt-2 text-xs font-medium text-[#C43C45]">{geoError}</p>}
         </section>
 
         <section className="rounded-2xl border border-[#E2E8EB] bg-white p-6 shadow-2xs">
-          <h2 className="text-base font-semibold text-[#12304A]">Contact details</h2>
-          {hospital.phone || hospital.email || safeWebsite ? (
+          <h2 className="text-base font-semibold text-[#12304A]">Contact &amp; Emergency Details</h2>
+          {hospital.phone ||
+          hospital.email ||
+          hospital.emergency_phone ||
+          safeWebsite ? (
             <dl className="mt-3 space-y-2.5 text-sm">
               {hospital.phone && (
                 <div className="flex items-center gap-2.5 text-[#526575]">
                   <PhoneIcon className="h-4 w-4 shrink-0 text-[#087F75]" />
-                  <dt className="sr-only">Phone</dt>
+                  <dt className="font-medium text-[#12304A]">Reception:</dt>
                   <dd>{hospital.phone}</dd>
                 </div>
               )}
               {hospital.email && (
                 <div className="flex items-center gap-2.5 text-[#526575]">
                   <MailIcon className="h-4 w-4 shrink-0 text-[#087F75]" />
-                  <dt className="sr-only">Email</dt>
+                  <dt className="font-medium text-[#12304A]">Email:</dt>
                   <dd>{hospital.email}</dd>
+                </div>
+              )}
+              {hospital.emergency_phone && (
+                <div className="flex items-center gap-2.5 text-rose-700">
+                  <PhoneIcon className="h-4 w-4 shrink-0 text-rose-600" />
+                  <dt className="font-semibold">24/7 Emergency:</dt>
+                  <dd className="font-semibold">{hospital.emergency_phone}</dd>
                 </div>
               )}
               {safeWebsite && (
@@ -237,6 +364,35 @@ export function PatientHospitalDetailPage() {
           )}
         </section>
       </div>
+
+      {/* Interactive Hospital Map */}
+      <section className="overflow-hidden rounded-2xl border border-[#E2E8EB] bg-white p-6 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4">
+          <div>
+            <h2 className="text-base font-semibold text-[#12304A]">Hospital Location Map</h2>
+            <p className="text-xs text-[#526575]">
+              View {hospital.hospital_name} on the map or open turn-by-turn directions.
+            </p>
+          </div>
+          <a
+            href={googleMapsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-xs font-semibold text-[#087F75] hover:underline"
+          >
+            View larger map &rarr;
+          </a>
+        </div>
+        <div className="overflow-hidden rounded-xl border border-[#E2E8EB] bg-[#F5F8FA]">
+          <iframe
+            title={`${hospital.hospital_name} map`}
+            src={embedMapUrl}
+            loading="lazy"
+            referrerPolicy="no-referrer-when-downgrade"
+            className="h-72 w-full border-0 sm:h-80"
+          />
+        </div>
+      </section>
 
       {/* Departments & Specializations */}
       <div className="grid gap-6 lg:grid-cols-2">

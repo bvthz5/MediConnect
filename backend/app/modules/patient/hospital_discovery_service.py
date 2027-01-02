@@ -25,8 +25,11 @@ from app.modules.hospital.registry import (
     KEY_ADDRESS_POSTAL_CODE,
     KEY_ADDRESS_STATE,
     KEY_CONTACT_EMAIL,
+    KEY_CONTACT_EMERGENCY_PHONE,
     KEY_CONTACT_PHONE,
     KEY_CONTACT_WEBSITE,
+    KEY_LOCATION_LATITUDE,
+    KEY_LOCATION_LONGITUDE,
     KEY_PROFILE_DESCRIPTION,
     KEY_PROFILE_LOGO_URL,
     KEY_PROFILE_TYPE,
@@ -49,6 +52,7 @@ _PUBLIC_CONFIG_KEYS: tuple[str, ...] = (
     KEY_PROFILE_LOGO_URL,
     KEY_CONTACT_PHONE,
     KEY_CONTACT_EMAIL,
+    KEY_CONTACT_EMERGENCY_PHONE,
     KEY_CONTACT_WEBSITE,
     KEY_ADDRESS_LINE1,
     KEY_ADDRESS_LINE2,
@@ -57,8 +61,20 @@ _PUBLIC_CONFIG_KEYS: tuple[str, ...] = (
     KEY_ADDRESS_STATE,
     KEY_ADDRESS_COUNTRY,
     KEY_ADDRESS_POSTAL_CODE,
+    KEY_LOCATION_LATITUDE,
+    KEY_LOCATION_LONGITUDE,
     KEY_REGIONAL_TIMEZONE,
 )
+
+
+def _clean_float(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        num = float(value.strip())
+    except ValueError:
+        return None
+    return num
 
 
 def _clean_text(value: str | None) -> str | None:
@@ -279,6 +295,12 @@ class PatientHospitalDiscoveryService:
                     config_map.get(hosp.hospital_id, {}).get(KEY_ADDRESS_DISTRICT)
                 ),
                 state=_clean_text(config_map.get(hosp.hospital_id, {}).get(KEY_ADDRESS_STATE)),
+                latitude=_clean_float(
+                    config_map.get(hosp.hospital_id, {}).get(KEY_LOCATION_LATITUDE)
+                ),
+                longitude=_clean_float(
+                    config_map.get(hosp.hospital_id, {}).get(KEY_LOCATION_LONGITUDE)
+                ),
                 departments=dept_map.get(hosp.hospital_id, []),
                 specializations=spec_map.get(hosp.hospital_id, []),
             )
@@ -333,6 +355,7 @@ class PatientHospitalDiscoveryService:
             logo_url=_clean_http_url(cfg.get(KEY_PROFILE_LOGO_URL)),
             phone=_clean_text(cfg.get(KEY_CONTACT_PHONE)),
             email=_clean_text(cfg.get(KEY_CONTACT_EMAIL)),
+            emergency_phone=_clean_text(cfg.get(KEY_CONTACT_EMERGENCY_PHONE)),
             website=_clean_http_url(cfg.get(KEY_CONTACT_WEBSITE)),
             line1=_clean_text(cfg.get(KEY_ADDRESS_LINE1)),
             line2=_clean_text(cfg.get(KEY_ADDRESS_LINE2)),
@@ -341,6 +364,8 @@ class PatientHospitalDiscoveryService:
             state=_clean_text(cfg.get(KEY_ADDRESS_STATE)),
             country=_clean_text(cfg.get(KEY_ADDRESS_COUNTRY)),
             postal_code=_clean_text(cfg.get(KEY_ADDRESS_POSTAL_CODE)),
+            latitude=_clean_float(cfg.get(KEY_LOCATION_LATITUDE)),
+            longitude=_clean_float(cfg.get(KEY_LOCATION_LONGITUDE)),
             timezone=_clean_text(cfg.get(KEY_REGIONAL_TIMEZONE)) or "UTC",
             departments=depts,
             specializations=specs,

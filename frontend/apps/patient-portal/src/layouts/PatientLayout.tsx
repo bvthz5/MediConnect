@@ -25,32 +25,129 @@ import {
 import { Alert, Avatar } from "../components/ui/Primitives";
 import { getEffectivePatientAccessToken, patientApiClient } from "../lib/api";
 
+type NavGroup = "home" | "care" | "records" | "account";
+
 interface NavItem {
   label: string;
   mobileLabel: string;
   href: string;
   icon: ComponentType<IconProps>;
+  group: NavGroup;
+  iconBg: string;
+  iconText: string;
   showBadge?: boolean;
+  pillText?: string;
 }
 
+const NAV_GROUPS: { key: NavGroup; title: string }[] = [
+  { key: "home", title: "Home & Smart Care" },
+  { key: "care", title: "Doctors & Visits" },
+  { key: "records", title: "My Health Records" },
+  { key: "account", title: "Account & Alerts" },
+];
+
 const PRIMARY_NAV_ITEMS: NavItem[] = [
-  { label: "Overview", mobileLabel: "Home", href: "/dashboard", icon: HomeIcon },
-  { label: "Hospitals", mobileLabel: "Hospitals", href: "/hospitals", icon: HospitalIcon },
-  { label: "Find Doctors", mobileLabel: "Doctors", href: "/doctors", icon: StethoscopeIcon },
-  { label: "Appointments", mobileLabel: "Visits", href: "/appointments", icon: CalendarIcon },
-  { label: "Telehealth Video", mobileLabel: "Video", href: "/telehealth", icon: VideoIcon },
-  { label: "AI Care Assistant", mobileLabel: "AI Help", href: "/ai-assistant", icon: SparklesIcon },
-  { label: "Medical Records", mobileLabel: "Records", href: "/medical-records", icon: FileTextIcon },
-  { label: "Prescriptions", mobileLabel: "Rx", href: "/prescriptions", icon: PillIcon },
+  {
+    label: "Overview",
+    mobileLabel: "Home",
+    href: "/dashboard",
+    icon: HomeIcon,
+    group: "home",
+    iconBg: "bg-teal-50",
+    iconText: "text-teal-700",
+  },
+  {
+    label: "AI Care Assistant",
+    mobileLabel: "AI Help",
+    href: "/ai-assistant",
+    icon: SparklesIcon,
+    group: "home",
+    iconBg: "bg-violet-50",
+    iconText: "text-violet-700",
+    pillText: "AI",
+  },
+  {
+    label: "Find Doctors",
+    mobileLabel: "Doctors",
+    href: "/doctors",
+    icon: StethoscopeIcon,
+    group: "care",
+    iconBg: "bg-sky-50",
+    iconText: "text-sky-700",
+  },
+  {
+    label: "Hospitals",
+    mobileLabel: "Hospitals",
+    href: "/hospitals",
+    icon: HospitalIcon,
+    group: "care",
+    iconBg: "bg-cyan-50",
+    iconText: "text-cyan-700",
+  },
+  {
+    label: "Appointments",
+    mobileLabel: "Visits",
+    href: "/appointments",
+    icon: CalendarIcon,
+    group: "care",
+    iconBg: "bg-indigo-50",
+    iconText: "text-indigo-700",
+  },
+  {
+    label: "Telehealth Video",
+    mobileLabel: "Video",
+    href: "/telehealth",
+    icon: VideoIcon,
+    group: "care",
+    iconBg: "bg-emerald-50",
+    iconText: "text-emerald-700",
+  },
+  {
+    label: "Medical Records",
+    mobileLabel: "Records",
+    href: "/medical-records",
+    icon: FileTextIcon,
+    group: "records",
+    iconBg: "bg-teal-50",
+    iconText: "text-teal-700",
+  },
+  {
+    label: "Prescriptions",
+    mobileLabel: "Rx",
+    href: "/prescriptions",
+    icon: PillIcon,
+    group: "records",
+    iconBg: "bg-amber-50",
+    iconText: "text-amber-700",
+  },
   {
     label: "Notifications",
     mobileLabel: "Alerts",
     href: "/notifications",
     icon: BellIcon,
+    group: "account",
+    iconBg: "bg-rose-50",
+    iconText: "text-rose-700",
     showBadge: true,
   },
-  { label: "My Profile", mobileLabel: "Profile", href: "/profile", icon: UserIcon },
-  { label: "Privacy & Security", mobileLabel: "Security", href: "/settings", icon: SettingsIcon },
+  {
+    label: "My Profile",
+    mobileLabel: "Profile",
+    href: "/profile",
+    icon: UserIcon,
+    group: "account",
+    iconBg: "bg-sky-50",
+    iconText: "text-sky-700",
+  },
+  {
+    label: "Privacy & Security",
+    mobileLabel: "Security",
+    href: "/settings",
+    icon: SettingsIcon,
+    group: "account",
+    iconBg: "bg-slate-100",
+    iconText: "text-slate-700",
+  },
 ];
 
 export function PatientLayout() {
@@ -169,35 +266,56 @@ export function PatientLayout() {
             <BrandMark to="/dashboard" subtitle="Patient Portal" compact />
           </div>
 
-          <nav aria-label="Patient portal navigation" className="flex-1 space-y-1 p-3.5">
-            {PRIMARY_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = isNavActive(item.href);
+          <nav aria-label="Patient portal navigation" className="flex-1 space-y-4 overflow-y-auto p-3.5">
+            {NAV_GROUPS.map((grp) => {
+              const groupItems = PRIMARY_NAV_ITEMS.filter((it) => it.group === grp.key);
               return (
-                <Link
-                  key={item.href}
-                  to={item.href}
-                  aria-current={active ? "page" : undefined}
-                  className={`flex min-h-[44px] items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                    active
-                      ? "bg-[#EAF7F5] font-semibold text-[#087F75]"
-                      : "text-[#526575] hover:bg-[#F5F8FA] hover:text-[#12304A]"
-                  }`}
-                >
-                  <span className="flex items-center gap-3">
-                    <Icon className="h-5 w-5 shrink-0" />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.showBadge && unreadCount > 0 && (
-                    <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#087F75] px-1.5 py-0.5 text-[11px] font-bold text-white">
-                      {unreadCount}
-                    </span>
-                  )}
-                </Link>
+                <div key={grp.key} className="space-y-1">
+                  <p className="px-3 pb-1 text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#7B8B99]">
+                    {grp.title}
+                  </p>
+                  {groupItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = isNavActive(item.href);
+                    return (
+                      <Link
+                        key={item.href}
+                        to={item.href}
+                        aria-current={active ? "page" : undefined}
+                        className={`group flex min-h-[42px] items-center justify-between rounded-xl px-2.5 py-2 text-sm font-medium transition-all duration-150 ${
+                          active
+                            ? "bg-[#EAF7F5] font-semibold text-[#087F75] shadow-2xs"
+                            : "text-[#526575] hover:bg-[#F8FAFC] hover:text-[#12304A]"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <span
+                            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-transform duration-150 group-hover:scale-105 ${
+                              active ? "bg-white text-[#087F75] shadow-2xs" : `${item.iconBg} ${item.iconText}`
+                            }`}
+                          >
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <span>{item.label}</span>
+                        </span>
+                        {item.showBadge && unreadCount > 0 && (
+                          <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-600 px-1.5 py-0.5 text-[11px] font-bold text-white">
+                            {unreadCount}
+                          </span>
+                        )}
+                        {item.pillText && !item.showBadge && (
+                          <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">
+                            {item.pillText}
+                          </span>
+                        )}
+                      </Link>
+                    );
+                  })}
+                </div>
               );
             })}
 
-            <div className="my-3 border-t border-[#E2E8EB]" />
+            <div className="my-2 border-t border-[#E2E8EB]" />
 
             <Link
               to="/help"

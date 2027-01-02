@@ -76,7 +76,7 @@ export function PatientDashboardPage() {
     );
   }
 
-  const { patient, next_appointment, unread_notifications_count, recent_notifications } =
+  const { patient, statistics, next_appointment, unread_notifications_count, recent_notifications } =
     dashboardQuery.data;
 
   const todayFormatted = new Date().toLocaleDateString(undefined, {
@@ -88,54 +88,97 @@ export function PatientDashboardPage() {
   const firstName = patient.first_name || patient.display_name || "there";
   const showProfileCompletion = patient.profile_completion < 100;
 
-  const quickActions = [
+  const statCards = [
     {
-      title: "Explore hospitals",
-      description: "Browse participating hospitals, departments, and specializations.",
-      to: "/hospitals",
-      icon: HospitalIcon,
+      label: "Upcoming visits",
+      value: statistics.upcoming_appointments,
+      to: "/appointments",
+      icon: CalendarIcon,
+      iconBg: "bg-indigo-50 text-indigo-600",
+      borderHover: "hover:border-indigo-200",
     },
     {
+      label: "Total visits",
+      value: statistics.total_appointments,
+      to: "/appointments",
+      icon: StethoscopeIcon,
+      iconBg: "bg-sky-50 text-sky-600",
+      borderHover: "hover:border-sky-200",
+    },
+    {
+      label: "Prescriptions",
+      value: statistics.prescriptions,
+      to: "/prescriptions",
+      icon: PillIcon,
+      iconBg: "bg-amber-50 text-amber-600",
+      borderHover: "hover:border-amber-200",
+    },
+    {
+      label: "Health records",
+      value: statistics.medical_records,
+      to: "/medical-records",
+      icon: FileTextIcon,
+      iconBg: "bg-emerald-50 text-emerald-600",
+      borderHover: "hover:border-emerald-200",
+    },
+  ] as const;
+
+  const quickActions = [
+    {
       title: "Find doctors",
-      description: "Search active doctors by hospital, specialty, or telehealth.",
+      description: "Search active doctors by hospital, specialty, or video visit.",
       to: "/doctors",
       icon: StethoscopeIcon,
+      badgeClass: "bg-sky-50 text-sky-600",
+    },
+    {
+      title: "Explore hospitals",
+      description: "Browse participating hospitals, departments, and locations.",
+      to: "/hospitals",
+      icon: HospitalIcon,
+      badgeClass: "bg-cyan-50 text-cyan-600",
     },
     {
       title: "My appointments",
       description: "Book available slots and manage your scheduled visits.",
       to: "/appointments",
       icon: CalendarIcon,
+      badgeClass: "bg-indigo-50 text-indigo-600",
     },
     {
       title: "Telehealth video visits",
       description: "Join live video calls with your doctor right inside MediConnect.",
       to: "/telehealth",
       icon: VideoIcon,
+      badgeClass: "bg-emerald-50 text-emerald-600",
     },
     {
       title: "AI Care Assistant",
       description: "Ask questions about symptoms, prescriptions, or visit prep.",
       to: "/ai-assistant",
       icon: SparklesIcon,
+      badgeClass: "bg-violet-50 text-violet-600",
     },
     {
       title: "Health records",
       description: "Review finalized consultation summaries from past visits.",
       to: "/medical-records",
       icon: FileTextIcon,
+      badgeClass: "bg-teal-50 text-teal-600",
     },
     {
       title: "Prescriptions",
       description: "View issued medications and download PDF prescriptions.",
       to: "/prescriptions",
       icon: PillIcon,
+      badgeClass: "bg-amber-50 text-amber-600",
     },
     {
       title: "My profile & consents",
       description: "Update your contact details and reminder preferences.",
       to: "/profile",
       icon: UserIcon,
+      badgeClass: "bg-sky-50 text-sky-600",
     },
     {
       title: "Notifications",
@@ -145,34 +188,85 @@ export function PatientDashboardPage() {
           : "View your account and visit notifications.",
       to: "/notifications",
       icon: BellIcon,
+      badgeClass: "bg-rose-50 text-rose-600",
     },
     {
       title: "Privacy & security",
       description: "Update your password and manage your active session.",
       to: "/settings",
       icon: SettingsIcon,
+      badgeClass: "bg-slate-100 text-slate-600",
     },
     {
       title: "Help centre",
       description: "Get assistance with your MediConnect patient account.",
       to: "/help",
       icon: HelpCircleIcon,
+      badgeClass: "bg-teal-50 text-teal-600",
     },
   ] as const;
 
   return (
     <AnimatedPage className="space-y-6">
       {/* Personalized Greeting */}
-      <section className="rounded-2xl border border-[#E2E8EB] bg-white p-6 shadow-2xs sm:p-7">
-        <p className="text-xs font-semibold uppercase tracking-wider text-[#087F75]">
-          {todayFormatted}
-        </p>
-        <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-[#12304A] sm:text-3xl">
-          {getTimeGreeting()}, {firstName}.
-        </h1>
-        <p className="mt-1.5 text-sm leading-relaxed text-[#526575]">
-          Here&apos;s an overview of your MediConnect patient account and care updates.
-        </p>
+      <section className="mc-animate-fade-up relative overflow-hidden rounded-2xl border border-[#E2E8EB] bg-white p-6 shadow-2xs sm:p-7">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full bg-gradient-to-br from-teal-100/60 via-sky-100/50 to-violet-100/40 blur-2xl"
+        />
+        <div className="relative flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#087F75]">
+              {todayFormatted}
+            </p>
+            <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-[#12304A] sm:text-3xl">
+              {getTimeGreeting()}, {firstName}.
+            </h1>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#526575]">
+              Everything for your care — doctors, video visits, prescriptions, and AI guidance — in one calm place.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to="/doctors"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-[#087F75] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#066B63]"
+            >
+              Find a Doctor
+            </Link>
+            <Link
+              to="/ai-assistant"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-4 py-2 text-xs font-semibold text-violet-700 transition hover:bg-violet-100"
+            >
+              <SparklesIcon className="h-3.5 w-3.5" />
+              Ask AI Assistant
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* Colorful White-Tone Stat Cards */}
+      <section aria-label="Care summary" className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+        {statCards.map((card, idx) => {
+          const Icon = card.icon;
+          return (
+            <Link
+              key={card.label}
+              to={card.to}
+              style={{ animationDelay: `${idx * 55}ms` }}
+              className={`mc-animate-fade-up mc-card-elevate flex items-center gap-3 rounded-2xl border border-[#E2E8EB] bg-white p-4 shadow-2xs ${card.borderHover}`}
+            >
+              <span
+                className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${card.iconBg}`}
+              >
+                <Icon className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xl font-bold leading-tight text-[#12304A]">{card.value}</p>
+                <p className="truncate text-xs font-medium text-[#526575]">{card.label}</p>
+              </div>
+            </Link>
+          );
+        })}
       </section>
 
       {/* Profile Completion (only shown when incomplete) */}
@@ -268,17 +362,20 @@ export function PatientDashboardPage() {
           <section className="rounded-2xl border border-[#E2E8EB] bg-white p-6 shadow-2xs">
             <h2 className="text-base font-bold text-[#12304A]">Quick actions</h2>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              {quickActions.map((item) => {
+              {quickActions.map((item, idx) => {
                 const Icon = item.icon;
                 return (
                   <Link
                     key={item.to}
                     to={item.to}
-                    className="mc-card-elevate group flex flex-col justify-between rounded-xl border border-[#E2E8EB] bg-white p-4"
+                    style={{ animationDelay: `${Math.min(idx * 35, 280)}ms` }}
+                    className="mc-animate-fade-up mc-card-elevate group flex flex-col justify-between rounded-xl border border-[#E2E8EB] bg-white p-4"
                   >
                     <div className="flex items-start gap-3">
-                      <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EAF7F5] text-[#087F75]">
-                        <Icon className="h-4 w-4" />
+                      <span
+                        className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform duration-150 group-hover:scale-105 ${item.badgeClass}`}
+                      >
+                        <Icon className="h-5 w-5" />
                       </span>
                       <div>
                         <p className="text-sm font-semibold text-[#12304A] group-hover:text-[#087F75]">

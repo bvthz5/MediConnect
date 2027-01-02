@@ -3457,6 +3457,8 @@ export interface PatientHospitalDirectoryItem {
   city: string | null;
   district: string | null;
   state: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   departments: PatientHospitalDepartmentSummary[];
   specializations: PatientHospitalSpecializationSummary[];
 }
@@ -3494,6 +3496,7 @@ export interface PatientHospitalDetailResponse {
   logo_url: string | null;
   phone: string | null;
   email: string | null;
+  emergency_phone?: string | null;
   website: string | null;
   line1: string | null;
   line2: string | null;
@@ -3502,6 +3505,8 @@ export interface PatientHospitalDetailResponse {
   state: string | null;
   country: string | null;
   postal_code: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   timezone: string;
   departments: PatientHospitalDepartmentSummary[];
   specializations: PatientHospitalSpecializationSummary[];
