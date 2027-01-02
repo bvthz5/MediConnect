@@ -3,23 +3,36 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlparse
 
+import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.password_hashing import PasswordHashingService, hash_action_token
 from app.core.token_revocation import get_token_revocation_store
 from app.modules.audit.models import AuditEvent
 from app.modules.doctor.models import Doctor
-from app.modules.hospital.models import HospitalMembership
+from app.modules.hospital.models import Hospital, HospitalMembership
 from app.modules.identity.dependencies import get_identity_repository
+from app.modules.identity.doctor_auth_router import get_doctor_auth_service
+from app.modules.identity.doctor_auth_schemas import DoctorGoogleOAuthCallbackRequest
 from app.modules.identity.doctor_auth_service import (
     DoctorAuthService,
     clear_doctor_auth_rate_limits,
 )
-from app.modules.identity.models import AuthActionToken, UserAccount, UserLocalCredential
+from app.modules.identity.models import (
+    AuthActionToken,
+    Role,
+    UserAccount,
+    UserLocalCredential,
+    UserOAuthIdentity,
+    UserRole,
+)
 from app.modules.notifications.email_provider import (
     EmailDeliveryStatusResult,
     EmailPayload,
@@ -27,7 +40,9 @@ from app.modules.notifications.email_provider import (
     EmailSendResult,
 )
 from app.modules.notifications.email_service import MediConnectEmailService
-from app.shared.constants.statuses import AccountStatus, DoctorStatus
+from app.modules.patient.models import Patient
+from app.shared.constants.roles import RoleName
+from app.shared.constants.statuses import AccountStatus, DoctorStatus, IdentityProvider
 from tests.api.test_hospital_operations import FakeGraphProvider
 from tests.api.test_hospital_operations import hospital_ops_world as _hospital_ops_world
 from tests.tenant_support import HOSPITAL_A, HOSPITAL_B, TwoHospitalWorld, headers
@@ -747,3 +762,377 @@ def test_phase6_security_concurrency_rate_limit_and_cross_hospital(
 
     results = [_bad_login() for _ in range(4)]
     assert all(code == 401 for code in results)
+
+
+class _FakeGoogleSigningKey:
+    def __init__(self, key: object) -> None:
+        self.key = key
+
+
+class _FakeGoogleJwksClient:
+    def __init__(self, public_key: object) -> None:
+        self._key = public_key
+
+    def get_signing_key_from_jwt(self, _token: str) -> _FakeGoogleSigningKey:
+        return _FakeGoogleSigningKey(self._key)
+
+
+def _ensure_multi_auth_sqlite_tables(sf: sessionmaker[Session]) -> None:
+    with sf() as db:
+        db.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS DoctorInvitationAuthMethod (
+                    InvitationAuthMethodID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    InvitationID INTEGER NOT NULL,
+                    AuthMethod TEXT NOT NULL,
+                    IsEnabled INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+        )
+        db.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS UserOAuthIdentity (
+                    OAuthIdentityID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    UserID INTEGER NOT NULL,
+                    Provider TEXT NOT NULL,
+                    ProviderSubject TEXT NOT NULL,
+                    VerifiedEmail TEXT NOT NULL,
+                    EmailVerifiedAt TEXT NULL,
+                    LinkedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                    LastLoginAt TEXT NULL,
+                    UNIQUE (Provider, ProviderSubject),
+                    UNIQUE (UserID, Provider)
+                )
+                """
+            )
+        )
+        db.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS MFAFactor (
+                    MFAFactorID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    UserID INTEGER NOT NULL,
+                    FactorType TEXT NOT NULL DEFAULT 'TOTP',
+                    EncryptedSecret TEXT NOT NULL,
+                    Status TEXT NOT NULL DEFAULT 'Pending',
+                    VerifiedAt TEXT NULL,
+                    CreatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+                """
+            )
+        )
+        db.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS MFARecoveryCode (
+                    RecoveryCodeID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    UserID INTEGER NOT NULL,
+                    CodeHash TEXT NOT NULL,
+                    UsedAt TEXT NULL,
+                    CreatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+                """
+            )
+        )
+        db.commit()
+
+
+def _create_colliding_doctor_and_patient(
+    world: TwoHospitalWorld,
+    sf: sessionmaker[Session],
+    *,
+    shared_email: str,
+    reg_no: str,
+    suffix: str,
+    activate_doctor: bool = True,
+    auth_methods: list[str] | None = None,
+) -> tuple[int, int]:
+    _ensure_multi_auth_sqlite_tables(sf)
+    create_resp = world.client.post(
+        "/api/v1/hospital/doctors",
+        headers=headers("admin_a", HOSPITAL_A),
+        json={
+            "first_name": "Shared",
+            "last_name": "Clinician",
+            "professional_registration_no": reg_no,
+            "email": shared_email,
+            "doctor_status": "Pending",
+            "send_invitation": True,
+            "auth_methods": auth_methods or ["local_password"],
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+
+    with sf() as db:
+        doc_user = (
+            db.query(UserAccount)
+            .filter(
+                UserAccount.identity_provider == IdentityProvider.ENTRA_ID.value,
+                UserAccount.email == shared_email,
+            )
+            .one()
+        )
+        doc_user_id = doc_user.user_id
+
+        if activate_doctor:
+            hm = (
+                db.query(HospitalMembership)
+                .filter(HospitalMembership.user_id == doc_user_id)
+                .one()
+            )
+            hosp = db.query(Hospital).filter(Hospital.hospital_id == HOSPITAL_A).one()
+            raw_token, _ = DoctorAuthService(db).create_doctor_activation_token_and_send_email(
+                user=doc_user,
+                hospital=hosp,
+                membership=hm,
+                invitation=None,
+                inviter_name="Admin A",
+                invited_by_user_id=None,
+            )
+            db.commit()
+        else:
+            raw_token = ""
+
+    if activate_doctor:
+        act_resp = world.client.post(
+            "/api/v1/auth/doctor/activate",
+            json={
+                "token": raw_token,
+                "password": STRONG_PW_1,
+                "confirm_password": STRONG_PW_1,
+            },
+        )
+        assert act_resp.status_code == 200, act_resp.text
+
+    # Create a colliding Patient account (EntraExternalID) sharing the exact same email.
+    hasher = PasswordHashingService(get_settings())
+    with sf() as db:
+        patient_role = (
+            db.query(Role).filter(Role.role_name == RoleName.PATIENT.value).one_or_none()
+        )
+        if patient_role is None:
+            patient_role = Role(
+                role_name=RoleName.PATIENT.value,
+                description="Registered patient user",
+            )
+            db.add(patient_role)
+            db.flush()
+
+        patient_user = UserAccount(
+            identity_provider=IdentityProvider.ENTRA_EXTERNAL_ID.value,
+            external_subject_id=f"patient-ext-sub-{suffix}",
+            email=shared_email,
+            display_name="Shared Clinician (Patient Account)",
+            account_status=AccountStatus.ACTIVE.value,
+        )
+        db.add(patient_user)
+        db.flush()
+
+        db.add(UserRole(user_id=patient_user.user_id, role_id=patient_role.role_id, is_active=True))
+        db.add(
+            Patient(
+                user_id=patient_user.user_id,
+                first_name="Shared",
+                last_name="Patient",
+            )
+        )
+        db.add(
+            UserLocalCredential(
+                user_id=patient_user.user_id,
+                password_hash=hasher.hash_password(STRONG_PW_2),
+                is_enabled=True,
+                must_change_password=False,
+                email_verified_at=datetime.now(UTC),
+                password_updated_at=datetime.now(UTC),
+            )
+        )
+        db.commit()
+        patient_user_id = patient_user.user_id
+
+    assert doc_user_id != patient_user_id
+    return doc_user_id, patient_user_id
+
+
+def test_doctor_login_selects_entra_id_when_patient_shares_email(
+    dual_auth_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, _sf, _graph = dual_auth_world
+    shared_email = "shared.login.doctor@example.org"
+    doc_user_id, patient_user_id = _create_colliding_doctor_and_patient(
+        world,
+        _sf,
+        shared_email=shared_email,
+        reg_no="MED-COLLIDE-LOGIN-001",
+        suffix="login-001",
+        activate_doctor=True,
+    )
+
+    login_resp = world.client.post(
+        "/api/v1/auth/doctor/login",
+        json={"email": f"  {shared_email.upper()} ", "password": STRONG_PW_1},
+    )
+    assert login_resp.status_code == 200, login_resp.text
+    payload = login_resp.json()
+    assert payload["user_id"] == doc_user_id
+    assert payload["user_id"] != patient_user_id
+    assert payload["auth_method"] == "local_password"
+
+    me_resp = world.client.get(
+        "/api/v1/identity/me",
+        headers={
+            "Authorization": f"Bearer {payload['access_token']}",
+            "X-Hospital-ID": str(HOSPITAL_A),
+        },
+    )
+    assert me_resp.status_code == 200, me_resp.text
+    me_data = me_resp.json()
+    assert me_data["user_id"] == doc_user_id
+    assert me_data["identity_provider"] == IdentityProvider.ENTRA_ID.value
+    assert me_data["roles"] == [RoleName.DOCTOR.value]
+
+
+def test_doctor_password_reset_selects_entra_id_when_patient_shares_email(
+    dual_auth_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, sf, _graph = dual_auth_world
+    shared_email = "shared.reset.doctor@example.org"
+    doc_user_id, patient_user_id = _create_colliding_doctor_and_patient(
+        world,
+        sf,
+        shared_email=shared_email,
+        reg_no="MED-COLLIDE-RESET-001",
+        suffix="reset-001",
+        activate_doctor=True,
+    )
+
+    fake_email = FakeTransactionalEmailProvider()
+    email_svc = MediConnectEmailService(get_settings(), provider=fake_email)
+
+    def _override_service() -> DoctorAuthService:  # type: ignore[misc]
+        with sf() as db:
+            yield DoctorAuthService(db, email_service=email_svc)
+
+    world.app.dependency_overrides[get_doctor_auth_service] = _override_service
+    try:
+        reset_resp = world.client.post(
+            "/api/v1/auth/doctor/forgot-password",
+            json={"email": f"  {shared_email.upper()} "},
+        )
+    finally:
+        world.app.dependency_overrides.pop(get_doctor_auth_service, None)
+
+    assert reset_resp.status_code == 200, reset_resp.text
+    assert reset_resp.json()["status"] == "accepted"
+    assert len(fake_email.sent) == 1
+    assert fake_email.sent[0].recipient_email == shared_email
+
+    with sf() as db:
+        reset_tokens = (
+            db.query(AuthActionToken)
+            .filter(
+                AuthActionToken.token_type == "PasswordReset",
+                AuthActionToken.target_email == shared_email,
+                AuthActionToken.status == "Pending",
+            )
+            .all()
+        )
+        assert len(reset_tokens) == 1
+        assert reset_tokens[0].user_id == doc_user_id
+        assert reset_tokens[0].user_id != patient_user_id
+
+
+def test_doctor_google_callback_selects_entra_id_when_patient_shares_email(
+    dual_auth_world: tuple[TwoHospitalWorld, sessionmaker[Session], FakeGraphProvider],
+) -> None:
+    world, sf, _graph = dual_auth_world
+    shared_email = "shared.google.doctor@example.org"
+    doc_user_id, patient_user_id = _create_colliding_doctor_and_patient(
+        world,
+        sf,
+        shared_email=shared_email,
+        reg_no="MED-COLLIDE-GOOGLE-001",
+        suffix="google-001",
+        activate_doctor=False,
+        auth_methods=["google_oauth"],
+    )
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key()
+    base = get_settings()
+    google_settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        environment="local",
+        auth_mode="dev_mock",
+        dev_auth_allow_insecure_local=True,
+        database_url="mssql+pyodbc://test-sql.database.windows.net:1433/MediConnect?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=no",
+        local_jwt_signing_key=base.local_jwt_signing_key or "test-doctor-google-collision-key-32c",
+        google_client_id="google-client-id-collision",
+        google_client_secret="google-client-secret-collision",
+        google_redirect_uri="http://localhost:5175/auth/google/callback",
+        google_doctor_redirect_uri="http://localhost:5174/auth/google/callback",
+        doctor_portal_base_url="http://localhost:5174",
+        doctor_mfa_required=False,
+        email_provider="none",
+    )
+
+    with sf() as db:
+        auth_url_resp = DoctorAuthService(
+            db, settings=google_settings
+        ).create_google_authorize_url()
+    qs = parse_qs(urlparse(auth_url_resp.authorize_url).query)
+    assert qs["redirect_uri"] == ["http://localhost:5174/auth/google/callback"]
+    state = auth_url_resp.state
+    nonce = jwt.decode(state, options={"verify_signature": False})["nonce"]
+
+    id_token = jwt.encode(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": "google-client-id-collision",
+            "sub": "google-sub-colliding-doctor-001",
+            "email": shared_email.upper(),
+            "email_verified": True,
+            "nonce": nonce,
+            "exp": int((datetime.now(UTC) + timedelta(minutes=10)).timestamp()),
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "kid-collision-1"},
+    )
+    transport = httpx.MockTransport(
+        lambda _req: httpx.Response(200, json={"id_token": id_token})
+    )
+    fake_jwks = _FakeGoogleJwksClient(public_key)
+
+    def _override_google_service() -> DoctorAuthService:  # type: ignore[misc]
+        with sf() as db:
+            yield DoctorAuthService(
+                db,
+                settings=google_settings,
+                http_client=httpx.Client(transport=transport),
+                jwks_client=fake_jwks,  # type: ignore[arg-type]
+            )
+
+    world.app.dependency_overrides[get_doctor_auth_service] = _override_google_service
+    try:
+        cb_resp = world.client.post(
+            "/api/v1/auth/doctor/google/callback",
+            json=DoctorGoogleOAuthCallbackRequest(code="google-code-1", state=state).model_dump(),
+        )
+    finally:
+        world.app.dependency_overrides.pop(get_doctor_auth_service, None)
+
+    assert cb_resp.status_code == 200, cb_resp.text
+    cb_data = cb_resp.json()
+    assert cb_data["user_id"] == doc_user_id
+    assert cb_data["user_id"] != patient_user_id
+    assert cb_data["auth_method"] == "google_oauth"
+
+    with sf() as db:
+        oauth_links = db.query(UserOAuthIdentity).all()
+        assert len(oauth_links) == 1
+        assert oauth_links[0].user_id == doc_user_id
+        assert oauth_links[0].user_id != patient_user_id
+        assert oauth_links[0].provider_subject == "google-sub-colliding-doctor-001"
