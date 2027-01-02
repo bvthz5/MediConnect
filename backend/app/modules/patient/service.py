@@ -8,8 +8,8 @@ from sqlalchemy import func, select
 
 from app.core.exceptions import AuthorizationError, NotFoundError
 from app.modules.appointment.models import Appointment
+from app.modules.consultation.models import Consultation
 from app.modules.doctor.models import Doctor
-from app.modules.documents.models import MedicalDocument
 from app.modules.hospital.models import Hospital
 from app.modules.identity.models import UserLocalCredential
 from app.modules.identity.schemas import AuthenticatedPrincipal
@@ -366,7 +366,7 @@ class PatientService:
         email_verified = True
 
         if self._session is not None:
-            now = datetime.now(UTC)
+            now = datetime.now(UTC).replace(tzinfo=None)
             cred = self._session.execute(
                 select(UserLocalCredential).where(
                     UserLocalCredential.user_id == principal.user_id
@@ -407,8 +407,11 @@ class PatientService:
             medical_records = int(
                 self._session.execute(
                     select(func.count())
-                    .select_from(MedicalDocument)
-                    .where(MedicalDocument.patient_id == patient_id)
+                    .select_from(Consultation)
+                    .where(
+                        Consultation.patient_id == patient_id,
+                        Consultation.consultation_status == "Completed",
+                    )
                 ).scalar_one()
             )
 
@@ -427,9 +430,15 @@ class PatientService:
             ).first()
             if next_row is not None:
                 appt, slot, doctor, hospital = next_row
+                raw_doc_name = f"{doctor.first_name.strip()} {doctor.last_name.strip()}".strip()
+                formatted_doc_name = (
+                    raw_doc_name
+                    if raw_doc_name.lower().startswith("dr.")
+                    else f"Dr. {raw_doc_name}"
+                )
                 next_appt_summary = PatientNextAppointmentSummary(
                     appointment_id=appt.appointment_id,
-                    doctor_name=f"Dr. {doctor.first_name} {doctor.last_name}".strip(),
+                    doctor_name=formatted_doc_name,
                     hospital_name=hospital.hospital_name,
                     department_name=None,
                     scheduled_at=slot.start_at,

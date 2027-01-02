@@ -141,7 +141,7 @@ describe("PatientProfilePage & /profile route", () => {
     expect(screen.getByLabelText("Loading patient profile")).toBeInTheDocument();
 
     const firstNameInput = await screen.findByLabelText(/First name/i);
-    expect(firstNameInput).toHaveValue("Asha");
+    await waitFor(() => expect(firstNameInput).toHaveValue("Asha"));
     expect(screen.getByLabelText(/Last name/i)).toHaveValue("Nair");
     expect(screen.getByLabelText(/Date of birth/i)).toHaveValue("1994-08-15");
     expect(screen.getByLabelText(/Phone number/i)).toHaveValue("+91 98765 43210");

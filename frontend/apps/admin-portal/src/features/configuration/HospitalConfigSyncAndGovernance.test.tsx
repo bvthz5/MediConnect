@@ -130,7 +130,7 @@ describe("Hospital Configuration Auto-Population & Name Governance", () => {
     );
 
     const nameInput = (await screen.findByLabelText(/^Hospital Name \*/i)) as HTMLInputElement;
-    expect(nameInput.value).toBe("Apollo Medical Centre, Kottayam");
+    await waitFor(() => expect(nameInput.value).toBe("Apollo Medical Centre, Kottayam"));
     expect(nameInput).toHaveAttribute("readonly");
     expect(screen.getByDisplayValue("HOSP-2026-001")).toHaveAttribute("readonly");
     expect(screen.getByDisplayValue("info@apollo.org")).toBeInTheDocument();

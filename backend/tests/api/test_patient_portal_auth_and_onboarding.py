@@ -308,6 +308,19 @@ def _create_sqlite_schema(sf: sessionmaker[Session]) -> None:
         )
         """,
         """
+        CREATE TABLE Consultation (
+            ConsultationID INTEGER PRIMARY KEY AUTOINCREMENT,
+            AppointmentID INTEGER NOT NULL,
+            PatientID INTEGER NOT NULL,
+            DoctorID INTEGER NOT NULL,
+            HospitalID INTEGER NOT NULL,
+            StartedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CompletedAt DATETIME NULL,
+            ConsultationStatus VARCHAR(20) NOT NULL DEFAULT 'Open',
+            CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
         CREATE TABLE Prescription (
             PrescriptionID INTEGER PRIMARY KEY AUTOINCREMENT,
             ConsultationID INTEGER NOT NULL,

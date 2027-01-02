@@ -112,6 +112,7 @@ export function PatientProfilePage() {
       }),
     onSuccess: (updated) => {
       queryClient.setQueryData(profileQueryKey, updated);
+      void queryClient.invalidateQueries({ queryKey: ["patient-dashboard"] });
       setProfileFeedback({
         type: "success",
         message: "Your patient profile has been updated.",

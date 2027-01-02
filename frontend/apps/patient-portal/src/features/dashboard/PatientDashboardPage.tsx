@@ -220,7 +220,11 @@ export function PatientDashboardPage() {
                     </p>
                     <p className="text-xs font-semibold text-[#087F75]">
                       {formatDateTime(next_appointment.scheduled_at)} &middot;{" "}
-                      {next_appointment.appointment_mode}
+                      {next_appointment.appointment_mode === "Online"
+                        ? "Online Telehealth"
+                        : next_appointment.appointment_mode === "InPerson"
+                          ? "In-person"
+                          : next_appointment.appointment_mode}
                     </p>
                   </div>
                   <Link
